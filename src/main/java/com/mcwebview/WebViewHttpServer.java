@@ -10,7 +10,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -22,6 +24,7 @@ public final class WebViewHttpServer {
     private static final String RESOURCE_PREFIX = "/assets/mcwebview/web/";
 
     private final ServerStateSnapshotter snapshotter;
+    private final TerrainTileManager tileManager;
     private final Map<String, StaticAsset> staticAssets = new ConcurrentHashMap<>();
 
     private HttpServer server;
@@ -30,8 +33,9 @@ public final class WebViewHttpServer {
 
     private record StaticAsset(byte[] bytes, String contentType) {}
 
-    public WebViewHttpServer(ServerStateSnapshotter snapshotter) {
+    public WebViewHttpServer(ServerStateSnapshotter snapshotter, TerrainTileManager tileManager) {
         this.snapshotter = snapshotter;
+        this.tileManager = tileManager;
         loadStaticAssets();
     }
 
@@ -59,9 +63,10 @@ public final class WebViewHttpServer {
         this.activeConfig = config;
 
         InetSocketAddress bindAddress = new InetSocketAddress(config.host, config.port);
-        HttpServer httpServer = HttpServer.create(bindAddress, 32);
+        HttpServer httpServer = HttpServer.create(bindAddress, 64);
 
         httpServer.createContext("/api/status", this::handleApiStatus);
+        httpServer.createContext("/api/tiles", this::handleApiTile);
         httpServer.createContext("/", this::handleStatic);
 
         AtomicInteger threadId = new AtomicInteger(1);
@@ -131,6 +136,65 @@ public final class WebViewHttpServer {
         }
     }
 
+    private void handleApiTile(HttpExchange exchange) throws IOException {
+        try {
+            applyCommonHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                sendText(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (tileManager == null || activeConfig == null || !activeConfig.enableTerrain) {
+                sendText(exchange, 404, "Terrain disabled");
+                return;
+            }
+
+            Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
+            String dim = params.get("dim");
+            String rxStr = params.get("rx");
+            String rzStr = params.get("rz");
+            if (dim == null || dim.isBlank() || rxStr == null || rzStr == null) {
+                sendText(exchange, 400, "Missing dim, rx, or rz parameters");
+                return;
+            }
+
+            int rx;
+            int rz;
+            try {
+                rx = Integer.parseInt(rxStr);
+                rz = Integer.parseInt(rzStr);
+            } catch (NumberFormatException e) {
+                sendText(exchange, 400, "Invalid rx or rz integer");
+                return;
+            }
+
+            byte[] png = tileManager.getTilePng(dim, rx, rz);
+            if (png == null) {
+                sendText(exchange, 404, "Tile not rendered yet");
+                return;
+            }
+
+            Headers headers = exchange.getResponseHeaders();
+            headers.set("Content-Type", "image/png");
+            headers.set("Cache-Control", "public, max-age=10");
+
+            if ("HEAD".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(200, -1);
+                return;
+            }
+            exchange.sendResponseHeaders(200, png.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(png);
+            }
+        } finally {
+            exchange.close();
+        }
+    }
+
     private void handleStatic(HttpExchange exchange) throws IOException {
         try {
             applyCommonHeaders(exchange.getResponseHeaders());
@@ -193,5 +257,21 @@ public final class WebViewHttpServer {
         try (OutputStream os = exchange.getResponseBody()) {
             os.write(bytes);
         }
+    }
+
+    private static Map<String, String> parseQuery(String rawQuery) {
+        Map<String, String> map = new HashMap<>();
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return map;
+        }
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                String k = URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8);
+                String v = URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+                map.put(k, v);
+            }
+        }
+        return map;
     }
 }

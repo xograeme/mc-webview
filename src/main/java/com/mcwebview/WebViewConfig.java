@@ -25,6 +25,12 @@ public final class WebViewConfig {
     public boolean showGamemode = true;
     public boolean allowCors = true;
 
+    // Terrain rendering settings (C2ME / 2032 World Height / Amplified Nether compatible)
+    public boolean enableTerrain = true;
+    public int maxChunksPerTick = 4;
+    public int playerAreaRefreshTicks = 100;
+    public boolean renderNetherBelowCeiling = true;
+
     public static WebViewConfig load(Path configPath) {
         WebViewConfig config = new WebViewConfig();
         if (Files.exists(configPath)) {
@@ -56,6 +62,16 @@ public final class WebViewConfig {
         }
         if (customTitle == null) {
             customTitle = "";
+        }
+        if (maxChunksPerTick < 1) {
+            maxChunksPerTick = 1;
+        } else if (maxChunksPerTick > 16) {
+            maxChunksPerTick = 16;
+        }
+        if (playerAreaRefreshTicks < 20) {
+            playerAreaRefreshTicks = 20;
+        } else if (playerAreaRefreshTicks > 1200) {
+            playerAreaRefreshTicks = 1200;
         }
     }
 

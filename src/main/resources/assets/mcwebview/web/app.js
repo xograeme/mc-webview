@@ -100,8 +100,12 @@
     activeDimension: "minecraft:overworld",
     selectedUuid: null,
     following: false,
+    showTerrain: true,
     showGrid: true,
     showTrails: true,
+    tileSize: 512,
+    tileCache: new Map(),
+    demoTileCache: new Map(),
     demoMode: new URLSearchParams(window.location.search).get("demo") === "1" || window.location.protocol === "file:",
     connectionState: "connecting", // live | demo | offline | connecting
     consecutiveFailures: 0,
@@ -209,7 +213,7 @@
 
     return {
       serverName: "Survival SMP (Demo Preview)",
-      version: "1.21.1",
+      version: "1.21.11",
       onlineCount: players.length,
       totalOnlineCount: players.length,
       maxPlayers: 20,
@@ -220,6 +224,13 @@
       spawn: { x: 0, y: 64, z: 0 },
       dimensions: ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"],
       players,
+      terrainEnabled: true,
+      tiles: {
+        "minecraft:overworld": { "-1,-1": 1, "0,-1": 1, "-1,0": 1, "0,0": 1 },
+        "minecraft:the_nether": { "-1,-1": 1, "0,-1": 1, "-1,0": 1, "0,0": 1 },
+        "minecraft:the_end": { "-1,-1": 1, "0,-1": 1, "-1,0": 1, "0,0": 1 },
+      },
+      tileStats: { regions: 12, queuedChunks: 0, tileSize: 512 },
       updatedAt: Date.now(),
     };
   }
@@ -251,6 +262,9 @@
 
   function ingestSnapshot(snapshot, mode) {
     state.data = snapshot;
+    if (snapshot.tileStats?.tileSize) {
+      state.tileSize = snapshot.tileStats.tileSize;
+    }
     setConnectionState(mode);
 
     if (mode === "demo") {
@@ -404,7 +418,14 @@
     tpsPillEl.classList.toggle("bad", Number(tps) < 15);
 
     const updated = snapshot.updatedAt ? new Date(snapshot.updatedAt).toLocaleTimeString() : "—";
-    lastUpdatedEl.textContent = `Updated ${updated}`;
+    const tileRegions = snapshot.tileStats?.regions ?? 0;
+    const queued = snapshot.tileStats?.queuedChunks ?? 0;
+    const tileNote = tileRegions > 0
+      ? ` · ${tileRegions} tile${tileRegions === 1 ? "" : "s"}${queued > 0 ? ` (+${queued})` : ""}`
+      : queued > 0
+        ? ` · rendering ${queued} chunks`
+        : "";
+    lastUpdatedEl.textContent = `Updated ${updated}${tileNote}`;
   }
 
   function renderDimensionTabs(snapshot, dims) {
@@ -704,6 +725,9 @@
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, width, height);
 
+    if (state.showTerrain) {
+      drawTerrain(width, height);
+    }
     if (state.showGrid) {
       drawGrid(width, height, dimMeta);
     }
@@ -713,6 +737,156 @@
 
     ctx.restore();
     requestAnimationFrame(renderFrame);
+  }
+
+  function getOrFetchTile(dimId, rx, rz, rev) {
+    const cacheKey = `${dimId}|${rx},${rz}`;
+    if (state.demoMode) {
+      let demoCanvas = state.demoTileCache.get(cacheKey);
+      if (!demoCanvas) {
+        demoCanvas = buildDemoTerrainTile(dimId, rx, rz);
+        state.demoTileCache.set(cacheKey, demoCanvas);
+      }
+      return demoCanvas;
+    }
+
+    let entry = state.tileCache.get(cacheKey);
+    if (!entry) {
+      entry = { img: null, pendingImg: null, revision: -1, loadingRev: -1 };
+      state.tileCache.set(cacheKey, entry);
+    }
+
+    if (entry.revision !== rev && entry.loadingRev !== rev) {
+      entry.loadingRev = rev;
+      const img = new Image();
+      img.onload = () => {
+        entry.img = img;
+        entry.revision = rev;
+      };
+      img.onerror = () => {
+        entry.loadingRev = -1;
+      };
+      img.src = `/api/tiles?dim=${encodeURIComponent(dimId)}&rx=${rx}&rz=${rz}&v=${rev}`;
+    }
+
+    return entry.img;
+  }
+
+  function buildDemoTerrainTile(dimId, rx, rz) {
+    const size = 128;
+    const c = document.createElement("canvas");
+    c.width = size;
+    c.height = size;
+    const tctx = c.getContext("2d");
+    const imgData = tctx.createImageData(size, size);
+    const data = imgData.data;
+
+    const scale = state.tileSize / size;
+    for (let py = 0; py < size; py++) {
+      const wz = rz * state.tileSize + py * scale;
+      for (let px = 0; px < size; px++) {
+        const wx = rx * state.tileSize + px * scale;
+        const idx = (py * size + px) * 4;
+
+        const n1 = Math.sin(wx * 0.008) * Math.cos(wz * 0.008);
+        const n2 = Math.sin((wx + wz) * 0.019) * 0.45;
+        const n3 = Math.cos((wx - wz * 1.3) * 0.041) * 0.2;
+        const h = n1 + n2 + n3;
+
+        if (dimId === "minecraft:the_end") {
+          const dist = Math.hypot(wx, wz);
+          const island = dist < 150 + n2 * 45 || (h > 0.72 && dist > 230);
+          if (!island) {
+            data[idx + 3] = 0;
+            continue;
+          }
+          const shade = 0.85 + Math.max(-0.2, Math.min(0.2, n3));
+          data[idx] = Math.round(218 * shade);
+          data[idx + 1] = Math.round(212 * shade);
+          data[idx + 2] = Math.round(158 * shade);
+          data[idx + 3] = 255;
+        } else if (dimId === "minecraft:the_nether") {
+          if (h < -0.35) {
+            data[idx] = 226;
+            data[idx + 1] = 94;
+            data[idx + 2] = 26;
+            data[idx + 3] = 255;
+          } else if (h > 0.65) {
+            data[idx] = 54;
+            data[idx + 1] = 24;
+            data[idx + 2] = 26;
+            data[idx + 3] = 255;
+          } else {
+            const shade = 0.85 + n3 * 0.5;
+            data[idx] = Math.round(112 * shade);
+            data[idx + 1] = Math.round(44 * shade);
+            data[idx + 2] = Math.round(44 * shade);
+            data[idx + 3] = 255;
+          }
+        } else {
+          // Overworld procedural demo (water, sand, grass, forest, mountain, snow)
+          let r, g, b;
+          if (h < -0.32) {
+            const depth = Math.min(1, (-0.32 - h) * 1.4);
+            r = 56 * (1 - depth) + 22 * depth;
+            g = 138 * (1 - depth) + 54 * depth;
+            b = 194 * (1 - depth) + 114 * depth;
+          } else if (h < -0.22) {
+            r = 216; g = 205; b = 152;
+          } else if (h < 0.25) {
+            r = 104; g = 158; b = 74;
+          } else if (h < 0.6) {
+            r = 62; g = 112; b = 52;
+          } else if (h < 0.92) {
+            r = 124; g = 128; b = 134;
+          } else {
+            r = 236; g = 242; b = 248;
+          }
+          const shade = h < -0.32 ? 1.0 : 1.0 + n3 * 0.45;
+          data[idx] = Math.max(0, Math.min(255, Math.round(r * shade)));
+          data[idx + 1] = Math.max(0, Math.min(255, Math.round(g * shade)));
+          data[idx + 2] = Math.max(0, Math.min(255, Math.round(b * shade)));
+          data[idx + 3] = 255;
+        }
+      }
+    }
+    tctx.putImageData(imgData, 0, 0);
+    return c;
+  }
+
+  function drawTerrain(width, height) {
+    const dimTiles = state.data?.tiles?.[state.activeDimension];
+    if (!dimTiles) return;
+
+    const tileSize = state.tileSize || 512;
+    const topLeft = screenToWorld(0, 0);
+    const bottomRight = screenToWorld(width, height);
+
+    const minRx = Math.floor(topLeft.x / tileSize);
+    const maxRx = Math.floor(bottomRight.x / tileSize);
+    const minRz = Math.floor(topLeft.z / tileSize);
+    const maxRz = Math.floor(bottomRight.z / tileSize);
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = state.camera.zoom < 1.5;
+
+    for (let rz = minRz; rz <= maxRz; rz++) {
+      for (let rx = minRx; rx <= maxRx; rx++) {
+        const key = `${rx},${rz}`;
+        const rev = dimTiles[key];
+        if (rev === undefined) continue;
+
+        const tileDrawable = getOrFetchTile(state.activeDimension, rx, rz, rev);
+        if (!tileDrawable) continue;
+
+        const screenPos = worldToScreen(rx * tileSize, rz * tileSize);
+        const drawSize = tileSize * state.camera.zoom;
+        // Slight +0.5px overlap prevents hairline seams at fractional zoom levels
+        ctx.drawImage(tileDrawable, screenPos.x, screenPos.y, drawSize + 0.5, drawSize + 0.5);
+      }
+    }
+
+    ctx.restore();
   }
 
   function drawGrid(width, height, dimMeta) {
@@ -1226,6 +1400,12 @@
 
   document.getElementById("fitAllBtn").addEventListener("click", fitAllPlayersInDimension);
   document.getElementById("centerSpawnBtn").addEventListener("click", centerOnSpawn);
+
+  const toggleTerrainBtn = document.getElementById("toggleTerrainBtn");
+  toggleTerrainBtn.addEventListener("click", () => {
+    state.showTerrain = !state.showTerrain;
+    toggleTerrainBtn.classList.toggle("active", state.showTerrain);
+  });
 
   const toggleTrailsBtn = document.getElementById("toggleTrailsBtn");
   toggleTrailsBtn.addEventListener("click", () => {

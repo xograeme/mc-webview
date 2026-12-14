@@ -3,7 +3,7 @@
   "id": "mcwebview",
   "version": "${version}",
   "name": "MC WebView",
-  "description": "Lightweight server-side live web dashboard showing online players and real-time player positions across dimensions.",
+  "description": "Lightweight server-side live web dashboard showing online players, real-time positions, and live terrain tiles across dimensions.",
   "authors": [
     "MC WebView"
   ],
@@ -16,8 +16,8 @@
     ]
   },
   "depends": {
-    "fabricloader": ">=0.15.0",
-    "minecraft": "~1.21.1",
+    "fabricloader": ">=0.18.0",
+    "minecraft": "~1.21.11",
     "java": ">=21",
     "fabric-api": "*"
   }

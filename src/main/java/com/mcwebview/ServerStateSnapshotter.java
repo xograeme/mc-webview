@@ -20,10 +20,10 @@ public final class ServerStateSnapshotter {
     private static final Pattern FORMATTING_CODES = Pattern.compile("§[0-9a-fk-orA-FK-OR]");
 
     private final AtomicReference<String> latestJson = new AtomicReference<>(
-        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"updatedAt\":0}"
+        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0},\"updatedAt\":0}"
     );
 
-    public void capture(MinecraftServer server, WebViewConfig config) {
+    public void capture(MinecraftServer server, WebViewConfig config, TerrainTileManager tileManager) {
         JsonObject root = new JsonObject();
 
         String rawMotd = server.getServerMotd();
@@ -32,8 +32,9 @@ public final class ServerStateSnapshotter {
             ? config.customTitle.trim()
             : (!cleanMotd.isEmpty() ? cleanMotd : "Minecraft Server");
 
-        double mspt = round1(server.getAverageTickTime());
-        double tps = round1(Math.min(20.0, 1000.0 / Math.max(50.0, server.getAverageTickTime())));
+        double avgTickMs = server.getAverageNanosPerTick() / 1_000_000.0;
+        double mspt = round1(avgTickMs);
+        double tps = round1(Math.min(20.0, 1000.0 / Math.max(50.0, avgTickMs)));
 
         ServerWorld overworld = server.getOverworld();
         long worldTime = 0L;
@@ -50,7 +51,7 @@ public final class ServerStateSnapshotter {
             } else if (overworld.isRaining()) {
                 weather = "rain";
             }
-            BlockPos spawnPos = overworld.getSpawnPos();
+            BlockPos spawnPos = overworld.getSpawnPoint().getPos();
             spawnObj.addProperty("x", spawnPos.getX());
             spawnObj.addProperty("y", spawnPos.getY());
             spawnObj.addProperty("z", spawnPos.getZ());
@@ -82,13 +83,13 @@ public final class ServerStateSnapshotter {
             pObj.addProperty("y", round1(player.getY()));
             pObj.addProperty("z", round1(player.getZ()));
             pObj.addProperty("yaw", round1(player.getYaw()));
-            pObj.addProperty("dimension", player.getServerWorld().getRegistryKey().getValue().toString());
+            pObj.addProperty("dimension", player.getEntityWorld().getRegistryKey().getValue().toString());
             if (config.showHealth) {
                 pObj.addProperty("health", round1(player.getHealth()));
                 pObj.addProperty("maxHealth", round1(player.getMaxHealth()));
             }
             if (config.showGamemode) {
-                pObj.addProperty("gamemode", player.interactionManager.getGameMode().getName());
+                pObj.addProperty("gamemode", player.interactionManager.getGameMode().asString());
             }
             pObj.addProperty("ping", player.networkHandler != null ? player.networkHandler.getLatency() : 0);
             playersArr.add(pObj);
@@ -106,6 +107,24 @@ public final class ServerStateSnapshotter {
         root.add("spawn", spawnObj);
         root.add("dimensions", dimensionsArr);
         root.add("players", playersArr);
+        root.addProperty("terrainEnabled", config.enableTerrain);
+
+        if (tileManager != null && config.enableTerrain) {
+            root.add("tiles", tileManager.buildTileIndexJson());
+            JsonObject tileStats = new JsonObject();
+            tileStats.addProperty("regions", tileManager.getTotalTileCount());
+            tileStats.addProperty("queuedChunks", tileManager.getQueuedChunkCount());
+            tileStats.addProperty("tileSize", TerrainTileManager.TILE_SIZE);
+            root.add("tileStats", tileStats);
+        } else {
+            root.add("tiles", new JsonObject());
+            JsonObject tileStats = new JsonObject();
+            tileStats.addProperty("regions", 0);
+            tileStats.addProperty("queuedChunks", 0);
+            tileStats.addProperty("tileSize", TerrainTileManager.TILE_SIZE);
+            root.add("tileStats", tileStats);
+        }
+
         root.addProperty("updatedAt", System.currentTimeMillis());
 
         latestJson.set(GSON.toJson(root));
