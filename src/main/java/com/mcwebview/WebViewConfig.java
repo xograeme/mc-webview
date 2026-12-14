@@ -1,0 +1,75 @@
+package com.mcwebview;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+public final class WebViewConfig {
+    private static final Logger LOGGER = LoggerFactory.getLogger(McWebViewMod.MOD_ID);
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+
+    public String host = "0.0.0.0";
+    public int port = 8080;
+    public int updateIntervalTicks = 10;
+    public String customTitle = "";
+    public boolean showSpectators = true;
+    public boolean showHealth = true;
+    public boolean showGamemode = true;
+    public boolean allowCors = true;
+
+    public static WebViewConfig load(Path configPath) {
+        WebViewConfig config = new WebViewConfig();
+        if (Files.exists(configPath)) {
+            try (Reader reader = Files.newBufferedReader(configPath, StandardCharsets.UTF_8)) {
+                WebViewConfig parsed = GSON.fromJson(reader, WebViewConfig.class);
+                if (parsed != null) {
+                    config = parsed;
+                }
+            } catch (Exception e) {
+                LOGGER.error("Failed to read config at {}, using defaults", configPath, e);
+            }
+        }
+        config.sanitize();
+        config.save(configPath);
+        return config;
+    }
+
+    public void sanitize() {
+        if (host == null || host.isBlank()) {
+            host = "0.0.0.0";
+        }
+        if (port < 1 || port > 65535) {
+            port = 8080;
+        }
+        if (updateIntervalTicks < 2) {
+            updateIntervalTicks = 2;
+        } else if (updateIntervalTicks > 200) {
+            updateIntervalTicks = 200;
+        }
+        if (customTitle == null) {
+            customTitle = "";
+        }
+    }
+
+    public void save(Path configPath) {
+        try {
+            Path parent = configPath.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            try (Writer writer = Files.newBufferedWriter(configPath, StandardCharsets.UTF_8)) {
+                GSON.toJson(this, writer);
+            }
+        } catch (IOException e) {
+            LOGGER.error("Failed to write config at {}", configPath, e);
+        }
+    }
+}

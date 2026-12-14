@@ -1,0 +1,130 @@
+package com.mcwebview;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.math.BlockPos;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
+
+public final class ServerStateSnapshotter {
+    private static final Gson GSON = new GsonBuilder().create();
+    private static final Pattern FORMATTING_CODES = Pattern.compile("§[0-9a-fk-orA-FK-OR]");
+
+    private final AtomicReference<String> latestJson = new AtomicReference<>(
+        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"updatedAt\":0}"
+    );
+
+    public void capture(MinecraftServer server, WebViewConfig config) {
+        JsonObject root = new JsonObject();
+
+        String rawMotd = server.getServerMotd();
+        String cleanMotd = rawMotd != null ? FORMATTING_CODES.matcher(rawMotd).replaceAll("").trim() : "";
+        String serverName = !config.customTitle.isBlank()
+            ? config.customTitle.trim()
+            : (!cleanMotd.isEmpty() ? cleanMotd : "Minecraft Server");
+
+        double mspt = round1(server.getAverageTickTime());
+        double tps = round1(Math.min(20.0, 1000.0 / Math.max(50.0, server.getAverageTickTime())));
+
+        ServerWorld overworld = server.getOverworld();
+        long worldTime = 0L;
+        String weather = "clear";
+        JsonObject spawnObj = new JsonObject();
+        spawnObj.addProperty("x", 0);
+        spawnObj.addProperty("y", 64);
+        spawnObj.addProperty("z", 0);
+
+        if (overworld != null) {
+            worldTime = overworld.getTimeOfDay();
+            if (overworld.isThundering()) {
+                weather = "thunder";
+            } else if (overworld.isRaining()) {
+                weather = "rain";
+            }
+            BlockPos spawnPos = overworld.getSpawnPos();
+            spawnObj.addProperty("x", spawnPos.getX());
+            spawnObj.addProperty("y", spawnPos.getY());
+            spawnObj.addProperty("z", spawnPos.getZ());
+        }
+
+        JsonArray dimensionsArr = new JsonArray();
+        List<String> dimList = new ArrayList<>();
+        for (ServerWorld world : server.getWorlds()) {
+            String dimId = world.getRegistryKey().getValue().toString();
+            dimList.add(dimId);
+        }
+        dimList.sort(Comparator.comparingInt(ServerStateSnapshotter::dimensionOrder).thenComparing(Comparator.naturalOrder()));
+        for (String dimId : dimList) {
+            dimensionsArr.add(dimId);
+        }
+
+        List<ServerPlayerEntity> playerList = new ArrayList<>(server.getPlayerManager().getPlayerList());
+        playerList.sort(Comparator.comparing(p -> p.getName().getString().toLowerCase()));
+
+        JsonArray playersArr = new JsonArray();
+        for (ServerPlayerEntity player : playerList) {
+            if (!config.showSpectators && player.isSpectator()) {
+                continue;
+            }
+            JsonObject pObj = new JsonObject();
+            pObj.addProperty("name", player.getName().getString());
+            pObj.addProperty("uuid", player.getUuidAsString());
+            pObj.addProperty("x", round1(player.getX()));
+            pObj.addProperty("y", round1(player.getY()));
+            pObj.addProperty("z", round1(player.getZ()));
+            pObj.addProperty("yaw", round1(player.getYaw()));
+            pObj.addProperty("dimension", player.getServerWorld().getRegistryKey().getValue().toString());
+            if (config.showHealth) {
+                pObj.addProperty("health", round1(player.getHealth()));
+                pObj.addProperty("maxHealth", round1(player.getMaxHealth()));
+            }
+            if (config.showGamemode) {
+                pObj.addProperty("gamemode", player.interactionManager.getGameMode().getName());
+            }
+            pObj.addProperty("ping", player.networkHandler != null ? player.networkHandler.getLatency() : 0);
+            playersArr.add(pObj);
+        }
+
+        root.addProperty("serverName", serverName);
+        root.addProperty("version", server.getVersion());
+        root.addProperty("onlineCount", playersArr.size());
+        root.addProperty("totalOnlineCount", server.getCurrentPlayerCount());
+        root.addProperty("maxPlayers", server.getMaxPlayerCount());
+        root.addProperty("tps", tps);
+        root.addProperty("mspt", mspt);
+        root.addProperty("worldTime", worldTime);
+        root.addProperty("weather", weather);
+        root.add("spawn", spawnObj);
+        root.add("dimensions", dimensionsArr);
+        root.add("players", playersArr);
+        root.addProperty("updatedAt", System.currentTimeMillis());
+
+        latestJson.set(GSON.toJson(root));
+    }
+
+    public String getLatestJson() {
+        return latestJson.get();
+    }
+
+    private static double round1(double value) {
+        return Math.round(value * 10.0) / 10.0;
+    }
+
+    private static int dimensionOrder(String id) {
+        return switch (id) {
+            case "minecraft:overworld" -> 0;
+            case "minecraft:the_nether" -> 1;
+            case "minecraft:the_end" -> 2;
+            default -> 3;
+        };
+    }
+}

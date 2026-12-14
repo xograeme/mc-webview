@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "mcwebview",
+  "version": "${version}",
+  "name": "MC WebView",
+  "description": "Lightweight server-side live web dashboard showing online players and real-time player positions across dimensions.",
+  "authors": [
+    "MC WebView"
+  ],
+  "contact": {},
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.mcwebview.McWebViewMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.15.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
