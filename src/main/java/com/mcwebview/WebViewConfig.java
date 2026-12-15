@@ -31,6 +31,11 @@ public final class WebViewConfig {
     public int playerAreaRefreshTicks = 100;
     public boolean renderNetherBelowCeiling = true;
 
+    // Shared SMP Atlas & Waypoints + Admin groundwork
+    public boolean enableWebPinEditing = true;
+    public String adminToken = "";
+    public int maxPins = 500;
+
     public static WebViewConfig load(Path configPath) {
         WebViewConfig config = new WebViewConfig();
         if (Files.exists(configPath)) {
@@ -72,6 +77,14 @@ public final class WebViewConfig {
             playerAreaRefreshTicks = 20;
         } else if (playerAreaRefreshTicks > 1200) {
             playerAreaRefreshTicks = 1200;
+        }
+        if (adminToken == null) {
+            adminToken = "";
+        }
+        if (maxPins < 10) {
+            maxPins = 10;
+        } else if (maxPins > 5000) {
+            maxPins = 5000;
         }
     }
 

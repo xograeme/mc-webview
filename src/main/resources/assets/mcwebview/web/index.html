@@ -110,6 +110,62 @@
         </div>
       </aside>
 
+      <aside id="pinCard" class="player-card pin-card hidden" aria-label="Selected pin details">
+        <div class="player-card-header">
+          <div class="player-card-identity">
+            <div id="pinCardIcon" class="pin-card-icon" aria-hidden="true"></div>
+            <div class="pin-card-title-wrap">
+              <div class="card-name-row">
+                <strong id="pinCardName">Waypoint</strong>
+                <span id="pinCardLockBadge" class="lock-badge hidden" title="Locked by admin">
+                  <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                  </svg>
+                  Locked
+                </span>
+              </div>
+              <div class="pin-card-meta-row">
+                <span id="pinCardCategory" class="pin-cat-badge">Base</span>
+                <span id="pinCardDimension" class="card-dim">Overworld</span>
+              </div>
+            </div>
+          </div>
+          <button id="pinCardCloseBtn" class="card-close" type="button" aria-label="Close pin details">&times;</button>
+        </div>
+
+        <div class="card-coords">
+          <div class="coord-box"><span class="coord-axis">X</span><span id="pinCardX" class="coord-num">0</span></div>
+          <div class="coord-box"><span class="coord-axis">Y</span><span id="pinCardY" class="coord-num">64</span></div>
+          <div class="coord-box"><span class="coord-axis">Z</span><span id="pinCardZ" class="coord-num">0</span></div>
+        </div>
+
+        <div id="pinCardPortalBox" class="pin-portal-box hidden">
+          <div id="pinCardPortalCoords" class="pin-portal-coords"></div>
+          <button id="pinCardPortalJumpBtn" class="action-btn portal-jump-btn" type="button">Jump to Nether Portal</button>
+        </div>
+
+        <p id="pinCardNote" class="pin-card-note hidden"></p>
+
+        <div class="card-stats">
+          <div class="card-stat-row">
+            <span class="stat-label">Created by</span>
+            <span id="pinCardAuthor" class="stat-val">—</span>
+          </div>
+          <div class="card-stat-row">
+            <span class="stat-label">Distance from spawn</span>
+            <span id="pinCardDistance" class="stat-val">0 blocks</span>
+          </div>
+        </div>
+
+        <div class="card-actions pin-card-actions">
+          <button id="pinCardCopyTpBtn" class="action-btn primary" type="button">Copy /tp</button>
+          <button id="pinCardEditBtn" class="action-btn" type="button">Edit</button>
+          <button id="pinCardDeleteBtn" class="action-btn danger" type="button">Delete</button>
+        </div>
+        <div id="pinCardError" class="inline-error hidden"></div>
+      </aside>
+
       <div class="hud-bottom-left">
         <div class="coord-readout">
           <span class="readout-pair"><span class="axis-tag">X</span><span id="cursorX">0</span></span>
@@ -168,25 +224,66 @@
             <line x1="15" y1="3" x2="15" y2="21"></line>
           </svg>
         </button>
+        <button id="togglePinsBtn" class="map-ctrl-btn active" type="button" title="Toggle waypoint pins">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+            <circle cx="12" cy="10" r="3"></circle>
+          </svg>
+        </button>
+        <div class="ctrl-divider"></div>
+        <button id="addPinModeBtn" class="map-ctrl-btn" type="button" title="Add Pin Mode (click map to place pin)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+            <line x1="12" y1="7" x2="12" y2="13"></line>
+            <line x1="9" y1="10" x2="15" y2="10"></line>
+          </svg>
+        </button>
       </div>
     </section>
 
-    <aside id="sidebar" class="sidebar" aria-label="Online players">
-      <div class="sidebar-header">
-        <div class="sidebar-title-row">
-          <h2>Players Online</h2>
+    <aside id="sidebar" class="sidebar" aria-label="Players and waypoints">
+      <div class="sidebar-tabs" role="tablist" aria-label="Sidebar views">
+        <button id="tabPlayersBtn" class="sidebar-tab active" type="button" role="tab" aria-selected="true">
+          <span>Players</span>
           <span id="sidebarCount" class="sidebar-count">0</span>
-        </div>
-        <div class="search-wrap">
-          <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="11" cy="11" r="8"></circle>
-            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-          </svg>
-          <input id="playerSearch" type="search" placeholder="Search players…" autocomplete="off">
-        </div>
+        </button>
+        <button id="tabPinsBtn" class="sidebar-tab" type="button" role="tab" aria-selected="false">
+          <span>Pins</span>
+          <span id="sidebarPinsCount" class="sidebar-count">0</span>
+        </button>
       </div>
 
-      <div id="playerList" class="player-list"></div>
+      <div id="playersPanel" class="sidebar-panel">
+        <div class="sidebar-header">
+          <div class="search-wrap">
+            <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input id="playerSearch" type="search" placeholder="Search players…" autocomplete="off">
+          </div>
+        </div>
+
+        <div id="playerList" class="player-list"></div>
+      </div>
+
+      <div id="pinsPanel" class="sidebar-panel hidden">
+        <div class="sidebar-header pins-header">
+          <div class="pins-search-row">
+            <div class="search-wrap">
+              <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input id="pinSearch" type="search" placeholder="Search pins…" autocomplete="off">
+            </div>
+            <button id="addPinBtn" class="add-pin-btn" type="button" title="Create a new waypoint pin">+ Add Pin</button>
+          </div>
+          <div id="pinCategoryChips" class="category-chips" role="group" aria-label="Filter pins by category"></div>
+        </div>
+
+        <div id="pinList" class="player-list pin-list"></div>
+      </div>
 
       <div class="sidebar-footer">
         <span id="lastUpdated" class="last-updated">Waiting for data…</span>
@@ -194,6 +291,63 @@
       </div>
     </aside>
   </main>
+
+  <div id="pinModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pinModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="pinModalTitle" class="modal-title">Add Waypoint Pin</h3>
+        <button id="pinModalCloseBtn" class="card-close" type="button" aria-label="Close modal">&times;</button>
+      </div>
+      <form id="pinModalForm" class="modal-form" novalidate>
+        <div class="form-field">
+          <label for="pinNameInput">Name <span class="req">*</span></label>
+          <input id="pinNameInput" type="text" maxlength="48" placeholder="e.g. Spawn Nether Portal" required autocomplete="off">
+        </div>
+
+        <div class="form-field">
+          <label>Category</label>
+          <div id="pinModalCategories" class="modal-category-grid"></div>
+        </div>
+
+        <div class="form-field">
+          <label for="pinDimSelect">Dimension</label>
+          <select id="pinDimSelect"></select>
+        </div>
+
+        <div class="form-coords-grid">
+          <div class="form-field">
+            <label for="pinXInput">X</label>
+            <input id="pinXInput" type="number" step="1" required>
+          </div>
+          <div class="form-field">
+            <label for="pinYInput">Y</label>
+            <input id="pinYInput" type="number" step="1" value="64" required>
+          </div>
+          <div class="form-field">
+            <label for="pinZInput">Z</label>
+            <input id="pinZInput" type="number" step="1" required>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="pinNoteInput">Note <span class="label-opt">(optional)</span></label>
+          <textarea id="pinNoteInput" rows="2" maxlength="160" placeholder="Directions, farm rates, portal link info…"></textarea>
+        </div>
+
+        <div class="form-field">
+          <label for="pinAuthorInput">Your Name / Created By</label>
+          <input id="pinAuthorInput" type="text" maxlength="32" placeholder="Your Minecraft name" autocomplete="off">
+        </div>
+
+        <div id="pinModalError" class="inline-error hidden" role="alert"></div>
+
+        <div class="modal-actions">
+          <button id="pinModalCancelBtn" class="action-btn" type="button">Cancel</button>
+          <button id="pinModalSaveBtn" class="action-btn primary" type="submit">Save Pin</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>

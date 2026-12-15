@@ -20,10 +20,14 @@ public final class ServerStateSnapshotter {
     private static final Pattern FORMATTING_CODES = Pattern.compile("§[0-9a-fk-orA-FK-OR]");
 
     private final AtomicReference<String> latestJson = new AtomicReference<>(
-        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0},\"updatedAt\":0}"
+        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0},\"pins\":[],\"pinsEnabled\":true,\"updatedAt\":0}"
     );
 
     public void capture(MinecraftServer server, WebViewConfig config, TerrainTileManager tileManager) {
+        capture(server, config, tileManager, null);
+    }
+
+    public void capture(MinecraftServer server, WebViewConfig config, TerrainTileManager tileManager, PinStore pinStore) {
         JsonObject root = new JsonObject();
 
         String rawMotd = server.getServerMotd();
@@ -125,6 +129,8 @@ public final class ServerStateSnapshotter {
             root.add("tileStats", tileStats);
         }
 
+        root.add("pins", pinStore != null ? pinStore.toJsonArray() : new JsonArray());
+        root.addProperty("pinsEnabled", config.enableWebPinEditing);
         root.addProperty("updatedAt", System.currentTimeMillis());
 
         latestJson.set(GSON.toJson(root));

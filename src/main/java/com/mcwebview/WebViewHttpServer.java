@@ -1,17 +1,24 @@
 package com.mcwebview;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,10 +28,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class WebViewHttpServer {
     private static final Logger LOGGER = LoggerFactory.getLogger(McWebViewMod.MOD_ID);
+    private static final Gson GSON = new GsonBuilder().create();
     private static final String RESOURCE_PREFIX = "/assets/mcwebview/web/";
+    private static final int MAX_PIN_BODY_BYTES = 16 * 1024;
 
     private final ServerStateSnapshotter snapshotter;
     private final TerrainTileManager tileManager;
+    private final PinStore pinStore;
     private final Map<String, StaticAsset> staticAssets = new ConcurrentHashMap<>();
 
     private HttpServer server;
@@ -34,8 +44,13 @@ public final class WebViewHttpServer {
     private record StaticAsset(byte[] bytes, String contentType) {}
 
     public WebViewHttpServer(ServerStateSnapshotter snapshotter, TerrainTileManager tileManager) {
+        this(snapshotter, tileManager, null);
+    }
+
+    public WebViewHttpServer(ServerStateSnapshotter snapshotter, TerrainTileManager tileManager, PinStore pinStore) {
         this.snapshotter = snapshotter;
         this.tileManager = tileManager;
+        this.pinStore = pinStore;
         loadStaticAssets();
     }
 
@@ -67,6 +82,7 @@ public final class WebViewHttpServer {
 
         httpServer.createContext("/api/status", this::handleApiStatus);
         httpServer.createContext("/api/tiles", this::handleApiTile);
+        httpServer.createContext("/api/pins", this::handleApiPins);
         httpServer.createContext("/", this::handleStatic);
 
         AtomicInteger threadId = new AtomicInteger(1);
@@ -193,6 +209,270 @@ public final class WebViewHttpServer {
         } finally {
             exchange.close();
         }
+    }
+
+    private void handleApiPins(HttpExchange exchange) throws IOException {
+        try {
+            applyPinHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (pinStore == null) {
+                sendJsonError(exchange, 503, "Pin store unavailable");
+                return;
+            }
+
+            if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+                Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
+                String dim = params.get("dim");
+                String payload = GSON.toJson(pinStore.toJsonArray(dim));
+                if ("HEAD".equalsIgnoreCase(method)) {
+                    Headers headers = exchange.getResponseHeaders();
+                    headers.set("Content-Type", "application/json; charset=utf-8");
+                    headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+                    exchange.sendResponseHeaders(200, -1);
+                    return;
+                }
+                sendJson(exchange, 200, payload);
+                return;
+            }
+
+            boolean admin = isAdmin(exchange);
+            WebViewConfig cfg = this.activeConfig;
+
+            if ("POST".equalsIgnoreCase(method)) {
+                if (cfg != null && !cfg.enableWebPinEditing && !admin) {
+                    sendJsonError(exchange, 403, "Web pin editing is disabled");
+                    return;
+                }
+                JsonObject body = readJsonObjectBody(exchange);
+                if (body == null) {
+                    return;
+                }
+                try {
+                    String name = getOptionalString(body, "name");
+                    String category = getOptionalString(body, "category");
+                    String dimension = getOptionalString(body, "dimension");
+                    int x = getRequiredInt(body, "x");
+                    int y = getRequiredInt(body, "y");
+                    int z = getRequiredInt(body, "z");
+                    String note = getOptionalString(body, "note");
+                    String color = getOptionalString(body, "color");
+                    String createdBy = getOptionalString(body, "createdBy");
+                    int maxPins = cfg != null ? cfg.maxPins : 500;
+
+                    PinStore.Pin created = pinStore.addPin(
+                        name, category, dimension, x, y, z, note, color, createdBy, maxPins
+                    );
+                    sendJson(exchange, 201, GSON.toJson(PinStore.toJsonObject(created)));
+                } catch (PinStore.PinLimitReachedException e) {
+                    sendJsonError(exchange, 409, e.getMessage());
+                } catch (IllegalArgumentException e) {
+                    sendJsonError(exchange, 400, e.getMessage());
+                }
+                return;
+            }
+
+            if ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method)) {
+                if (cfg != null && !cfg.enableWebPinEditing && !admin) {
+                    sendJsonError(exchange, 403, "Web pin editing is disabled");
+                    return;
+                }
+                Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
+                String id = params.get("id");
+                if (id == null || id.isBlank()) {
+                    sendJsonError(exchange, 400, "Missing id query parameter");
+                    return;
+                }
+                JsonObject body = readJsonObjectBody(exchange);
+                if (body == null) {
+                    return;
+                }
+                try {
+                    String name = getOptionalString(body, "name");
+                    String category = getOptionalString(body, "category");
+                    String dimension = getOptionalString(body, "dimension");
+                    Integer x = getOptionalInt(body, "x");
+                    Integer y = getOptionalInt(body, "y");
+                    Integer z = getOptionalInt(body, "z");
+                    String note = getOptionalString(body, "note");
+                    String color = getOptionalString(body, "color");
+                    Boolean locked = getOptionalBoolean(body, "locked");
+
+                    PinStore.Pin updated = pinStore.updatePin(
+                        id, name, category, dimension, x, y, z, note, color, locked, admin
+                    );
+                    sendJson(exchange, 200, GSON.toJson(PinStore.toJsonObject(updated)));
+                } catch (PinStore.PinNotFoundException e) {
+                    sendJsonError(exchange, 404, e.getMessage());
+                } catch (PinStore.PinLockedException e) {
+                    sendJsonError(exchange, 403, e.getMessage());
+                } catch (IllegalArgumentException e) {
+                    sendJsonError(exchange, 400, e.getMessage());
+                }
+                return;
+            }
+
+            if ("DELETE".equalsIgnoreCase(method)) {
+                if (cfg != null && !cfg.enableWebPinEditing && !admin) {
+                    sendJsonError(exchange, 403, "Web pin editing is disabled");
+                    return;
+                }
+                Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
+                String id = params.get("id");
+                if (id == null || id.isBlank()) {
+                    sendJsonError(exchange, 400, "Missing id query parameter");
+                    return;
+                }
+                try {
+                    PinStore.Pin deleted = pinStore.deletePin(id, admin);
+                    JsonObject result = new JsonObject();
+                    result.addProperty("deleted", true);
+                    result.addProperty("id", deleted.id());
+                    sendJson(exchange, 200, GSON.toJson(result));
+                } catch (PinStore.PinNotFoundException e) {
+                    sendJsonError(exchange, 404, e.getMessage());
+                } catch (PinStore.PinLockedException e) {
+                    sendJsonError(exchange, 403, e.getMessage());
+                } catch (IllegalArgumentException e) {
+                    sendJsonError(exchange, 400, e.getMessage());
+                }
+                return;
+            }
+
+            sendJsonError(exchange, 405, "Method Not Allowed");
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private boolean isAdmin(HttpExchange exchange) {
+        WebViewConfig cfg = this.activeConfig;
+        if (cfg == null || cfg.adminToken == null || cfg.adminToken.isBlank()) {
+            return false;
+        }
+        String provided = exchange.getRequestHeaders().getFirst("X-Admin-Token");
+        if (provided == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+            provided.getBytes(StandardCharsets.UTF_8),
+            cfg.adminToken.getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    private JsonObject readJsonObjectBody(HttpExchange exchange) throws IOException {
+        byte[] raw;
+        try (InputStream in = exchange.getRequestBody()) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[2048];
+            int total = 0;
+            int read;
+            while ((read = in.read(buf)) != -1) {
+                total += read;
+                if (total > MAX_PIN_BODY_BYTES) {
+                    sendJsonError(exchange, 413, "Request body exceeds 16KB limit");
+                    return null;
+                }
+                baos.write(buf, 0, read);
+            }
+            raw = baos.toByteArray();
+        }
+
+        String text = new String(raw, StandardCharsets.UTF_8).trim();
+        if (text.isEmpty()) {
+            sendJsonError(exchange, 400, "Request body is required");
+            return null;
+        }
+        try {
+            JsonElement parsed = JsonParser.parseString(text);
+            if (parsed == null || !parsed.isJsonObject()) {
+                sendJsonError(exchange, 400, "Request body must be a JSON object");
+                return null;
+            }
+            return parsed.getAsJsonObject();
+        } catch (Exception e) {
+            sendJsonError(exchange, 400, "Invalid JSON body");
+            return null;
+        }
+    }
+
+    private void applyPinHeaders(Headers headers) {
+        headers.set("X-Content-Type-Options", "nosniff");
+        WebViewConfig cfg = this.activeConfig;
+        if (cfg != null && cfg.allowCors) {
+            headers.set("Access-Control-Allow-Origin", "*");
+            headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS");
+            headers.set("Access-Control-Allow-Headers", "Content-Type, X-Admin-Token");
+        }
+    }
+
+    private void sendJson(HttpExchange exchange, int status, String json) throws IOException {
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        Headers headers = exchange.getResponseHeaders();
+        headers.set("Content-Type", "application/json; charset=utf-8");
+        headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream os = exchange.getResponseBody()) {
+            os.write(bytes);
+        }
+    }
+
+    private void sendJsonError(HttpExchange exchange, int status, String message) throws IOException {
+        JsonObject err = new JsonObject();
+        err.addProperty("error", message);
+        sendJson(exchange, status, GSON.toJson(err));
+    }
+
+    private static String getOptionalString(JsonObject obj, String key) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+            return null;
+        }
+        JsonElement el = obj.get(key);
+        if (!el.isJsonPrimitive()) {
+            throw new IllegalArgumentException("Field '" + key + "' must be a string");
+        }
+        return el.getAsString();
+    }
+
+    private static int getRequiredInt(JsonObject obj, String key) {
+        Integer value = getOptionalInt(obj, key);
+        if (value == null) {
+            throw new IllegalArgumentException("Field '" + key + "' is required");
+        }
+        return value;
+    }
+
+    private static Integer getOptionalInt(JsonObject obj, String key) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+            return null;
+        }
+        JsonElement el = obj.get(key);
+        if (!el.isJsonPrimitive()) {
+            throw new IllegalArgumentException("Field '" + key + "' must be a number");
+        }
+        try {
+            double d = el.getAsDouble();
+            if (!Double.isFinite(d)) {
+                throw new IllegalArgumentException("Field '" + key + "' must be a finite number");
+            }
+            return (int) Math.round(d);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Field '" + key + "' must be a number");
+        }
+    }
+
+    private static Boolean getOptionalBoolean(JsonObject obj, String key) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+            return null;
+        }
+        JsonElement el = obj.get(key);
+        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) {
+            throw new IllegalArgumentException("Field '" + key + "' must be a boolean");
+        }
+        return el.getAsBoolean();
     }
 
     private void handleStatic(HttpExchange exchange) throws IOException {

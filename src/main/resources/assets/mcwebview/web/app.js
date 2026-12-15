@@ -3,6 +3,42 @@
 
   const POLL_INTERVAL_MS = 1000;
   const TRAIL_MAX_POINTS = 45;
+  const AUTHOR_STORAGE_KEY = "mcwebview_author";
+
+  const PIN_CATEGORIES = [
+    { id: "base", label: "Base", color: "#22c55e" },
+    { id: "portal", label: "Portal", color: "#a855f7" },
+    { id: "town", label: "Town", color: "#38bdf8" },
+    { id: "farm", label: "Farm", color: "#eab308" },
+    { id: "poi", label: "POI", color: "#f97316" },
+    { id: "other", label: "Other", color: "#94a3b8" },
+  ];
+
+  const PIN_CATEGORY_MAP = Object.fromEntries(PIN_CATEGORIES.map((c) => [c.id, c]));
+
+  function getPinCategory(catId) {
+    return PIN_CATEGORY_MAP[catId] || PIN_CATEGORY_MAP.other;
+  }
+
+  function getCategoryIconSvg(catId, size = 14) {
+    const s = `viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"`;
+    switch (catId) {
+      case "base":
+        return `<svg ${s}><path d="M3 10.5L12 3l9 7.5"></path><path d="M5 9.5V20h14V9.5"></path><path d="M9.5 20v-6h5v6"></path></svg>`;
+      case "portal":
+        return `<svg ${s}><ellipse cx="12" cy="12" rx="6.5" ry="9"></ellipse><ellipse cx="12" cy="12" rx="3" ry="5"></ellipse></svg>`;
+      case "town":
+        return `<svg ${s}><path d="M5 21V4"></path><path d="M5 4h11l-2.5 4.5L16 13H5"></path></svg>`;
+      case "farm":
+        return `<svg ${s}><path d="M12 21V9"></path><path d="M12 13c-4 0-6-3-6-7 4 0 6 3 6 7z"></path><path d="M12 11c4 0 6-3 6-7-4 0-6 3-6 7z"></path></svg>`;
+      case "poi":
+        return `<svg ${s}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>`;
+      default:
+        return `<svg ${s}><circle cx="12" cy="12" r="7"></circle><circle cx="12" cy="12" r="2.5" fill="currentColor"></circle></svg>`;
+    }
+  }
+
+  const LOCK_ICON_SVG = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>`;
 
   const DIMENSION_META = {
     "minecraft:overworld": {
@@ -60,8 +96,17 @@
   const tpsValueEl = document.getElementById("tpsValue");
   const sidebarEl = document.getElementById("sidebar");
   const sidebarCountEl = document.getElementById("sidebarCount");
+  const sidebarPinsCountEl = document.getElementById("sidebarPinsCount");
+  const tabPlayersBtn = document.getElementById("tabPlayersBtn");
+  const tabPinsBtn = document.getElementById("tabPinsBtn");
+  const playersPanelEl = document.getElementById("playersPanel");
+  const pinsPanelEl = document.getElementById("pinsPanel");
   const playerSearchEl = document.getElementById("playerSearch");
   const playerListEl = document.getElementById("playerList");
+  const pinSearchEl = document.getElementById("pinSearch");
+  const addPinBtn = document.getElementById("addPinBtn");
+  const pinCategoryChipsEl = document.getElementById("pinCategoryChips");
+  const pinListEl = document.getElementById("pinList");
   const lastUpdatedEl = document.getElementById("lastUpdated");
   const demoToggleBtn = document.getElementById("demoToggleBtn");
   const bannerNoticeEl = document.getElementById("bannerNotice");
@@ -94,15 +139,66 @@
   const cardCopyTpBtn = document.getElementById("cardCopyTpBtn");
   const cardCloseBtn = document.getElementById("cardCloseBtn");
 
+  // Pin Card Elements
+  const pinCardEl = document.getElementById("pinCard");
+  const pinCardIconEl = document.getElementById("pinCardIcon");
+  const pinCardNameEl = document.getElementById("pinCardName");
+  const pinCardLockBadgeEl = document.getElementById("pinCardLockBadge");
+  const pinCardCategoryEl = document.getElementById("pinCardCategory");
+  const pinCardDimensionEl = document.getElementById("pinCardDimension");
+  const pinCardXEl = document.getElementById("pinCardX");
+  const pinCardYEl = document.getElementById("pinCardY");
+  const pinCardZEl = document.getElementById("pinCardZ");
+  const pinCardPortalBoxEl = document.getElementById("pinCardPortalBox");
+  const pinCardPortalCoordsEl = document.getElementById("pinCardPortalCoords");
+  const pinCardPortalJumpBtn = document.getElementById("pinCardPortalJumpBtn");
+  const pinCardNoteEl = document.getElementById("pinCardNote");
+  const pinCardAuthorEl = document.getElementById("pinCardAuthor");
+  const pinCardDistanceEl = document.getElementById("pinCardDistance");
+  const pinCardCopyTpBtn = document.getElementById("pinCardCopyTpBtn");
+  const pinCardEditBtn = document.getElementById("pinCardEditBtn");
+  const pinCardDeleteBtn = document.getElementById("pinCardDeleteBtn");
+  const pinCardCloseBtn = document.getElementById("pinCardCloseBtn");
+  const pinCardErrorEl = document.getElementById("pinCardError");
+
+  // Pin Modal Elements
+  const pinModalBackdropEl = document.getElementById("pinModalBackdrop");
+  const pinModalTitleEl = document.getElementById("pinModalTitle");
+  const pinModalCloseBtn = document.getElementById("pinModalCloseBtn");
+  const pinModalFormEl = document.getElementById("pinModalForm");
+  const pinNameInputEl = document.getElementById("pinNameInput");
+  const pinModalCategoriesEl = document.getElementById("pinModalCategories");
+  const pinDimSelectEl = document.getElementById("pinDimSelect");
+  const pinXInputEl = document.getElementById("pinXInput");
+  const pinYInputEl = document.getElementById("pinYInput");
+  const pinZInputEl = document.getElementById("pinZInput");
+  const pinNoteInputEl = document.getElementById("pinNoteInput");
+  const pinAuthorInputEl = document.getElementById("pinAuthorInput");
+  const pinModalErrorEl = document.getElementById("pinModalError");
+  const pinModalCancelBtn = document.getElementById("pinModalCancelBtn");
+  const pinModalSaveBtn = document.getElementById("pinModalSaveBtn");
+
+  // Map Controls
+  const togglePinsBtn = document.getElementById("togglePinsBtn");
+  const addPinModeBtn = document.getElementById("addPinModeBtn");
+
   // App State
   const state = {
     data: null,
     activeDimension: "minecraft:overworld",
+    sidebarTab: "players", // players | pins
     selectedUuid: null,
+    selectedPinId: null,
     following: false,
     showTerrain: true,
     showGrid: true,
     showTrails: true,
+    showPins: true,
+    addPinMode: false,
+    pins: [],
+    pinsEnabled: true,
+    pinSearchQuery: "",
+    pinCategoryFilter: "all",
     tileSize: 512,
     tileCache: new Map(),
     demoTileCache: new Map(),
@@ -121,11 +217,41 @@
     },
     cursor: { x: 0, z: 0 },
     hoveredUuid: null,
+    hoveredPinId: null,
     // Interpolated player states keyed by uuid
     trackedPlayers: new Map(),
     avatarCache: new Map(),
     lastFrameTime: performance.now(),
+    modal: {
+      open: false,
+      mode: "add", // add | edit
+      pinId: null,
+      category: "base",
+      submitting: false,
+    },
+    deleteConfirmPinId: null,
+    deleteConfirmTimer: null,
   };
+
+  function canEditPins() {
+    return state.demoMode || Boolean(state.pinsEnabled);
+  }
+
+  function loadSavedAuthor() {
+    try {
+      return localStorage.getItem(AUTHOR_STORAGE_KEY) || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function saveAuthor(name) {
+    try {
+      localStorage.setItem(AUTHOR_STORAGE_KEY, name);
+    } catch {
+      // Ignore storage failures
+    }
+  }
 
   // Fallback pixel-styled avatar SVG data URL
   function makeFallbackAvatar(name) {
@@ -186,6 +312,99 @@
     { name: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", dim: "minecraft:the_end", cx: 0, cz: 0, rx: 120, rz: 120, speed: 0.25, phase: 2.4, y: 62, health: 19, ping: 32, gamemode: "survival" },
   ];
 
+  const demoPins = [
+    {
+      id: "demo-spawn-town",
+      name: "Spawn Plaza",
+      category: "town",
+      dimension: "minecraft:overworld",
+      x: 0,
+      y: 65,
+      z: 0,
+      note: "Community trading hall, anvil station, and starter supplies.",
+      color: "#38bdf8",
+      createdBy: "Admin",
+      createdAt: Date.now() - 86400000 * 5,
+      updatedAt: Date.now() - 86400000 * 2,
+      locked: true,
+    },
+    {
+      id: "demo-ow-portal",
+      name: "Overworld Hub Portal",
+      category: "portal",
+      dimension: "minecraft:overworld",
+      x: 96,
+      y: 66,
+      z: -64,
+      note: "Main portal linked 1:8 directly to the Nether Roof Hub.",
+      color: "#a855f7",
+      createdBy: "Alex",
+      createdAt: Date.now() - 86400000 * 4,
+      updatedAt: Date.now() - 86400000 * 4,
+      locked: false,
+    },
+    {
+      id: "demo-nether-portal",
+      name: "Nether Roof Hub",
+      category: "portal",
+      dimension: "minecraft:the_nether",
+      x: 12,
+      y: 118,
+      z: -8,
+      note: "Ice boat highways N/S/E/W. Paired with Overworld Hub Portal.",
+      color: "#a855f7",
+      createdBy: "NetherRunner",
+      createdAt: Date.now() - 86400000 * 4,
+      updatedAt: Date.now() - 86400000 * 3,
+      locked: false,
+    },
+    {
+      id: "demo-iron-farm",
+      name: "Iron & Villager Farm",
+      category: "farm",
+      dimension: "minecraft:overworld",
+      x: -184,
+      y: 72,
+      z: 128,
+      note: "400+ ingots/hr. Please close the trapdoor behind you!",
+      color: "#eab308",
+      createdBy: "Steve",
+      createdAt: Date.now() - 86400000 * 2,
+      updatedAt: Date.now() - 86400000 * 2,
+      locked: false,
+    },
+    {
+      id: "demo-alex-base",
+      name: "Cliffside Base",
+      category: "base",
+      dimension: "minecraft:overworld",
+      x: 145,
+      y: 84,
+      z: -110,
+      note: "Auto-sorter storage room and level-30 enchanting library.",
+      color: "#22c55e",
+      createdBy: "Alex",
+      createdAt: Date.now() - 86400000,
+      updatedAt: Date.now() - 86400000,
+      locked: false,
+    },
+    {
+      id: "demo-end-xp",
+      name: "Enderman XP Platform",
+      category: "poi",
+      dimension: "minecraft:the_end",
+      x: 0,
+      y: 62,
+      z: 120,
+      note: "Level 0 to 30 in 45 seconds. Bring a Sweeping Edge sword.",
+      color: "#f97316",
+      createdBy: "EnderScout",
+      createdAt: Date.now() - 43200000,
+      updatedAt: Date.now() - 43200000,
+      locked: false,
+    },
+  ];
+
   function generateDemoSnapshot() {
     const t = performance.now() / 1000;
     const players = demoActors.map((a) => {
@@ -224,6 +443,8 @@
       spawn: { x: 0, y: 64, z: 0 },
       dimensions: ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"],
       players,
+      pins: demoPins.map((p) => ({ ...p })),
+      pinsEnabled: true,
       terrainEnabled: true,
       tiles: {
         "minecraft:overworld": { "-1,-1": 1, "0,-1": 1, "-1,0": 1, "0,0": 1 },
@@ -262,16 +483,25 @@
 
   function ingestSnapshot(snapshot, mode) {
     state.data = snapshot;
+    state.pins = Array.isArray(snapshot.pins) ? snapshot.pins : [];
+    state.pinsEnabled = state.demoMode ? true : Boolean(snapshot.pinsEnabled);
     if (snapshot.tileStats?.tileSize) {
       state.tileSize = snapshot.tileStats.tileSize;
     }
     setConnectionState(mode);
 
-    if (mode === "demo") {
-      showBanner("Demo Preview — simulated players shown.", "Connect to Live", () => setDemoMode(false));
+    if (state.addPinMode) {
+      showBanner("Add Pin Mode — click anywhere on the map to place a waypoint.", "Cancel", () => setAddPinMode(false));
+    } else if (mode === "demo") {
+      showBanner("Demo Preview — simulated players & waypoints shown.", "Connect to Live", () => setDemoMode(false));
     } else {
       hideBanner();
     }
+
+    if (!canEditPins() && state.addPinMode) {
+      setAddPinMode(false);
+    }
+    updatePinEditControls();
 
     // Initialize camera on world spawn on first load
     if (!state.camera.initialized && snapshot.spawn) {
@@ -334,7 +564,9 @@
     renderHeader(snapshot);
     renderDimensionTabs(snapshot, dims);
     renderSidebar(snapshot);
+    renderPinsSidebar();
     updateSelectedPlayerCard();
+    updateSelectedPinCard();
   }
 
   function getAvailableDimensions(snapshot) {
@@ -342,6 +574,11 @@
     for (const p of snapshot.players || []) {
       if (p.dimension && !dims.includes(p.dimension)) {
         dims.push(p.dimension);
+      }
+    }
+    for (const pin of snapshot.pins || []) {
+      if (pin.dimension && !dims.includes(pin.dimension)) {
+        dims.push(pin.dimension);
       }
     }
     if (dims.length === 0) {
@@ -458,8 +695,147 @@
     if (state.data) {
       renderDimensionTabs(state.data, getAvailableDimensions(state.data));
       renderSidebar(state.data);
+      renderPinsSidebar();
     }
     updatePortalHint();
+  }
+
+  function setSidebarTab(tab) {
+    state.sidebarTab = tab;
+    const isPlayers = tab === "players";
+    tabPlayersBtn.classList.toggle("active", isPlayers);
+    tabPlayersBtn.setAttribute("aria-selected", String(isPlayers));
+    tabPinsBtn.classList.toggle("active", !isPlayers);
+    tabPinsBtn.setAttribute("aria-selected", String(!isPlayers));
+    playersPanelEl.classList.toggle("hidden", !isPlayers);
+    pinsPanelEl.classList.toggle("hidden", isPlayers);
+    if (!isPlayers) {
+      renderPinsSidebar();
+    }
+  }
+
+  function updatePinEditControls() {
+    const editable = canEditPins();
+    addPinBtn.classList.toggle("hidden", !editable);
+    addPinBtn.disabled = !editable;
+    addPinModeBtn.classList.toggle("hidden", !editable);
+    addPinModeBtn.disabled = !editable;
+  }
+
+  function setAddPinMode(enabled) {
+    if (enabled && !canEditPins()) return;
+    state.addPinMode = enabled;
+    addPinModeBtn.classList.toggle("active", enabled);
+    canvas.classList.toggle("crosshair", enabled);
+    if (enabled) {
+      showBanner("Add Pin Mode — click anywhere on the map to place a waypoint.", "Cancel", () => setAddPinMode(false));
+    } else if (state.demoMode) {
+      showBanner("Demo Preview — simulated players & waypoints shown.", "Connect to Live", () => setDemoMode(false));
+    } else if (state.connectionState === "live") {
+      hideBanner();
+    }
+  }
+
+  function renderPinCategoryChips() {
+    const items = [{ id: "all", label: "All", color: null }, ...PIN_CATEGORIES];
+    pinCategoryChipsEl.innerHTML = "";
+    for (const item of items) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isActive = state.pinCategoryFilter === item.id;
+      btn.className = "cat-chip" + (isActive ? " active" : "");
+      if (isActive && item.color) {
+        btn.style.borderColor = hexToRgba(item.color, 0.65);
+        btn.style.background = hexToRgba(item.color, 0.16);
+      }
+      btn.innerHTML = (item.color ? `<span class="cat-dot" style="background:${item.color}"></span>` : "") + `<span>${escapeHtml(item.label)}</span>`;
+      btn.addEventListener("click", () => {
+        state.pinCategoryFilter = item.id;
+        renderPinCategoryChips();
+        renderPinsSidebar();
+      });
+      pinCategoryChipsEl.appendChild(btn);
+    }
+  }
+
+  function renderPinsSidebar() {
+    const pins = state.pins || [];
+    sidebarPinsCountEl.textContent = String(pins.length);
+
+    const query = state.pinSearchQuery.trim().toLowerCase();
+    const catFilter = state.pinCategoryFilter;
+    const filtered = pins.filter((pin) => {
+      if (catFilter !== "all" && pin.category !== catFilter) return false;
+      if (!query) return true;
+      const catLabel = getPinCategory(pin.category).label.toLowerCase();
+      return (
+        (pin.name || "").toLowerCase().includes(query) ||
+        (pin.note || "").toLowerCase().includes(query) ||
+        (pin.createdBy || "").toLowerCase().includes(query) ||
+        catLabel.includes(query)
+      );
+    });
+
+    if (pins.length === 0) {
+      pinListEl.innerHTML = `
+        <div class="empty-state">
+          <p><strong>No waypoint pins yet.</strong></p>
+          <p>${canEditPins() ? "Right-click anywhere on the map or click <strong>+ Add Pin</strong> to mark a base, portal, or farm." : "Pins added in-game with <code>/pin add</code> will appear here."}</p>
+        </div>
+      `;
+      return;
+    }
+
+    if (filtered.length === 0) {
+      pinListEl.innerHTML = `<div class="empty-state"><p>No pins match the current filter.</p></div>`;
+      return;
+    }
+
+    // Current dimension first, then alphabetically by name
+    filtered.sort((a, b) => {
+      const aActive = a.dimension === state.activeDimension ? 0 : 1;
+      const bActive = b.dimension === state.activeDimension ? 0 : 1;
+      if (aActive !== bActive) return aActive - bActive;
+      return (a.name || "").localeCompare(b.name || "");
+    });
+
+    pinListEl.innerHTML = "";
+    for (const pin of filtered) {
+      const cat = getPinCategory(pin.category);
+      const color = pin.color || cat.color;
+      const dimMeta = getDimMeta(pin.dimension);
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "player-row pin-row" + (pin.id === state.selectedPinId ? " selected" : "");
+      const noteHtml = pin.note
+        ? `<div class="pin-row-note">${escapeHtml(pin.note)}</div>`
+        : "";
+      const lockHtml = pin.locked
+        ? `<span class="pin-lock-icon" title="Locked by admin">${LOCK_ICON_SVG}</span>`
+        : "";
+      row.innerHTML = `
+        <span class="pin-row-icon" style="color:${escapeHtml(color)};background:${hexToRgba(color, 0.14)};border-color:${hexToRgba(color, 0.35)}">${getCategoryIconSvg(pin.category, 15)}</span>
+        <div class="row-info">
+          <div class="row-top">
+            <span class="pin-row-name-wrap">
+              <span class="row-name">${escapeHtml(pin.name)}</span>
+              ${lockHtml}
+            </span>
+            <span class="row-dim-pill" style="color:${dimMeta.color}">${escapeHtml(dimMeta.short)}</span>
+          </div>
+          <div class="row-bottom">
+            <span>${Math.round(pin.x)}, ${Math.round(pin.y)}, ${Math.round(pin.z)}</span>
+            <span class="row-ping">${escapeHtml(cat.label)}</span>
+          </div>
+          ${noteHtml}
+        </div>
+      `;
+      row.addEventListener("click", () => {
+        focusPin(pin.id, true);
+        sidebarEl.classList.remove("open");
+      });
+      pinListEl.appendChild(row);
+    }
   }
 
   // Sidebar Rendering
@@ -524,10 +900,13 @@
     }
   }
 
-  // Player Selection & Focus
+  // Player & Pin Selection & Focus
   function focusPlayer(uuid, follow = true) {
     const tracked = state.trackedPlayers.get(uuid);
     if (!tracked) return;
+    state.selectedPinId = null;
+    resetDeleteConfirm();
+    pinCardEl.classList.add("hidden");
     state.selectedUuid = uuid;
     state.following = follow;
     if (tracked.dimension !== state.activeDimension) {
@@ -539,14 +918,381 @@
       state.camera.targetZoom = 1.25;
     }
     updateSelectedPlayerCard();
-    if (state.data) renderSidebar(state.data);
+    if (state.data) {
+      renderSidebar(state.data);
+      renderPinsSidebar();
+    }
+  }
+
+  function focusPin(pinId, centerCamera = true) {
+    const pin = state.pins.find((p) => p.id === pinId);
+    if (!pin) return;
+    state.selectedUuid = null;
+    state.following = false;
+    playerCardEl.classList.add("hidden");
+    state.selectedPinId = pin.id;
+    resetDeleteConfirm();
+    pinCardErrorEl.classList.add("hidden");
+
+    if (pin.dimension !== state.activeDimension) {
+      setActiveDimension(pin.dimension);
+    }
+    if (centerCamera) {
+      state.camera.targetX = pin.x;
+      state.camera.targetZ = pin.z;
+      if (state.camera.targetZoom < 0.8) {
+        state.camera.targetZoom = 1.25;
+      }
+    }
+    updateSelectedPinCard();
+    if (state.data) {
+      renderSidebar(state.data);
+      renderPinsSidebar();
+    }
   }
 
   function clearSelection() {
     state.selectedUuid = null;
+    state.selectedPinId = null;
     state.following = false;
+    resetDeleteConfirm();
     playerCardEl.classList.add("hidden");
-    if (state.data) renderSidebar(state.data);
+    pinCardEl.classList.add("hidden");
+    if (state.data) {
+      renderSidebar(state.data);
+      renderPinsSidebar();
+    }
+  }
+
+  function resetDeleteConfirm() {
+    if (state.deleteConfirmTimer) {
+      clearTimeout(state.deleteConfirmTimer);
+      state.deleteConfirmTimer = null;
+    }
+    state.deleteConfirmPinId = null;
+    pinCardDeleteBtn.textContent = "Delete";
+    pinCardDeleteBtn.classList.remove("confirming");
+  }
+
+  function updateSelectedPinCard() {
+    if (!state.selectedPinId) {
+      pinCardEl.classList.add("hidden");
+      return;
+    }
+    const pin = state.pins.find((p) => p.id === state.selectedPinId);
+    if (!pin) {
+      state.selectedPinId = null;
+      resetDeleteConfirm();
+      pinCardEl.classList.add("hidden");
+      return;
+    }
+
+    const cat = getPinCategory(pin.category);
+    const color = pin.color || cat.color;
+    const dimMeta = getDimMeta(pin.dimension);
+
+    pinCardEl.classList.remove("hidden");
+    pinCardIconEl.innerHTML = getCategoryIconSvg(pin.category, 19);
+    pinCardIconEl.style.color = color;
+    pinCardIconEl.style.background = hexToRgba(color, 0.16);
+    pinCardIconEl.style.borderColor = hexToRgba(color, 0.42);
+
+    pinCardNameEl.textContent = pin.name || "Waypoint";
+    pinCardLockBadgeEl.classList.toggle("hidden", !pin.locked);
+
+    pinCardCategoryEl.textContent = cat.label;
+    pinCardCategoryEl.style.color = color;
+    pinCardCategoryEl.style.background = hexToRgba(color, 0.14);
+    pinCardCategoryEl.style.borderColor = hexToRgba(color, 0.35);
+
+    pinCardDimensionEl.textContent = dimMeta.label;
+    pinCardDimensionEl.style.color = dimMeta.color;
+
+    pinCardXEl.textContent = String(Math.round(pin.x));
+    pinCardYEl.textContent = String(Math.round(pin.y));
+    pinCardZEl.textContent = String(Math.round(pin.z));
+
+    // Portal 1:8 paired coords & Jump button
+    if (
+      pin.category === "portal" &&
+      (pin.dimension === "minecraft:overworld" || pin.dimension === "minecraft:the_nether")
+    ) {
+      const toNether = pin.dimension === "minecraft:overworld";
+      const targetX = toNether ? Math.round(pin.x / 8) : Math.round(pin.x * 8);
+      const targetZ = toNether ? Math.round(pin.z / 8) : Math.round(pin.z * 8);
+      pinCardPortalCoordsEl.textContent = toNether
+        ? `Paired Nether 1:8 → X ${targetX}, Z ${targetZ}`
+        : `Paired Overworld 8:1 → X ${targetX}, Z ${targetZ}`;
+      pinCardPortalJumpBtn.textContent = toNether
+        ? "Jump to Nether Portal"
+        : "Jump to Overworld Portal";
+      pinCardPortalBoxEl.classList.remove("hidden");
+    } else {
+      pinCardPortalBoxEl.classList.add("hidden");
+    }
+
+    if (pin.note && pin.note.trim()) {
+      pinCardNoteEl.textContent = pin.note;
+      pinCardNoteEl.classList.remove("hidden");
+    } else {
+      pinCardNoteEl.classList.add("hidden");
+    }
+
+    pinCardAuthorEl.textContent = pin.createdBy || "Unknown";
+
+    const spawn = pin.dimension === "minecraft:overworld" && state.data?.spawn ? state.data.spawn : { x: 0, z: 0 };
+    const dist = Math.round(Math.hypot(pin.x - spawn.x, pin.z - spawn.z));
+    pinCardDistanceEl.textContent = `${dist.toLocaleString()} blocks`;
+
+    // Edit & Delete permissions
+    const editable = canEditPins();
+    const disabled = Boolean(pin.locked) || !editable;
+    const tooltip = pin.locked
+      ? "Locked by admin"
+      : !editable
+        ? "Web pin editing is disabled"
+        : "";
+    pinCardEditBtn.disabled = disabled;
+    pinCardEditBtn.title = tooltip || "Edit this pin";
+    pinCardDeleteBtn.disabled = disabled;
+    pinCardDeleteBtn.title = tooltip || "Delete this pin";
+  }
+
+  // Pin Modal & CRUD
+  function renderModalCategories() {
+    pinModalCategoriesEl.innerHTML = "";
+    for (const cat of PIN_CATEGORIES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isActive = state.modal.category === cat.id;
+      btn.className = "modal-cat-chip" + (isActive ? " active" : "");
+      if (isActive) {
+        btn.style.background = hexToRgba(cat.color, 0.18);
+        btn.style.borderColor = hexToRgba(cat.color, 0.7);
+        btn.style.color = "#ffffff";
+      }
+      btn.innerHTML = `<span style="color:${cat.color};display:inline-flex">${getCategoryIconSvg(cat.id, 13)}</span><span>${escapeHtml(cat.label)}</span>`;
+      btn.addEventListener("click", () => {
+        state.modal.category = cat.id;
+        renderModalCategories();
+      });
+      pinModalCategoriesEl.appendChild(btn);
+    }
+  }
+
+  function populateModalDimensions(selectedDim) {
+    const dims = state.data
+      ? getAvailableDimensions(state.data)
+      : ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"];
+    if (selectedDim && !dims.includes(selectedDim)) {
+      dims.push(selectedDim);
+    }
+    pinDimSelectEl.innerHTML = "";
+    for (const dimId of dims) {
+      const opt = document.createElement("option");
+      opt.value = dimId;
+      opt.textContent = getDimMeta(dimId).label;
+      if (dimId === selectedDim) opt.selected = true;
+      pinDimSelectEl.appendChild(opt);
+    }
+  }
+
+  function openPinModal(options = {}) {
+    if (!canEditPins()) return;
+    const isEdit = options.mode === "edit" && options.pin;
+    state.modal.open = true;
+    state.modal.mode = isEdit ? "edit" : "add";
+    state.modal.pinId = isEdit ? options.pin.id : null;
+    state.modal.category = isEdit ? (options.pin.category || "other") : (options.category || "base");
+    state.modal.submitting = false;
+
+    pinModalTitleEl.textContent = isEdit ? "Edit Waypoint Pin" : "Add Waypoint Pin";
+    pinModalSaveBtn.textContent = isEdit ? "Save Changes" : "Save Pin";
+    pinModalSaveBtn.disabled = false;
+    pinModalErrorEl.classList.add("hidden");
+
+    if (isEdit) {
+      const pin = options.pin;
+      pinNameInputEl.value = pin.name || "";
+      populateModalDimensions(pin.dimension || state.activeDimension);
+      pinXInputEl.value = String(Math.round(pin.x));
+      pinYInputEl.value = String(Math.round(pin.y));
+      pinZInputEl.value = String(Math.round(pin.z));
+      pinNoteInputEl.value = pin.note || "";
+      pinAuthorInputEl.value = pin.createdBy || loadSavedAuthor();
+    } else {
+      pinNameInputEl.value = "";
+      populateModalDimensions(options.dimension || state.activeDimension);
+      pinXInputEl.value = String(Math.round(options.x ?? state.camera.x ?? 0));
+      pinYInputEl.value = String(Math.round(options.y ?? 64));
+      pinZInputEl.value = String(Math.round(options.z ?? state.camera.z ?? 0));
+      pinNoteInputEl.value = "";
+      pinAuthorInputEl.value = loadSavedAuthor();
+    }
+
+    renderModalCategories();
+    pinModalBackdropEl.classList.remove("hidden");
+    setTimeout(() => pinNameInputEl.focus(), 0);
+  }
+
+  function closePinModal() {
+    state.modal.open = false;
+    state.modal.submitting = false;
+    pinModalBackdropEl.classList.add("hidden");
+    pinModalErrorEl.classList.add("hidden");
+  }
+
+  function showModalError(msg) {
+    pinModalErrorEl.textContent = msg;
+    pinModalErrorEl.classList.remove("hidden");
+  }
+
+  async function savePinFromModal(e) {
+    e.preventDefault();
+    if (state.modal.submitting) return;
+
+    const name = pinNameInputEl.value.trim();
+    if (!name) {
+      showModalError("Please enter a name for this pin.");
+      pinNameInputEl.focus();
+      return;
+    }
+    if (name.length > 48) {
+      showModalError("Pin name must be 48 characters or fewer.");
+      return;
+    }
+
+    const x = Number(pinXInputEl.value);
+    const y = Number(pinYInputEl.value);
+    const z = Number(pinZInputEl.value);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      showModalError("Please enter valid numeric X, Y, and Z coordinates.");
+      return;
+    }
+
+    const note = pinNoteInputEl.value.trim().slice(0, 160);
+    const createdBy = pinAuthorInputEl.value.trim().slice(0, 32) || "Web User";
+    saveAuthor(createdBy);
+
+    const cat = getPinCategory(state.modal.category);
+    const payload = {
+      name,
+      category: cat.id,
+      dimension: pinDimSelectEl.value || state.activeDimension,
+      x: Math.round(x),
+      y: Math.round(y),
+      z: Math.round(z),
+      note,
+      color: cat.color,
+      createdBy,
+    };
+
+    if (state.demoMode) {
+      const now = Date.now();
+      let saved;
+      if (state.modal.mode === "edit" && state.modal.pinId) {
+        const idx = demoPins.findIndex((p) => p.id === state.modal.pinId);
+        if (idx === -1) {
+          showModalError("Pin no longer exists.");
+          return;
+        }
+        if (demoPins[idx].locked) {
+          showModalError("This pin is locked by an admin.");
+          return;
+        }
+        saved = { ...demoPins[idx], ...payload, updatedAt: now };
+        demoPins[idx] = saved;
+      } else {
+        saved = {
+          id: "demo-" + now.toString(36) + "-" + Math.random().toString(36).slice(2, 6),
+          ...payload,
+          createdAt: now,
+          updatedAt: now,
+          locked: false,
+        };
+        demoPins.push(saved);
+      }
+      state.pins = demoPins.map((p) => ({ ...p }));
+      closePinModal();
+      focusPin(saved.id, true);
+      return;
+    }
+
+    // Live Mode REST call
+    state.modal.submitting = true;
+    pinModalSaveBtn.disabled = true;
+    pinModalSaveBtn.textContent = "Saving…";
+    pinModalErrorEl.classList.add("hidden");
+
+    try {
+      const isEdit = state.modal.mode === "edit" && state.modal.pinId;
+      const url = isEdit ? `/api/pins?id=${encodeURIComponent(state.modal.pinId)}` : "/api/pins";
+      const res = await fetch(url, {
+        method: isEdit ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = body.error || (res.status === 403 ? "Locked by admin or editing disabled." : `Failed to save pin (HTTP ${res.status}).`);
+        showModalError(errMsg);
+        return;
+      }
+      if (body && body.id) {
+        const idx = state.pins.findIndex((p) => p.id === body.id);
+        if (idx >= 0) state.pins[idx] = body;
+        else state.pins.push(body);
+        closePinModal();
+        focusPin(body.id, true);
+      } else {
+        closePinModal();
+      }
+      pollStatus();
+    } catch {
+      showModalError("Network error while saving pin. Please try again.");
+    } finally {
+      state.modal.submitting = false;
+      pinModalSaveBtn.disabled = false;
+      pinModalSaveBtn.textContent = state.modal.mode === "edit" ? "Save Changes" : "Save Pin";
+    }
+  }
+
+  async function deletePin(pinId) {
+    const pin = state.pins.find((p) => p.id === pinId);
+    if (!pin || pin.locked || !canEditPins()) return;
+
+    pinCardErrorEl.classList.add("hidden");
+
+    if (state.demoMode) {
+      const idx = demoPins.findIndex((p) => p.id === pinId);
+      if (idx >= 0) demoPins.splice(idx, 1);
+      state.pins = demoPins.map((p) => ({ ...p }));
+      clearSelection();
+      return;
+    }
+
+    pinCardDeleteBtn.disabled = true;
+    pinCardDeleteBtn.textContent = "Deleting…";
+    try {
+      const res = await fetch(`/api/pins?id=${encodeURIComponent(pinId)}`, { method: "DELETE" });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = body.error || (res.status === 403 ? "Locked by admin or editing disabled." : `Delete failed (HTTP ${res.status}).`);
+        pinCardErrorEl.textContent = errMsg;
+        pinCardErrorEl.classList.remove("hidden");
+        resetDeleteConfirm();
+        updateSelectedPinCard();
+        return;
+      }
+      state.pins = state.pins.filter((p) => p.id !== pinId);
+      clearSelection();
+      pollStatus();
+    } catch {
+      pinCardErrorEl.textContent = "Network error while deleting pin.";
+      pinCardErrorEl.classList.remove("hidden");
+      resetDeleteConfirm();
+      updateSelectedPinCard();
+    }
   }
 
   function updateSelectedPlayerCard() {
@@ -732,6 +1478,9 @@
       drawGrid(width, height, dimMeta);
     }
     drawOriginAndSpawn(width, height, dimMeta);
+    if (state.showPins) {
+      drawPins(width, height);
+    }
     drawPlayers(width, height, dimMeta);
     drawCompass(width);
 
@@ -1014,6 +1763,214 @@
     }
   }
 
+  function getVisibleDimensionPins() {
+    const catFilter = state.pinCategoryFilter;
+    return (state.pins || []).filter(
+      (pin) =>
+        pin.dimension === state.activeDimension &&
+        (catFilter === "all" || pin.category === catFilter)
+    );
+  }
+
+  function drawPinSymbol(c, category, cx, cy, r) {
+    c.save();
+    c.translate(cx, cy);
+    c.strokeStyle = "#ffffff";
+    c.fillStyle = "#ffffff";
+    c.lineWidth = 1.65;
+    c.lineCap = "round";
+    c.lineJoin = "round";
+
+    switch (category) {
+      case "base": {
+        // House
+        c.beginPath();
+        c.moveTo(-r * 0.78, -r * 0.05);
+        c.lineTo(0, -r * 0.78);
+        c.lineTo(r * 0.78, -r * 0.05);
+        c.stroke();
+        c.beginPath();
+        c.moveTo(-r * 0.54, -r * 0.12);
+        c.lineTo(-r * 0.54, r * 0.65);
+        c.lineTo(r * 0.54, r * 0.65);
+        c.lineTo(r * 0.54, -r * 0.12);
+        c.stroke();
+        c.fillRect(-r * 0.18, r * 0.16, r * 0.36, r * 0.49);
+        break;
+      }
+      case "portal": {
+        // Portal ring
+        c.beginPath();
+        c.ellipse(0, 0, r * 0.56, r * 0.78, 0, 0, Math.PI * 2);
+        c.stroke();
+        c.lineWidth = 1.3;
+        c.beginPath();
+        c.ellipse(0, 0, r * 0.25, r * 0.44, 0, 0, Math.PI * 2);
+        c.stroke();
+        break;
+      }
+      case "town": {
+        // Flag / tower
+        c.beginPath();
+        c.moveTo(-r * 0.46, r * 0.72);
+        c.lineTo(-r * 0.46, -r * 0.72);
+        c.lineTo(r * 0.66, -r * 0.72);
+        c.lineTo(r * 0.34, -r * 0.3);
+        c.lineTo(r * 0.66, r * 0.1);
+        c.lineTo(-r * 0.46, r * 0.1);
+        c.stroke();
+        break;
+      }
+      case "farm": {
+        // Wheat / leaf
+        c.beginPath();
+        c.moveTo(0, r * 0.72);
+        c.lineTo(0, -r * 0.55);
+        c.stroke();
+        c.beginPath();
+        c.moveTo(0, r * 0.18);
+        c.quadraticCurveTo(-r * 0.72, r * 0.12, -r * 0.65, -r * 0.52);
+        c.quadraticCurveTo(-r * 0.05, -r * 0.48, 0, r * 0.18);
+        c.fill();
+        c.beginPath();
+        c.moveTo(0, -r * 0.05);
+        c.quadraticCurveTo(r * 0.72, -r * 0.1, r * 0.65, -r * 0.72);
+        c.quadraticCurveTo(r * 0.05, -r * 0.68, 0, -r * 0.05);
+        c.fill();
+        break;
+      }
+      case "poi": {
+        // Star / compass
+        c.beginPath();
+        const spikes = 5;
+        const outerR = r * 0.78;
+        const innerR = r * 0.34;
+        for (let i = 0; i < spikes * 2; i++) {
+          const rad = i % 2 === 0 ? outerR : innerR;
+          const ang = (i * Math.PI) / spikes - Math.PI / 2;
+          const px = Math.cos(ang) * rad;
+          const py = Math.sin(ang) * rad;
+          if (i === 0) c.moveTo(px, py);
+          else c.lineTo(px, py);
+        }
+        c.closePath();
+        c.fill();
+        break;
+      }
+      default: {
+        // Pin dot
+        c.beginPath();
+        c.arc(0, 0, r * 0.42, 0, Math.PI * 2);
+        c.fill();
+        break;
+      }
+    }
+    c.restore();
+  }
+
+  function drawPins(width, height) {
+    const dimPins = getVisibleDimensionPins();
+    if (dimPins.length === 0) return;
+
+    // Draw selected pin last so it sits on top
+    dimPins.sort((a, b) => (a.id === state.selectedPinId ? 1 : b.id === state.selectedPinId ? -1 : 0));
+
+    for (const pin of dimPins) {
+      const pos = worldToScreen(pin.x, pin.z);
+      if (pos.x < -100 || pos.x > width + 100 || pos.y < -100 || pos.y > height + 100) {
+        continue;
+      }
+
+      const cat = getPinCategory(pin.category);
+      const color = pin.color || cat.color;
+      const isSelected = pin.id === state.selectedPinId;
+      const isHovered = pin.id === state.hoveredPinId;
+      const headR = isSelected ? 14.5 : isHovered ? 13.5 : 12;
+      const headY = -(headR + 7);
+
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+
+      // Subtle anchor pulse / selection ring
+      if (isSelected) {
+        ctx.strokeStyle = hexToRgba(color, 0.75);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, headY, headR + 5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Drop shadow for pin marker
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+      ctx.shadowBlur = 9;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 3;
+
+      // Teardrop / map pin silhouette anchored at (0, 0)
+      ctx.fillStyle = color;
+      ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(10, 13, 18, 0.85)";
+      ctx.lineWidth = isSelected ? 2 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.bezierCurveTo(-headR * 0.6, headY + headR * 0.75, -headR, headY + headR * 0.35, -headR, headY);
+      ctx.arc(0, headY, headR, Math.PI, 0, false);
+      ctx.bezierCurveTo(headR, headY + headR * 0.35, headR * 0.6, headY + headR * 0.75, 0, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // Inner crisp vector symbol
+      drawPinSymbol(ctx, pin.category, 0, headY, headR * 0.62);
+
+      // Small lock indicator badge if locked
+      if (pin.locked) {
+        const lx = headR * 0.72;
+        const ly = headY - headR * 0.72;
+        ctx.fillStyle = "#11161f";
+        ctx.strokeStyle = "#fbbf24";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 6.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Mini padlock glyph
+        ctx.fillStyle = "#fbbf24";
+        ctx.fillRect(lx - 2.6, ly - 0.6, 5.2, 3.8);
+        ctx.strokeStyle = "#fbbf24";
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(lx, ly - 0.8, 1.8, Math.PI, 0, false);
+        ctx.stroke();
+      }
+
+      // Name pill below anchor point
+      const label = pin.name || "Pin";
+      ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      const textW = ctx.measureText(label).width;
+      const padX = 6.5;
+      const pillW = textW + padX * 2;
+      const pillH = 18;
+      const pillY = 5;
+
+      ctx.fillStyle = isSelected ? "rgba(15, 23, 35, 0.94)" : "rgba(10, 13, 18, 0.82)";
+      ctx.strokeStyle = isSelected ? color : "rgba(255, 255, 255, 0.14)";
+      ctx.lineWidth = 1;
+      roundRectPath(ctx, -pillW / 2, pillY, pillW, pillH, 4.5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#f1f5f9";
+      ctx.fillText(label, 0, pillY + pillH / 2 + 0.5);
+
+      ctx.restore();
+    }
+  }
+
   function drawPlayers(width, height, dimMeta) {
     const dimPlayers = Array.from(state.trackedPlayers.values()).filter(
       (p) => p.dimension === state.activeDimension
@@ -1203,7 +2160,7 @@
       .replace(/"/g, "&quot;");
   }
 
-  // Hit-testing player markers
+  // Hit-testing player & pin markers
   function hitTestPlayer(sx, sy) {
     let closest = null;
     let bestDist = 22;
@@ -1214,6 +2171,24 @@
       if (d < bestDist) {
         bestDist = d;
         closest = p;
+      }
+    }
+    return closest;
+  }
+
+  function hitTestPin(sx, sy) {
+    if (!state.showPins) return null;
+    let closest = null;
+    let bestDist = 20;
+    const dimPins = getVisibleDimensionPins();
+    for (const pin of dimPins) {
+      const pos = worldToScreen(pin.x, pin.z);
+      const headDist = Math.hypot(pos.x - sx, pos.y - 19 - sy);
+      const tipDist = Math.hypot(pos.x - sx, pos.y - sy);
+      const d = Math.min(headDist, tipDist + 4);
+      if (d < bestDist) {
+        bestDist = d;
+        closest = pin;
       }
     }
     return closest;
@@ -1285,7 +2260,22 @@
   let activePointers = new Map();
   let lastPinchDist = null;
 
+  canvas.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (!canEditPins()) return;
+    const rect = canvas.getBoundingClientRect();
+    const world = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+    openPinModal({
+      mode: "add",
+      x: Math.round(world.x),
+      y: 64,
+      z: Math.round(world.z),
+      dimension: state.activeDimension,
+    });
+  });
+
   canvas.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     canvas.setPointerCapture(e.pointerId);
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (activePointers.size === 1) {
@@ -1349,20 +2339,47 @@
       lastPtrX = e.clientX;
       lastPtrY = e.clientY;
     } else {
-      const hit = hitTestPlayer(sx, sy);
-      state.hoveredUuid = hit ? hit.uuid : null;
-      canvas.classList.toggle("pointer", Boolean(hit));
+      if (state.addPinMode) {
+        state.hoveredUuid = null;
+        state.hoveredPinId = null;
+        canvas.classList.remove("pointer");
+      } else {
+        const hitPlayer = hitTestPlayer(sx, sy);
+        const hitPin = hitPlayer ? null : hitTestPin(sx, sy);
+        state.hoveredUuid = hitPlayer ? hitPlayer.uuid : null;
+        state.hoveredPinId = hitPin ? hitPin.id : null;
+        canvas.classList.toggle("pointer", Boolean(hitPlayer || hitPin));
+      }
     }
   });
 
   function endPointer(e) {
     const rect = canvas.getBoundingClientRect();
     if (isDragging && !dragMoved && activePointers.size === 1) {
-      const hit = hitTestPlayer(e.clientX - rect.left, e.clientY - rect.top);
-      if (hit) {
-        focusPlayer(hit.uuid, true);
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      if (state.addPinMode) {
+        const world = screenToWorld(sx, sy);
+        setAddPinMode(false);
+        openPinModal({
+          mode: "add",
+          x: Math.round(world.x),
+          y: 64,
+          z: Math.round(world.z),
+          dimension: state.activeDimension,
+        });
       } else {
-        clearSelection();
+        const hitPlayer = hitTestPlayer(sx, sy);
+        if (hitPlayer) {
+          focusPlayer(hitPlayer.uuid, true);
+        } else {
+          const hitPin = hitTestPin(sx, sy);
+          if (hitPin) {
+            focusPin(hitPin.id, false);
+          } else {
+            clearSelection();
+          }
+        }
       }
     }
     activePointers.delete(e.pointerId);
@@ -1419,6 +2436,18 @@
     toggleGridBtn.classList.toggle("active", state.showGrid);
   });
 
+  togglePinsBtn.addEventListener("click", () => {
+    state.showPins = !state.showPins;
+    togglePinsBtn.classList.toggle("active", state.showPins);
+  });
+
+  addPinModeBtn.addEventListener("click", () => {
+    setAddPinMode(!state.addPinMode);
+  });
+
+  tabPlayersBtn.addEventListener("click", () => setSidebarTab("players"));
+  tabPinsBtn.addEventListener("click", () => setSidebarTab("pins"));
+
   document.getElementById("toggleSidebarBtn").addEventListener("click", () => {
     sidebarEl.classList.toggle("open");
   });
@@ -1428,11 +2457,111 @@
     if (state.data) renderSidebar(state.data);
   });
 
+  pinSearchEl.addEventListener("input", () => {
+    state.pinSearchQuery = pinSearchEl.value;
+    renderPinsSidebar();
+  });
+
+  addPinBtn.addEventListener("click", () => {
+    openPinModal({
+      mode: "add",
+      x: Math.round(state.camera.x),
+      y: 64,
+      z: Math.round(state.camera.z),
+      dimension: state.activeDimension,
+    });
+  });
+
   demoToggleBtn.addEventListener("click", () => {
     setDemoMode(!state.demoMode);
   });
 
   cardCloseBtn.addEventListener("click", clearSelection);
+  pinCardCloseBtn.addEventListener("click", clearSelection);
+
+  pinCardCopyTpBtn.addEventListener("click", async () => {
+    const pin = state.pins.find((p) => p.id === state.selectedPinId);
+    if (!pin) return;
+    const cmd = `/tp @s ${Math.round(pin.x)} ${Math.round(pin.y)} ${Math.round(pin.z)}`;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      pinCardCopyTpBtn.textContent = "Copied!";
+      setTimeout(() => {
+        pinCardCopyTpBtn.textContent = "Copy /tp";
+      }, 1400);
+    } catch {
+      window.prompt("Copy teleport command:", cmd);
+    }
+  });
+
+  pinCardPortalJumpBtn.addEventListener("click", () => {
+    const pin = state.pins.find((p) => p.id === state.selectedPinId);
+    if (!pin || pin.category !== "portal") return;
+    let targetDim, targetX, targetZ;
+    if (pin.dimension === "minecraft:overworld") {
+      targetDim = "minecraft:the_nether";
+      targetX = Math.round(pin.x / 8);
+      targetZ = Math.round(pin.z / 8);
+    } else if (pin.dimension === "minecraft:the_nether") {
+      targetDim = "minecraft:overworld";
+      targetX = Math.round(pin.x * 8);
+      targetZ = Math.round(pin.z * 8);
+    } else {
+      return;
+    }
+
+    state.following = false;
+    setActiveDimension(targetDim);
+    state.camera.targetX = targetX;
+    state.camera.targetZ = targetZ;
+    if (state.camera.targetZoom < 1.0) {
+      state.camera.targetZoom = 1.25;
+    }
+
+    // If a paired portal pin exists near the target coords in the destination dimension, select it
+    const paired = state.pins.find(
+      (p) =>
+        p.dimension === targetDim &&
+        p.category === "portal" &&
+        Math.hypot(p.x - targetX, p.z - targetZ) <= 24
+    );
+    if (paired) {
+      focusPin(paired.id, false);
+    } else {
+      clearSelection();
+    }
+  });
+
+  pinCardEditBtn.addEventListener("click", () => {
+    const pin = state.pins.find((p) => p.id === state.selectedPinId);
+    if (!pin || pin.locked || !canEditPins()) return;
+    openPinModal({ mode: "edit", pin });
+  });
+
+  pinCardDeleteBtn.addEventListener("click", () => {
+    const pin = state.pins.find((p) => p.id === state.selectedPinId);
+    if (!pin || pin.locked || !canEditPins()) return;
+    if (state.deleteConfirmPinId === pin.id) {
+      resetDeleteConfirm();
+      deletePin(pin.id);
+    } else {
+      resetDeleteConfirm();
+      state.deleteConfirmPinId = pin.id;
+      pinCardDeleteBtn.textContent = "Confirm?";
+      pinCardDeleteBtn.classList.add("confirming");
+      state.deleteConfirmTimer = setTimeout(() => {
+        resetDeleteConfirm();
+      }, 3000);
+    }
+  });
+
+  // Modal Events
+  pinModalFormEl.addEventListener("submit", savePinFromModal);
+  pinModalCloseBtn.addEventListener("click", closePinModal);
+  pinModalCancelBtn.addEventListener("click", closePinModal);
+  pinModalBackdropEl.addEventListener("click", (e) => {
+    if (e.target === pinModalBackdropEl) closePinModal();
+  });
 
   cardFollowBtn.addEventListener("click", () => {
     if (!state.selectedUuid) return;
@@ -1456,19 +2585,32 @@
   });
 
   window.addEventListener("keydown", (e) => {
-    if (document.activeElement === playerSearchEl) return;
+    if (e.key === "Escape") {
+      if (state.modal.open) {
+        closePinModal();
+        return;
+      }
+      if (state.addPinMode) {
+        setAddPinMode(false);
+        return;
+      }
+      clearSelection();
+      return;
+    }
+    const tag = document.activeElement?.tagName;
+    if (state.modal.open || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (e.key === "+" || e.key === "=") {
       const rect = canvas.getBoundingClientRect();
       zoomAt(1.3, rect.width / 2, rect.height / 2);
     } else if (e.key === "-") {
       const rect = canvas.getBoundingClientRect();
       zoomAt(1 / 1.3, rect.width / 2, rect.height / 2);
-    } else if (e.key === "Escape") {
-      clearSelection();
     }
   });
 
   // Boot
+  renderPinCategoryChips();
+  updatePinEditControls();
   pollStatus();
   setInterval(pollStatus, POLL_INTERVAL_MS);
   requestAnimationFrame(renderFrame);

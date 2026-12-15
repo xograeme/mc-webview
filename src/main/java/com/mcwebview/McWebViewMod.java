@@ -1,6 +1,7 @@
 package com.mcwebview;
 
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
@@ -17,6 +18,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 
 public final class McWebViewMod implements ModInitializer {
     public static final String MOD_ID = "mcwebview";
@@ -25,6 +27,7 @@ public final class McWebViewMod implements ModInitializer {
     private WebViewConfig config;
     private ServerStateSnapshotter snapshotter;
     private TerrainTileManager tileManager;
+    private PinStore pinStore;
     private WebViewHttpServer httpServer;
     private int tickCounter = 0;
 
@@ -34,13 +37,15 @@ public final class McWebViewMod implements ModInitializer {
         this.config = WebViewConfig.load(configPath);
         this.snapshotter = new ServerStateSnapshotter();
         this.tileManager = new TerrainTileManager();
-        this.httpServer = new WebViewHttpServer(snapshotter, tileManager);
+        this.pinStore = new PinStore();
+        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore);
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             this.config = WebViewConfig.load(getConfigPath());
             this.tickCounter = 0;
             tileManager.start(server);
-            snapshotter.capture(server, this.config, tileManager);
+            pinStore.start(server);
+            snapshotter.capture(server, this.config, tileManager, pinStore);
             try {
                 httpServer.start(this.config);
             } catch (IOException e) {
@@ -56,6 +61,7 @@ public final class McWebViewMod implements ModInitializer {
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             httpServer.stop();
             tileManager.stop();
+            pinStore.stop();
             LOGGER.info("MC WebView HTTP server and terrain renderer stopped.");
         });
 
@@ -68,11 +74,11 @@ public final class McWebViewMod implements ModInitializer {
             tickCounter++;
             if (tickCounter >= config.updateIntervalTicks) {
                 tickCounter = 0;
-                snapshotter.capture(server, config, tileManager);
+                snapshotter.capture(server, config, tileManager, pinStore);
             }
         });
 
-        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
+        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             dispatcher.register(CommandManager.literal("webview")
                 .requires(CommandManager.requirePermissionLevel(CommandManager.GAMEMASTERS_CHECK))
                 .then(CommandManager.literal("status").executes(ctx -> {
@@ -81,13 +87,14 @@ public final class McWebViewMod implements ModInitializer {
                             + " | Terrain: " + (config.enableTerrain ? "ON" : "OFF")
                             + " (" + tileManager.getTotalTileCount() + " region tiles, "
                             + tileManager.getQueuedChunkCount() + " chunks queued)"
+                            + " | Pins: " + pinStore.size()
                         : "MC WebView HTTP server is NOT running (check server logs).";
                     ctx.getSource().sendFeedback(() -> Text.literal(status), false);
                     return 1;
                 }))
                 .then(CommandManager.literal("reload").executes(ctx -> {
                     this.config = WebViewConfig.load(getConfigPath());
-                    snapshotter.capture(ctx.getSource().getServer(), this.config, tileManager);
+                    snapshotter.capture(ctx.getSource().getServer(), this.config, tileManager, pinStore);
                     try {
                         httpServer.start(this.config);
                         ctx.getSource().sendFeedback(
@@ -118,10 +125,170 @@ public final class McWebViewMod implements ModInitializer {
                         ))
                     )
                 )
-            )
-        );
+            );
+
+            dispatcher.register(CommandManager.literal("pin")
+                .then(CommandManager.literal("add")
+                    .then(CommandManager.argument("category", StringArgumentType.word())
+                        .suggests((ctx, builder) -> {
+                            for (String cat : PinStore.CATEGORIES) {
+                                builder.suggest(cat);
+                            }
+                            return builder.buildFuture();
+                        })
+                        .then(CommandManager.argument("name", StringArgumentType.greedyString())
+                            .executes(ctx -> handlePinAdd(
+                                ctx.getSource(),
+                                StringArgumentType.getString(ctx, "category"),
+                                StringArgumentType.getString(ctx, "name")
+                            ))
+                        )
+                    )
+                )
+                .then(CommandManager.literal("list")
+                    .executes(ctx -> handlePinList(ctx.getSource()))
+                )
+                .then(CommandManager.literal("remove")
+                    .then(CommandManager.argument("name", StringArgumentType.greedyString())
+                        .executes(ctx -> handlePinRemove(
+                            ctx.getSource(),
+                            StringArgumentType.getString(ctx, "name")
+                        ))
+                    )
+                )
+                .then(CommandManager.literal("lock")
+                    .requires(CommandManager.requirePermissionLevel(CommandManager.GAMEMASTERS_CHECK))
+                    .then(CommandManager.argument("name", StringArgumentType.greedyString())
+                        .executes(ctx -> handlePinSetLocked(
+                            ctx.getSource(),
+                            StringArgumentType.getString(ctx, "name"),
+                            true
+                        ))
+                    )
+                )
+                .then(CommandManager.literal("unlock")
+                    .requires(CommandManager.requirePermissionLevel(CommandManager.GAMEMASTERS_CHECK))
+                    .then(CommandManager.argument("name", StringArgumentType.greedyString())
+                        .executes(ctx -> handlePinSetLocked(
+                            ctx.getSource(),
+                            StringArgumentType.getString(ctx, "name"),
+                            false
+                        ))
+                    )
+                )
+            );
+        });
 
         LOGGER.info("MC WebView initialized (config: {})", configPath);
+    }
+
+    private int handlePinAdd(ServerCommandSource source, String category, String name) {
+        if (!PinStore.isValidCategory(category)) {
+            source.sendError(Text.literal(
+                "Invalid category '" + category + "'. Valid categories: " + String.join(", ", PinStore.CATEGORIES)
+            ));
+            return 0;
+        }
+        ServerWorld world = source.getWorld();
+        BlockPos pos = BlockPos.ofFloored(source.getPosition());
+        String dimId = world.getRegistryKey().getValue().toString();
+        String createdBy = source.getName();
+
+        try {
+            PinStore.Pin created = pinStore.addPin(
+                name,
+                category,
+                dimId,
+                pos.getX(),
+                pos.getY(),
+                pos.getZ(),
+                "",
+                null,
+                createdBy,
+                config.maxPins
+            );
+            source.sendFeedback(
+                () -> Text.literal(
+                    "Added " + created.category() + " pin '" + created.name() + "' at ("
+                        + created.x() + ", " + created.y() + ", " + created.z() + ") in " + created.dimension()
+                ),
+                false
+            );
+            return 1;
+        } catch (PinStore.PinLimitReachedException | IllegalArgumentException e) {
+            source.sendError(Text.literal("Could not add pin: " + e.getMessage()));
+            return 0;
+        }
+    }
+
+    private int handlePinList(ServerCommandSource source) {
+        String dimId = source.getWorld().getRegistryKey().getValue().toString();
+        List<PinStore.Pin> pins = pinStore.listPins(dimId);
+        if (pins.isEmpty()) {
+            source.sendFeedback(() -> Text.literal("No pins in " + dimId + "."), false);
+            return 1;
+        }
+        source.sendFeedback(() -> Text.literal("Pins in " + dimId + " (" + pins.size() + "):"), false);
+        for (PinStore.Pin pin : pins) {
+            String lockTag = pin.locked() ? " [locked]" : "";
+            String line = " - [" + pin.category() + "] " + pin.name() + lockTag
+                + " (" + pin.x() + ", " + pin.y() + ", " + pin.z() + ")";
+            source.sendFeedback(() -> Text.literal(line), false);
+        }
+        return pins.size();
+    }
+
+    private int handlePinRemove(ServerCommandSource source, String name) {
+        String currentDim = source.getWorld().getRegistryKey().getValue().toString();
+        PinStore.Pin target = pinStore.findByName(name, currentDim);
+        if (target == null) {
+            List<PinStore.Pin> allMatches = pinStore.findAllByName(name);
+            if (allMatches.isEmpty()) {
+                source.sendError(Text.literal("No pin found named '" + name + "'."));
+                return 0;
+            }
+            if (allMatches.size() > 1) {
+                source.sendError(Text.literal(
+                    "Multiple pins named '" + name + "' exist in other dimensions. Switch to that dimension to remove it."
+                ));
+                return 0;
+            }
+            target = allMatches.get(0);
+        }
+
+        boolean isAdmin = CommandManager.requirePermissionLevel(CommandManager.GAMEMASTERS_CHECK).test(source);
+        try {
+            PinStore.Pin deleted = pinStore.deletePin(target.id(), isAdmin);
+            source.sendFeedback(
+                () -> Text.literal("Removed pin '" + deleted.name() + "' from " + deleted.dimension() + "."),
+                false
+            );
+            return 1;
+        } catch (PinStore.PinLockedException e) {
+            source.sendError(Text.literal("Pin '" + target.name() + "' is locked by an admin."));
+            return 0;
+        } catch (PinStore.PinNotFoundException e) {
+            source.sendError(Text.literal("Pin '" + name + "' no longer exists."));
+            return 0;
+        }
+    }
+
+    private int handlePinSetLocked(ServerCommandSource source, String name, boolean locked) {
+        String currentDim = source.getWorld().getRegistryKey().getValue().toString();
+        PinStore.Pin preferred = pinStore.findByName(name, currentDim);
+        String key = preferred != null ? preferred.id() : name;
+        try {
+            PinStore.Pin updated = pinStore.setLocked(key, locked);
+            String action = locked ? "Locked" : "Unlocked";
+            source.sendFeedback(
+                () -> Text.literal(action + " pin '" + updated.name() + "' (" + updated.dimension() + ")."),
+                true
+            );
+            return 1;
+        } catch (IllegalArgumentException e) {
+            source.sendError(Text.literal("No pin found matching '" + name + "'."));
+            return 0;
+        }
     }
 
     private int startRadiusRender(ServerCommandSource source, int radiusChunks) {
