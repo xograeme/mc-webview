@@ -10,10 +10,12 @@ import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.OptionalChunk;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.WorldSavePath;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.ChunkPos;
 import net.minecraft.world.Heightmap;
 import net.minecraft.world.World;
 import net.minecraft.world.biome.Biome;
@@ -39,10 +41,15 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -93,6 +100,7 @@ public final class TerrainTileManager {
     };
 
     private record ChunkJob(String dimId, int cx, int cz, boolean loadExistingFromDisk) {}
+    private record InFlightChunk(ServerWorld world, int cx, int cz, CompletableFuture<OptionalChunk<Chunk>> future) {}
     private record RegionKey(String dimId, int rx, int rz) {}
     private record ChunkPixels(String dimId, int cx, int cz, int[] colors, short[] heights, short[] biomes) {}
 
@@ -201,6 +209,7 @@ public final class TerrainTileManager {
     private int playerRefreshCounter = 0;
     private long lastFlushTime = 0L;
     private final BlockPos.Mutable mutablePos = new BlockPos.Mutable();
+    private final List<InFlightChunk> inFlightLoads = Collections.synchronizedList(new ArrayList<>());
 
     public synchronized void start(MinecraftServer server) {
         stop();
@@ -213,6 +222,7 @@ public final class TerrainTileManager {
         this.inspectRegions.clear();
         this.chunkQueue.clear();
         this.queuedChunkKeys.clear();
+        this.inFlightLoads.clear();
 
         for (ServerWorld world : server.getWorlds()) {
             String dimId = world.getRegistryKey().getValue().toString();
@@ -241,6 +251,7 @@ public final class TerrainTileManager {
         this.running = false;
         this.chunkQueue.clear();
         this.queuedChunkKeys.clear();
+        this.inFlightLoads.clear();
         if (worker != null) {
             worker.submit(() -> {
                 flushAllDirtyRegions();
@@ -270,30 +281,59 @@ public final class TerrainTileManager {
     }
 
     public int enqueueRadiusScan(ServerWorld world, int centerChunkX, int centerChunkZ, int radiusChunks) {
-        if (!running) {
+        if (!running || world == null) {
             return 0;
         }
         int clamped = Math.max(1, Math.min(128, radiusChunks));
         String dimId = world.getRegistryKey().getValue().toString();
         folderToDimId.putIfAbsent(sanitizeDimId(dimId), dimId);
 
+        Path regionDir = DimensionType.getSaveDirectory(
+            world.getRegistryKey(),
+            world.getServer().getSavePath(WorldSavePath.ROOT)
+        ).resolve("region");
+        List<int[]> existingList = scanRegionDirForExistingChunks(regionDir);
+        Set<Long> existingOnDisk = new HashSet<>(existingList.size() * 2 + 1);
+        for (int[] c : existingList) {
+            existingOnDisk.add(ChunkPos.toLong(c[0], c[1]));
+        }
+
         int added = 0;
-        // Spiral outward from center so nearby terrain renders first
+        // Spiral outward from center; only enqueue loaded or already-generated (.mca) chunks
         for (int r = 0; r <= clamped; r++) {
             if (r == 0) {
-                if (enqueueChunk(dimId, centerChunkX, centerChunkZ, true)) added++;
+                if (isChunkLoadedOrOnDisk(world, centerChunkX, centerChunkZ, existingOnDisk)
+                    && enqueueChunk(dimId, centerChunkX, centerChunkZ, true)) {
+                    added++;
+                }
                 continue;
             }
             for (int dx = -r; dx <= r; dx++) {
-                if (enqueueChunk(dimId, centerChunkX + dx, centerChunkZ - r, true)) added++;
-                if (enqueueChunk(dimId, centerChunkX + dx, centerChunkZ + r, true)) added++;
+                if (isChunkLoadedOrOnDisk(world, centerChunkX + dx, centerChunkZ - r, existingOnDisk)
+                    && enqueueChunk(dimId, centerChunkX + dx, centerChunkZ - r, true)) {
+                    added++;
+                }
+                if (isChunkLoadedOrOnDisk(world, centerChunkX + dx, centerChunkZ + r, existingOnDisk)
+                    && enqueueChunk(dimId, centerChunkX + dx, centerChunkZ + r, true)) {
+                    added++;
+                }
             }
             for (int dz = -r + 1; dz <= r - 1; dz++) {
-                if (enqueueChunk(dimId, centerChunkX - r, centerChunkZ + dz, true)) added++;
-                if (enqueueChunk(dimId, centerChunkX + r, centerChunkZ + dz, true)) added++;
+                if (isChunkLoadedOrOnDisk(world, centerChunkX - r, centerChunkZ + dz, existingOnDisk)
+                    && enqueueChunk(dimId, centerChunkX - r, centerChunkZ + dz, true)) {
+                    added++;
+                }
+                if (isChunkLoadedOrOnDisk(world, centerChunkX + r, centerChunkZ + dz, existingOnDisk)
+                    && enqueueChunk(dimId, centerChunkX + r, centerChunkZ + dz, true)) {
+                    added++;
+                }
             }
         }
         return added;
+    }
+
+    private static boolean isChunkLoadedOrOnDisk(ServerWorld world, int cx, int cz, Set<Long> existingOnDisk) {
+        return world.getChunkManager().isChunkLoaded(cx, cz) || existingOnDisk.contains(ChunkPos.toLong(cx, cz));
     }
 
     public int enqueueWorldScan(ServerWorld world) {
@@ -391,9 +431,10 @@ public final class TerrainTileManager {
     }
 
     public int clearQueue() {
-        int count = chunkQueue.size();
+        int count = chunkQueue.size() + inFlightLoads.size();
         chunkQueue.clear();
         queuedChunkKeys.clear();
+        inFlightLoads.clear();
         return count;
     }
 
@@ -436,44 +477,67 @@ public final class TerrainTileManager {
             }
         }
 
-        if (!chunkQueue.isEmpty()) {
+        if (!inFlightLoads.isEmpty() || !chunkQueue.isEmpty()) {
             long startNanos = System.nanoTime();
             int processed = 0;
 
+            synchronized (inFlightLoads) {
+                Iterator<InFlightChunk> it = inFlightLoads.iterator();
+                while (it.hasNext() && processed < config.maxChunksPerTick && (System.nanoTime() - startNanos) < MAX_TICK_BUDGET_NANOS) {
+                    InFlightChunk pending = it.next();
+                    if (!pending.future().isDone()) {
+                        continue;
+                    }
+                    it.remove();
+                    OptionalChunk<Chunk> opt;
+                    try {
+                        opt = pending.future().getNow(null);
+                    } catch (CompletionException | CancellationException e) {
+                        continue;
+                    }
+                    if (opt != null && opt.orElse(null) instanceof WorldChunk wc) {
+                        submitSampledChunk(pending.world(), wc, config);
+                        processed++;
+                    }
+                }
+            }
+
             while (processed < config.maxChunksPerTick && (System.nanoTime() - startNanos) < MAX_TICK_BUDGET_NANOS) {
+                ChunkJob next = chunkQueue.peek();
+                if (next == null) {
+                    break;
+                }
+
+                ServerWorld world = findWorld(server, next.dimId);
+                if (world == null) {
+                    chunkQueue.poll();
+                    queuedChunkKeys.remove(next.dimId + "|" + next.cx + "|" + next.cz);
+                    continue;
+                }
+
+                boolean loaded = world.getChunkManager().isChunkLoaded(next.cx, next.cz);
+                if (!loaded && next.loadExistingFromDisk && inFlightLoads.size() >= config.maxChunksPerTick) {
+                    // Keep async disk loads strictly bounded per tick so we never overwhelm C2ME/IO
+                    break;
+                }
+
                 ChunkJob job = chunkQueue.poll();
                 if (job == null) {
                     break;
                 }
                 queuedChunkKeys.remove(job.dimId + "|" + job.cx + "|" + job.cz);
 
-                ServerWorld world = findWorld(server, job.dimId);
-                if (world == null) {
-                    continue;
-                }
-
-                WorldChunk chunk = null;
-                if (world.getChunkManager().isChunkLoaded(job.cx, job.cz)) {
-                    chunk = world.getChunkManager().getWorldChunk(job.cx, job.cz, false);
-                } else if (job.loadExistingFromDisk) {
-                    // create = false: only loads ALREADY-GENERATED chunks (e.g. from Chunky), never generates new terrain
-                    Chunk loaded = world.getChunk(job.cx, job.cz, ChunkStatus.FULL, false);
-                    if (loaded instanceof WorldChunk wc) {
-                        chunk = wc;
+                if (loaded) {
+                    WorldChunk chunk = world.getChunkManager().getWorldChunk(job.cx, job.cz, false);
+                    if (chunk != null) {
+                        submitSampledChunk(world, chunk, config);
+                        processed++;
                     }
-                }
-
-                if (chunk == null) {
-                    continue;
-                }
-
-                ChunkPixels pixels = sampleChunkOnMainThread(world, chunk, config, this.mutablePos);
-                processed++;
-                chunksRenderedTotal.incrementAndGet();
-
-                ExecutorService exec = this.worker;
-                if (exec != null && !exec.isShutdown()) {
-                    exec.submit(() -> applyChunkPixels(pixels));
+                } else if (job.loadExistingFromDisk) {
+                    // Load already-generated chunk asynchronously on C2ME/IO worker without blocking server tick
+                    CompletableFuture<OptionalChunk<Chunk>> fut =
+                        world.getChunkManager().getChunkFutureSyncOnMainThread(job.cx, job.cz, ChunkStatus.FULL, true);
+                    inFlightLoads.add(new InFlightChunk(world, job.cx, job.cz, fut));
                 }
             }
         }
@@ -485,6 +549,15 @@ public final class TerrainTileManager {
             if (exec != null && !exec.isShutdown()) {
                 exec.submit(this::flushAllDirtyRegions);
             }
+        }
+    }
+
+    private void submitSampledChunk(ServerWorld world, WorldChunk chunk, WebViewConfig config) {
+        ChunkPixels pixels = sampleChunkOnMainThread(world, chunk, config, this.mutablePos);
+        chunksRenderedTotal.incrementAndGet();
+        ExecutorService exec = this.worker;
+        if (exec != null && !exec.isShutdown()) {
+            exec.submit(() -> applyChunkPixels(pixels));
         }
     }
 
@@ -1135,7 +1208,7 @@ public final class TerrainTileManager {
     }
 
     public int getQueuedChunkCount() {
-        return chunkQueue.size();
+        return chunkQueue.size() + inFlightLoads.size();
     }
 
     public int getChunksRenderedTotal() {
