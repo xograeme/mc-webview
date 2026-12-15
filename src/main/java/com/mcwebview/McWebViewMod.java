@@ -164,6 +164,7 @@ public final class McWebViewMod implements ModInitializer {
                 }))
                 .then(CommandManager.literal("render")
                     .executes(ctx -> startRadiusRender(ctx.getSource(), 16))
+                    .then(CommandManager.literal("world").executes(ctx -> startWorldRender(ctx.getSource())))
                     .then(CommandManager.literal("stop").executes(ctx -> {
                         int cleared = tileManager.clearQueue();
                         ctx.getSource().sendFeedback(
@@ -358,6 +359,23 @@ public final class McWebViewMod implements ModInitializer {
             () -> Text.literal(
                 "Queued " + queued + " chunks (radius " + radiusChunks + ") in " + dimId
                     + " for C2ME-safe terrain rendering (only already-generated chunks will be rendered)."
+            ),
+            true
+        );
+        return 1;
+    }
+
+    private int startWorldRender(ServerCommandSource source) {
+        if (!config.enableTerrain) {
+            source.sendError(Text.literal("Terrain rendering is disabled in config/mcwebview.json."));
+            return 0;
+        }
+        ServerWorld world = source.getWorld();
+        int queued = tileManager.enqueueWorldScan(world);
+        String dimId = world.getRegistryKey().getValue().toString();
+        source.sendFeedback(
+            () -> Text.literal(
+                "Discovered and queued " + queued + " already-generated chunks in " + dimId + " from region/*.mca files."
             ),
             true
         );

@@ -45,6 +45,7 @@
   const renderZInputEl = document.getElementById("renderZInput");
   const renderRadiusInputEl = document.getElementById("renderRadiusInput");
   const startRenderBtn = document.getElementById("startRenderBtn");
+  const renderWorldBtn = document.getElementById("renderWorldBtn");
   const stopRenderBtn = document.getElementById("stopRenderBtn");
   const renderFeedbackEl = document.getElementById("renderFeedback");
   const statRegionsEl = document.getElementById("statRegions");
@@ -702,6 +703,39 @@
       setRenderFeedback("Network error while starting render.", true);
     } finally {
       startRenderBtn.disabled = false;
+    }
+  });
+
+  renderWorldBtn.addEventListener("click", async () => {
+    const dimension = renderDimSelectEl.value || "minecraft:overworld";
+
+    if (state.demoMode) {
+      const demoCount = 4096;
+      state.demoQueued += demoCount;
+      setRenderFeedback(`Demo: discovered and queued ${demoCount.toLocaleString()} explored chunks in ${formatDimName(dimension)}.`, false);
+      pollAdmin();
+      return;
+    }
+
+    renderWorldBtn.disabled = true;
+    try {
+      const res = await adminFetch("/api/admin/render", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "world", dimension }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRenderFeedback(body.error || `World scan failed (HTTP ${res.status}).`, true);
+        return;
+      }
+      const queued = Number(body.queued ?? 0);
+      setRenderFeedback(`Discovered and queued ${queued.toLocaleString()} explored chunks in ${formatDimName(dimension)}.`, false);
+      pollAdmin();
+    } catch {
+      setRenderFeedback("Network error while scanning world regions.", true);
+    } finally {
+      renderWorldBtn.disabled = false;
     }
   });
 
