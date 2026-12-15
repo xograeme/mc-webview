@@ -134,7 +134,7 @@ public final class WebViewHttpServer {
                 return;
             }
 
-            byte[] payload = snapshotter.getLatestJson().getBytes(StandardCharsets.UTF_8);
+            byte[] payload = snapshotter.getLatestJsonBytes();
             Headers headers = exchange.getResponseHeaders();
             headers.set("Content-Type", "application/json; charset=utf-8");
             headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
@@ -196,7 +196,11 @@ public final class WebViewHttpServer {
 
             Headers headers = exchange.getResponseHeaders();
             headers.set("Content-Type", "image/png");
-            headers.set("Cache-Control", "public, max-age=10");
+            String rev = params.get("v");
+            headers.set(
+                "Cache-Control",
+                (rev != null && !rev.isBlank()) ? "public, max-age=31536000, immutable" : "public, max-age=10"
+            );
 
             if ("HEAD".equalsIgnoreCase(method)) {
                 exchange.sendResponseHeaders(200, -1);

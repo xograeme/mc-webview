@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -74,16 +75,17 @@ public final class TerrainTileManager {
         final int[] baseColors = new int[TILE_SIZE * TILE_SIZE];
         final short[] heights = new short[TILE_SIZE * TILE_SIZE];
         final BufferedImage image;
+        final int[] imagePixels;
         boolean dirty = false;
 
         RegionBuffer(RegionKey key, BufferedImage existing) {
             this.key = key;
             this.image = new BufferedImage(TILE_SIZE, TILE_SIZE, BufferedImage.TYPE_INT_ARGB);
+            this.imagePixels = ((DataBufferInt) this.image.getRaster().getDataBuffer()).getData();
             java.util.Arrays.fill(heights, VOID_HEIGHT);
             if (existing != null && existing.getWidth() == TILE_SIZE && existing.getHeight() == TILE_SIZE) {
-                int[] pixels = existing.getRGB(0, 0, TILE_SIZE, TILE_SIZE, null, 0, TILE_SIZE);
-                this.image.setRGB(0, 0, TILE_SIZE, TILE_SIZE, pixels, 0, TILE_SIZE);
-                System.arraycopy(pixels, 0, baseColors, 0, pixels.length);
+                existing.getRGB(0, 0, TILE_SIZE, TILE_SIZE, this.imagePixels, 0, TILE_SIZE);
+                System.arraycopy(this.imagePixels, 0, baseColors, 0, baseColors.length);
             }
         }
     }
@@ -124,6 +126,7 @@ public final class TerrainTileManager {
     private ExecutorService worker;
     private int playerRefreshCounter = 0;
     private long lastFlushTime = 0L;
+    private final BlockPos.Mutable mutablePos = new BlockPos.Mutable();
 
     public synchronized void start(MinecraftServer server) {
         stop();
@@ -162,7 +165,10 @@ public final class TerrainTileManager {
         this.chunkQueue.clear();
         this.queuedChunkKeys.clear();
         if (worker != null) {
-            worker.submit(this::flushAllDirtyRegions);
+            worker.submit(() -> {
+                flushAllDirtyRegions();
+                openRegions.clear();
+            });
             worker.shutdown();
             try {
                 if (!worker.awaitTermination(5, TimeUnit.SECONDS)) {
@@ -258,44 +264,45 @@ public final class TerrainTileManager {
             }
         }
 
-        long startNanos = System.nanoTime();
-        int processed = 0;
-        BlockPos.Mutable mutablePos = new BlockPos.Mutable();
+        if (!chunkQueue.isEmpty()) {
+            long startNanos = System.nanoTime();
+            int processed = 0;
 
-        while (processed < config.maxChunksPerTick && (System.nanoTime() - startNanos) < MAX_TICK_BUDGET_NANOS) {
-            ChunkJob job = chunkQueue.poll();
-            if (job == null) {
-                break;
-            }
-            queuedChunkKeys.remove(job.dimId + "|" + job.cx + "|" + job.cz);
-
-            ServerWorld world = findWorld(server, job.dimId);
-            if (world == null) {
-                continue;
-            }
-
-            WorldChunk chunk = null;
-            if (world.getChunkManager().isChunkLoaded(job.cx, job.cz)) {
-                chunk = world.getChunkManager().getWorldChunk(job.cx, job.cz, false);
-            } else if (job.loadExistingFromDisk) {
-                // create = false: only loads ALREADY-GENERATED chunks (e.g. from Chunky), never generates new terrain
-                Chunk loaded = world.getChunk(job.cx, job.cz, ChunkStatus.FULL, false);
-                if (loaded instanceof WorldChunk wc) {
-                    chunk = wc;
+            while (processed < config.maxChunksPerTick && (System.nanoTime() - startNanos) < MAX_TICK_BUDGET_NANOS) {
+                ChunkJob job = chunkQueue.poll();
+                if (job == null) {
+                    break;
                 }
-            }
+                queuedChunkKeys.remove(job.dimId + "|" + job.cx + "|" + job.cz);
 
-            if (chunk == null) {
-                continue;
-            }
+                ServerWorld world = findWorld(server, job.dimId);
+                if (world == null) {
+                    continue;
+                }
 
-            ChunkPixels pixels = sampleChunkOnMainThread(world, chunk, config, mutablePos);
-            processed++;
-            chunksRenderedTotal.incrementAndGet();
+                WorldChunk chunk = null;
+                if (world.getChunkManager().isChunkLoaded(job.cx, job.cz)) {
+                    chunk = world.getChunkManager().getWorldChunk(job.cx, job.cz, false);
+                } else if (job.loadExistingFromDisk) {
+                    // create = false: only loads ALREADY-GENERATED chunks (e.g. from Chunky), never generates new terrain
+                    Chunk loaded = world.getChunk(job.cx, job.cz, ChunkStatus.FULL, false);
+                    if (loaded instanceof WorldChunk wc) {
+                        chunk = wc;
+                    }
+                }
 
-            ExecutorService exec = this.worker;
-            if (exec != null && !exec.isShutdown()) {
-                exec.submit(() -> applyChunkPixels(pixels));
+                if (chunk == null) {
+                    continue;
+                }
+
+                ChunkPixels pixels = sampleChunkOnMainThread(world, chunk, config, this.mutablePos);
+                processed++;
+                chunksRenderedTotal.incrementAndGet();
+
+                ExecutorService exec = this.worker;
+                if (exec != null && !exec.isShutdown()) {
+                    exec.submit(() -> applyChunkPixels(pixels));
+                }
             }
         }
 
@@ -550,7 +557,7 @@ public final class TerrainTileManager {
                 int idx = rowOffset + px;
                 int raw = region.baseColors[idx];
                 if ((raw & 0xFF000000) == 0) {
-                    region.image.setRGB(px, pz, 0);
+                    region.imagePixels[idx] = 0;
                     continue;
                 }
 
@@ -568,7 +575,7 @@ public final class TerrainTileManager {
                     rgb = applyShade(rgb, shade);
                 }
 
-                region.image.setRGB(px, pz, 0xFF000000 | rgb);
+                region.imagePixels[idx] = 0xFF000000 | rgb;
             }
         }
 

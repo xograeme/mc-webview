@@ -117,7 +117,7 @@ Requires OP permission level `2` (Gamemaster) or higher:
 ## HTTP API
 
 - `GET /api/status` — Live JSON snapshot of server info, TPS/MSPT, online players, available terrain tile revisions (`tiles[dimension]["rx,rz"] = revisionMs`), `pins`, and `pinsEnabled`.
-- `GET /api/tiles?dim=<dimension>&rx=<regionX>&rz=<regionZ>` — Returns the `512x512` PNG terrain tile covering blocks `[rx*512 .. rx*512+511]` by `[rz*512 .. rz*512+511]`.
+- `GET /api/tiles?dim=<dimension>&rx=<regionX>&rz=<regionZ>[&v=<rev>]` — Returns the `512x512` PNG terrain tile covering blocks `[rx*512 .. rx*512+511]` by `[rz*512 .. rz*512+511]` (when `v=<rev>` is passed, responds with `Cache-Control: public, max-age=31536000, immutable`).
 - `GET /api/pins[?dim=<dimension>]` — Returns all saved waypoint pins (optionally filtered by dimension).
 - `POST /api/pins` — Creates a new waypoint pin (`{ name, category, dimension, x, y, z, note, color, createdBy }`), returning `201 Created` with the created pin JSON.
 - `PUT /api/pins?id=<id>` — Updates an existing pin (`200 OK`), or `403 Forbidden` if locked (unless a matching `X-Admin-Token` header is provided).

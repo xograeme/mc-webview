@@ -215,6 +215,11 @@
       targetZoom: 1.0,
       initialized: false,
     },
+    viewW: 1,
+    viewH: 1,
+    lastScaleWidth: -1,
+    lastScaleLabel: "",
+    pollInFlight: false,
     cursor: { x: 0, z: 0 },
     hoveredUuid: null,
     hoveredPinId: null,
@@ -458,11 +463,18 @@
 
   // Polling / Data Ingestion
   async function pollStatus() {
+    if (document.hidden && state.data) {
+      return;
+    }
     if (state.demoMode) {
       ingestSnapshot(generateDemoSnapshot(), "demo");
       return;
     }
+    if (state.pollInFlight) {
+      return;
+    }
 
+    state.pollInFlight = true;
     try {
       const res = await fetch("/api/status", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -478,6 +490,8 @@
         setConnectionState("offline");
         showBanner("Connection lost — retrying automatically…");
       }
+    } finally {
+      state.pollInFlight = false;
     }
   }
 
@@ -642,7 +656,7 @@
   function renderHeader(snapshot) {
     serverNameEl.textContent = snapshot.serverName || "Minecraft Server";
     document.title = `${snapshot.serverName || "MC WebView"} (${snapshot.onlineCount || 0} online)`;
-    serverVersionEl.textContent = snapshot.version || "1.21.1";
+    serverVersionEl.textContent = snapshot.version || "1.21.11";
     onlineCountEl.textContent = String(snapshot.onlineCount ?? 0);
     maxPlayersEl.textContent = String(snapshot.maxPlayers ?? 0);
     worldClockEl.textContent = formatMcClock(snapshot.worldTime || 0, snapshot.weather || "clear");
@@ -1350,18 +1364,16 @@
 
   // Coordinate Conversion
   function worldToScreen(wx, wz) {
-    const rect = canvas.getBoundingClientRect();
     return {
-      x: rect.width / 2 + (wx - state.camera.x) * state.camera.zoom,
-      y: rect.height / 2 + (wz - state.camera.z) * state.camera.zoom,
+      x: state.viewW / 2 + (wx - state.camera.x) * state.camera.zoom,
+      y: state.viewH / 2 + (wz - state.camera.z) * state.camera.zoom,
     };
   }
 
   function screenToWorld(sx, sy) {
-    const rect = canvas.getBoundingClientRect();
     return {
-      x: state.camera.x + (sx - rect.width / 2) / state.camera.zoom,
-      z: state.camera.z + (sy - rect.height / 2) / state.camera.zoom,
+      x: state.camera.x + (sx - state.viewW / 2) / state.camera.zoom,
+      z: state.camera.z + (sy - state.viewH / 2) / state.camera.zoom,
     };
   }
 
@@ -1386,8 +1398,15 @@
       if (px < 56) chosen = step;
     }
     const widthPx = Math.max(44, Math.min(180, Math.round(chosen * state.camera.zoom)));
-    scaleBarEl.style.width = `${widthPx}px`;
-    scaleLabelEl.textContent = `${chosen.toLocaleString()} blocks`;
+    const label = `${chosen.toLocaleString()} blocks`;
+    if (widthPx !== state.lastScaleWidth) {
+      state.lastScaleWidth = widthPx;
+      scaleBarEl.style.width = `${widthPx}px`;
+    }
+    if (label !== state.lastScaleLabel) {
+      state.lastScaleLabel = label;
+      scaleLabelEl.textContent = label;
+    }
   }
 
   function updatePortalHint() {
@@ -1406,8 +1425,10 @@
   function resizeCanvas() {
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
-    const w = Math.max(1, Math.floor(rect.width * dpr));
-    const h = Math.max(1, Math.floor(rect.height * dpr));
+    state.viewW = Math.max(1, rect.width);
+    state.viewH = Math.max(1, rect.height);
+    const w = Math.max(1, Math.floor(state.viewW * dpr));
+    const h = Math.max(1, Math.floor(state.viewH * dpr));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
@@ -1423,11 +1444,9 @@
     const dt = Math.min(0.1, (now - state.lastFrameTime) / 1000);
     state.lastFrameTime = now;
 
-    resizeCanvas();
     const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    const width = rect.width;
-    const height = rect.height;
+    const width = state.viewW;
+    const height = state.viewH;
 
     // Smoothly interpolate players
     const playerSmooth = 1 - Math.exp(-dt * 7.5);
@@ -2202,11 +2221,10 @@
   function zoomAt(factor, screenX, screenY) {
     const before = screenToWorld(screenX, screenY);
     const nextZoom = clampZoom(state.camera.targetZoom * factor);
-    const rect = canvas.getBoundingClientRect();
     state.camera.targetZoom = nextZoom;
     if (!state.following) {
-      state.camera.targetX = before.x - (screenX - rect.width / 2) / nextZoom;
-      state.camera.targetZ = before.z - (screenY - rect.height / 2) / nextZoom;
+      state.camera.targetX = before.x - (screenX - state.viewW / 2) / nextZoom;
+      state.camera.targetZ = before.z - (screenY - state.viewH / 2) / nextZoom;
     }
   }
 
@@ -2233,12 +2251,11 @@
       minZ = Math.min(minZ, p.renderZ);
       maxZ = Math.max(maxZ, p.renderZ);
     }
-    const rect = canvas.getBoundingClientRect();
     const spanX = Math.max(80, maxX - minX);
     const spanZ = Math.max(80, maxZ - minZ);
     state.camera.targetX = (minX + maxX) / 2;
     state.camera.targetZ = (minZ + maxZ) / 2;
-    state.camera.targetZoom = clampZoom(Math.min((rect.width * 0.65) / spanX, (rect.height * 0.65) / spanZ));
+    state.camera.targetZoom = clampZoom(Math.min((state.viewW * 0.65) / spanX, (state.viewH * 0.65) / spanZ));
   }
 
   function centerOnSpawn() {
@@ -2406,13 +2423,11 @@
 
   // UI Event Listeners
   document.getElementById("zoomInBtn").addEventListener("click", () => {
-    const rect = canvas.getBoundingClientRect();
-    zoomAt(1.4, rect.width / 2, rect.height / 2);
+    zoomAt(1.4, state.viewW / 2, state.viewH / 2);
   });
 
   document.getElementById("zoomOutBtn").addEventListener("click", () => {
-    const rect = canvas.getBoundingClientRect();
-    zoomAt(1 / 1.4, rect.width / 2, rect.height / 2);
+    zoomAt(1 / 1.4, state.viewW / 2, state.viewH / 2);
   });
 
   document.getElementById("fitAllBtn").addEventListener("click", fitAllPlayersInDimension);
@@ -2600,15 +2615,24 @@
     const tag = document.activeElement?.tagName;
     if (state.modal.open || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (e.key === "+" || e.key === "=") {
-      const rect = canvas.getBoundingClientRect();
-      zoomAt(1.3, rect.width / 2, rect.height / 2);
+      zoomAt(1.3, state.viewW / 2, state.viewH / 2);
     } else if (e.key === "-") {
-      const rect = canvas.getBoundingClientRect();
-      zoomAt(1 / 1.3, rect.width / 2, rect.height / 2);
+      zoomAt(1 / 1.3, state.viewW / 2, state.viewH / 2);
+    }
+  });
+
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(resizeCanvas).observe(canvas);
+  }
+  window.addEventListener("resize", resizeCanvas);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      pollStatus();
     }
   });
 
   // Boot
+  resizeCanvas();
   renderPinCategoryChips();
   updatePinEditControls();
   pollStatus();

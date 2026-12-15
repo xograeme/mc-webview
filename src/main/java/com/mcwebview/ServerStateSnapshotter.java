@@ -9,6 +9,7 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -19,8 +20,8 @@ public final class ServerStateSnapshotter {
     private static final Gson GSON = new GsonBuilder().create();
     private static final Pattern FORMATTING_CODES = Pattern.compile("§[0-9a-fk-orA-FK-OR]");
 
-    private final AtomicReference<String> latestJson = new AtomicReference<>(
-        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0},\"pins\":[],\"pinsEnabled\":true,\"updatedAt\":0}"
+    private final AtomicReference<byte[]> latestJsonBytes = new AtomicReference<>(
+        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0},\"pins\":[],\"pinsEnabled\":true,\"updatedAt\":0}".getBytes(StandardCharsets.UTF_8)
     );
 
     public void capture(MinecraftServer server, WebViewConfig config, TerrainTileManager tileManager) {
@@ -133,11 +134,15 @@ public final class ServerStateSnapshotter {
         root.addProperty("pinsEnabled", config.enableWebPinEditing);
         root.addProperty("updatedAt", System.currentTimeMillis());
 
-        latestJson.set(GSON.toJson(root));
+        latestJsonBytes.set(GSON.toJson(root).getBytes(StandardCharsets.UTF_8));
+    }
+
+    public byte[] getLatestJsonBytes() {
+        return latestJsonBytes.get();
     }
 
     public String getLatestJson() {
-        return latestJson.get();
+        return new String(latestJsonBytes.get(), StandardCharsets.UTF_8);
     }
 
     private static double round1(double value) {
