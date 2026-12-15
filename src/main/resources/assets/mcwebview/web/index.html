@@ -251,6 +251,10 @@
           <span>Pins</span>
           <span id="sidebarPinsCount" class="sidebar-count">0</span>
         </button>
+        <button id="tabFeedBtn" class="sidebar-tab" type="button" role="tab" aria-selected="false">
+          <span>Feed</span>
+          <span id="feedUnreadDot" class="feed-unread-dot hidden" aria-hidden="true"></span>
+        </button>
       </div>
 
       <div id="playersPanel" class="sidebar-panel">
@@ -283,6 +287,28 @@
         </div>
 
         <div id="pinList" class="player-list pin-list"></div>
+      </div>
+
+      <div id="feedPanel" class="sidebar-panel hidden">
+        <div class="sidebar-header feed-header">
+          <div class="feed-subtabs" role="tablist" aria-label="Feed views">
+            <button id="feedSubLiveBtn" class="feed-subtab active" type="button" role="tab" aria-selected="true">Live Feed</button>
+            <button id="feedSubBoardBtn" class="feed-subtab" type="button" role="tab" aria-selected="false">Leaderboards</button>
+          </div>
+          <div id="feedFilterChips" class="category-chips" role="group" aria-label="Filter feed">
+            <button class="cat-chip active" type="button" data-feed-filter="all">All</button>
+            <button class="cat-chip" type="button" data-feed-filter="chat">Chat</button>
+            <button class="cat-chip" type="button" data-feed-filter="events">Events</button>
+          </div>
+          <div id="leaderboardMetricChips" class="category-chips hidden" role="group" aria-label="Leaderboard metric">
+            <button class="cat-chip active" type="button" data-lb-metric="playtime">Playtime</button>
+            <button class="cat-chip" type="button" data-lb-metric="distance">Distance</button>
+            <button class="cat-chip" type="button" data-lb-metric="deaths">Deaths</button>
+          </div>
+        </div>
+
+        <div id="activityList" class="player-list feed-list"></div>
+        <div id="leaderboardList" class="player-list leaderboard-list hidden"></div>
       </div>
 
       <div class="sidebar-footer">

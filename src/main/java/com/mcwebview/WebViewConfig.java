@@ -36,6 +36,9 @@ public final class WebViewConfig {
     public String adminToken = "";
     public int maxPins = 500;
 
+    // Live activity feed & leaderboards
+    public boolean enableActivityFeed = true;
+
     public static WebViewConfig load(Path configPath) {
         WebViewConfig config = new WebViewConfig();
         if (Files.exists(configPath)) {

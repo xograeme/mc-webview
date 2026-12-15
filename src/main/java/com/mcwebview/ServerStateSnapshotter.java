@@ -21,14 +21,24 @@ public final class ServerStateSnapshotter {
     private static final Pattern FORMATTING_CODES = Pattern.compile("§[0-9a-fk-orA-FK-OR]");
 
     private final AtomicReference<byte[]> latestJsonBytes = new AtomicReference<>(
-        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0},\"pins\":[],\"pinsEnabled\":true,\"updatedAt\":0}".getBytes(StandardCharsets.UTF_8)
+        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0},\"pins\":[],\"pinsEnabled\":true,\"activityEnabled\":true,\"activity\":[],\"leaderboards\":{\"playtime\":[],\"distance\":[],\"deaths\":[]},\"updatedAt\":0}".getBytes(StandardCharsets.UTF_8)
     );
 
     public void capture(MinecraftServer server, WebViewConfig config, TerrainTileManager tileManager) {
-        capture(server, config, tileManager, null);
+        capture(server, config, tileManager, null, null);
     }
 
     public void capture(MinecraftServer server, WebViewConfig config, TerrainTileManager tileManager, PinStore pinStore) {
+        capture(server, config, tileManager, pinStore, null);
+    }
+
+    public void capture(
+        MinecraftServer server,
+        WebViewConfig config,
+        TerrainTileManager tileManager,
+        PinStore pinStore,
+        ActivityTracker activityTracker
+    ) {
         JsonObject root = new JsonObject();
 
         String rawMotd = server.getServerMotd();
@@ -132,6 +142,18 @@ public final class ServerStateSnapshotter {
 
         root.add("pins", pinStore != null ? pinStore.toJsonArray() : new JsonArray());
         root.addProperty("pinsEnabled", config.enableWebPinEditing);
+        boolean activityOn = activityTracker != null && config.enableActivityFeed;
+        root.addProperty("activityEnabled", config.enableActivityFeed);
+        root.add("activity", activityOn ? activityTracker.toEventsJsonArray() : new JsonArray());
+        if (activityOn) {
+            root.add("leaderboards", activityTracker.getLeaderboardsJson());
+        } else {
+            JsonObject emptyBoards = new JsonObject();
+            emptyBoards.add("playtime", new JsonArray());
+            emptyBoards.add("distance", new JsonArray());
+            emptyBoards.add("deaths", new JsonArray());
+            root.add("leaderboards", emptyBoards);
+        }
         root.addProperty("updatedAt", System.currentTimeMillis());
 
         latestJsonBytes.set(GSON.toJson(root).getBytes(StandardCharsets.UTF_8));

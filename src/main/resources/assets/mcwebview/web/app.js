@@ -99,8 +99,17 @@
   const sidebarPinsCountEl = document.getElementById("sidebarPinsCount");
   const tabPlayersBtn = document.getElementById("tabPlayersBtn");
   const tabPinsBtn = document.getElementById("tabPinsBtn");
+  const tabFeedBtn = document.getElementById("tabFeedBtn");
+  const feedUnreadDotEl = document.getElementById("feedUnreadDot");
   const playersPanelEl = document.getElementById("playersPanel");
   const pinsPanelEl = document.getElementById("pinsPanel");
+  const feedPanelEl = document.getElementById("feedPanel");
+  const feedSubLiveBtn = document.getElementById("feedSubLiveBtn");
+  const feedSubBoardBtn = document.getElementById("feedSubBoardBtn");
+  const feedFilterChipsEl = document.getElementById("feedFilterChips");
+  const leaderboardMetricChipsEl = document.getElementById("leaderboardMetricChips");
+  const activityListEl = document.getElementById("activityList");
+  const leaderboardListEl = document.getElementById("leaderboardList");
   const playerSearchEl = document.getElementById("playerSearch");
   const playerListEl = document.getElementById("playerList");
   const pinSearchEl = document.getElementById("pinSearch");
@@ -199,6 +208,13 @@
     pinsEnabled: true,
     pinSearchQuery: "",
     pinCategoryFilter: "all",
+    activity: [],
+    leaderboards: { playtime: [], distance: [], deaths: [] },
+    activityEnabled: true,
+    feedSubTab: "live",
+    feedFilter: "all",
+    leaderboardMetric: "playtime",
+    lastSeenActivityId: 0,
     tileSize: 512,
     tileCache: new Map(),
     demoTileCache: new Map(),
@@ -450,6 +466,37 @@
       players,
       pins: demoPins.map((p) => ({ ...p })),
       pinsEnabled: true,
+      activityEnabled: true,
+      activity: [
+        { id: 5, type: "chat", player: "Alex", uuid: "00000000-0000-0000-0000-000000000001", message: "Just finished the ice highway to the End portal!", timestamp: Date.now() - 18000 },
+        { id: 4, type: "advancement", player: "EnderScout", uuid: "", message: "EnderScout has made the advancement [Free the End]", timestamp: Date.now() - 95000 },
+        { id: 3, type: "death", player: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", message: "NetherRunner tried to swim in lava", dimension: "minecraft:the_nether", x: -35, y: 31, z: 60, timestamp: Date.now() - 210000 },
+        { id: 2, type: "join", player: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003", message: "joined the server", timestamp: Date.now() - 420000 },
+        { id: 1, type: "chat", player: "Steve", uuid: "00000000-0000-0000-0000-000000000002", message: "Iron farm is stocked if anyone needs blocks", timestamp: Date.now() - 780000 },
+      ],
+      leaderboards: {
+        playtime: [
+          { name: "Alex", uuid: "00000000-0000-0000-0000-000000000001", value: 152100, online: true },
+          { name: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003", value: 118800, online: true },
+          { name: "Steve", uuid: "00000000-0000-0000-0000-000000000002", value: 84600, online: true },
+          { name: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", value: 49200, online: true },
+          { name: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", value: 27400, online: true },
+        ],
+        distance: [
+          { name: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", value: 184200, online: true },
+          { name: "Alex", uuid: "00000000-0000-0000-0000-000000000001", value: 142900, online: true },
+          { name: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", value: 96400, online: true },
+          { name: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003", value: 64100, online: true },
+          { name: "Steve", uuid: "00000000-0000-0000-0000-000000000002", value: 38500, online: true },
+        ],
+        deaths: [
+          { name: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", value: 19, online: true },
+          { name: "Steve", uuid: "00000000-0000-0000-0000-000000000002", value: 11, online: true },
+          { name: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", value: 7, online: true },
+          { name: "Alex", uuid: "00000000-0000-0000-0000-000000000001", value: 3, online: true },
+          { name: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003", value: 1, online: true },
+        ],
+      },
       terrainEnabled: true,
       tiles: {
         "minecraft:overworld": { "-1,-1": 1, "0,-1": 1, "-1,0": 1, "0,0": 1 },
@@ -499,6 +546,20 @@
     state.data = snapshot;
     state.pins = Array.isArray(snapshot.pins) ? snapshot.pins : [];
     state.pinsEnabled = state.demoMode ? true : Boolean(snapshot.pinsEnabled);
+    state.activityEnabled = state.demoMode ? true : snapshot.activityEnabled !== false;
+    state.activity = Array.isArray(snapshot.activity) ? snapshot.activity : [];
+    state.leaderboards = snapshot.leaderboards || { playtime: [], distance: [], deaths: [] };
+    tabFeedBtn.classList.toggle("hidden", !state.activityEnabled && !state.demoMode);
+    if (!state.activityEnabled && !state.demoMode && state.sidebarTab === "feed") {
+      setSidebarTab("players");
+    }
+    const latestEventId = state.activity.length > 0 ? (state.activity[0].id || 0) : 0;
+    if (state.sidebarTab === "feed") {
+      state.lastSeenActivityId = Math.max(state.lastSeenActivityId, latestEventId);
+      feedUnreadDotEl.classList.add("hidden");
+    } else if (latestEventId > state.lastSeenActivityId) {
+      feedUnreadDotEl.classList.remove("hidden");
+    }
     if (snapshot.tileStats?.tileSize) {
       state.tileSize = snapshot.tileStats.tileSize;
     }
@@ -579,6 +640,9 @@
     renderDimensionTabs(snapshot, dims);
     renderSidebar(snapshot);
     renderPinsSidebar();
+    if (state.sidebarTab === "feed") {
+      renderFeedPanel();
+    }
     updateSelectedPlayerCard();
     updateSelectedPinCard();
   }
@@ -717,15 +781,138 @@
   function setSidebarTab(tab) {
     state.sidebarTab = tab;
     const isPlayers = tab === "players";
+    const isPins = tab === "pins";
+    const isFeed = tab === "feed";
     tabPlayersBtn.classList.toggle("active", isPlayers);
     tabPlayersBtn.setAttribute("aria-selected", String(isPlayers));
-    tabPinsBtn.classList.toggle("active", !isPlayers);
-    tabPinsBtn.setAttribute("aria-selected", String(!isPlayers));
+    tabPinsBtn.classList.toggle("active", isPins);
+    tabPinsBtn.setAttribute("aria-selected", String(isPins));
+    tabFeedBtn.classList.toggle("active", isFeed);
+    tabFeedBtn.setAttribute("aria-selected", String(isFeed));
     playersPanelEl.classList.toggle("hidden", !isPlayers);
-    pinsPanelEl.classList.toggle("hidden", isPlayers);
-    if (!isPlayers) {
+    pinsPanelEl.classList.toggle("hidden", !isPins);
+    feedPanelEl.classList.toggle("hidden", !isFeed);
+    if (isPins) {
       renderPinsSidebar();
+    } else if (isFeed) {
+      const latestEventId = state.activity.length > 0 ? (state.activity[0].id || 0) : 0;
+      state.lastSeenActivityId = Math.max(state.lastSeenActivityId, latestEventId);
+      feedUnreadDotEl.classList.add("hidden");
+      renderFeedPanel();
     }
+  }
+
+  function setFeedSubTab(subTab) {
+    state.feedSubTab = subTab;
+    const isLive = subTab === "live";
+    feedSubLiveBtn.classList.toggle("active", isLive);
+    feedSubLiveBtn.setAttribute("aria-selected", String(isLive));
+    feedSubBoardBtn.classList.toggle("active", !isLive);
+    feedSubBoardBtn.setAttribute("aria-selected", String(!isLive));
+    feedFilterChipsEl.classList.toggle("hidden", !isLive);
+    leaderboardMetricChipsEl.classList.toggle("hidden", isLive);
+    activityListEl.classList.toggle("hidden", !isLive);
+    leaderboardListEl.classList.toggle("hidden", isLive);
+    renderFeedPanel();
+  }
+
+  function formatRelativeTime(ts) {
+    if (!ts) return "";
+    const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diff < 10) return "just now";
+    if (diff < 60) return `${diff}s ago`;
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    return `${Math.floor(diff / 86400)}d ago`;
+  }
+
+  function formatPlaytime(seconds) {
+    const totalMin = Math.floor((seconds || 0) / 60);
+    const hrs = Math.floor(totalMin / 60);
+    const mins = totalMin % 60;
+    return hrs > 0 ? `${hrs.toLocaleString()}h ${mins}m` : `${mins}m`;
+  }
+
+  function formatDistance(blocks) {
+    const b = blocks || 0;
+    return b >= 1000 ? `${(b / 1000).toFixed(1)} km` : `${b.toLocaleString()} m`;
+  }
+
+  function renderFeedPanel() {
+    if (state.feedSubTab === "live") {
+      const items = (state.activity || []).filter((ev) => {
+        if (state.feedFilter === "chat") return ev.type === "chat";
+        if (state.feedFilter === "events") return ev.type !== "chat";
+        return true;
+      });
+      if (items.length === 0) {
+        activityListEl.innerHTML = `<div class="empty-state"><p><strong>No activity yet.</strong></p><p>Chat messages, joins, leaves, deaths, and advancements will stream here live.</p></div>`;
+        return;
+      }
+      activityListEl.innerHTML = "";
+      for (const ev of items) {
+        const card = document.createElement("div");
+        card.className = "feed-item";
+        const typeLabel = ev.type === "advancement" ? "Advancement" : (ev.type || "event");
+        const bodyHtml = ev.type === "chat"
+          ? `<span class="feed-player">${escapeHtml(ev.player || "Player")}:</span> ${escapeHtml(ev.message || "")}`
+          : (ev.type === "join" || ev.type === "leave")
+            ? `<span class="feed-player">${escapeHtml(ev.player || "Player")}</span> ${escapeHtml(ev.message || "")}`
+            : escapeHtml(ev.message || "");
+        const hasCoords = ev.dimension && Number.isFinite(ev.x) && Number.isFinite(ev.z);
+        card.innerHTML = `
+          <div class="feed-item-top">
+            <span class="feed-badge"><span class="feed-dot ${escapeHtml(ev.type || "event")}"></span>${escapeHtml(typeLabel)}</span>
+            <span class="feed-time">${formatRelativeTime(ev.timestamp)}</span>
+          </div>
+          <div class="feed-body">${bodyHtml}</div>
+          ${hasCoords ? `<button class="feed-coords-btn" type="button" title="Jump map to death location">${escapeHtml(getDimMeta(ev.dimension).short)} · ${Math.round(ev.x)}, ${Math.round(ev.y ?? 64)}, ${Math.round(ev.z)}</button>` : ""}
+        `;
+        if (hasCoords) {
+          card.querySelector(".feed-coords-btn").addEventListener("click", () => {
+            state.following = false;
+            setActiveDimension(ev.dimension);
+            state.camera.targetX = ev.x;
+            state.camera.targetZ = ev.z;
+            if (state.camera.targetZoom < 1.0) state.camera.targetZoom = 1.25;
+            sidebarEl.classList.remove("open");
+          });
+        }
+        activityListEl.appendChild(card);
+      }
+      return;
+    }
+
+    const metric = state.leaderboardMetric || "playtime";
+    const entries = state.leaderboards?.[metric] || [];
+    if (entries.length === 0) {
+      leaderboardListEl.innerHTML = `<div class="empty-state"><p><strong>No stats recorded yet.</strong></p><p>Player playtime, distance traveled, and death totals appear here automatically.</p></div>`;
+      return;
+    }
+    const maxVal = Math.max(1, ...entries.map((e) => Number(e.value || 0)));
+    leaderboardListEl.innerHTML = "";
+    entries.forEach((entry, idx) => {
+      const rank = idx + 1;
+      const val = Number(entry.value || 0);
+      const pct = Math.max(6, Math.round((val / maxVal) * 100));
+      const formatted = metric === "playtime"
+        ? formatPlaytime(val)
+        : metric === "distance"
+          ? formatDistance(val)
+          : `${val.toLocaleString()} ${val === 1 ? "death" : "deaths"}`;
+      const row = document.createElement("div");
+      row.className = "lb-row";
+      row.innerHTML = `
+        <div class="lb-fill" style="width:${pct}%"></div>
+        <span class="lb-rank ${rank <= 3 ? `top-${rank}` : ""}">#${rank}</span>
+        <span class="lb-name-wrap">
+          <span class="lb-name">${escapeHtml(entry.name || "Unknown")}</span>
+          ${entry.online ? '<span class="lb-online-dot" title="Online now"></span>' : ""}
+        </span>
+        <span class="lb-val">${escapeHtml(formatted)}</span>
+      `;
+      leaderboardListEl.appendChild(row);
+    });
   }
 
   function updatePinEditControls() {
@@ -2462,6 +2649,23 @@
 
   tabPlayersBtn.addEventListener("click", () => setSidebarTab("players"));
   tabPinsBtn.addEventListener("click", () => setSidebarTab("pins"));
+  tabFeedBtn.addEventListener("click", () => setSidebarTab("feed"));
+  feedSubLiveBtn.addEventListener("click", () => setFeedSubTab("live"));
+  feedSubBoardBtn.addEventListener("click", () => setFeedSubTab("leaderboards"));
+  feedFilterChipsEl.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-feed-filter]");
+    if (!btn) return;
+    state.feedFilter = btn.dataset.feedFilter;
+    feedFilterChipsEl.querySelectorAll(".cat-chip").forEach((c) => c.classList.toggle("active", c === btn));
+    renderFeedPanel();
+  });
+  leaderboardMetricChipsEl.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-lb-metric]");
+    if (!btn) return;
+    state.leaderboardMetric = btn.dataset.lbMetric;
+    leaderboardMetricChipsEl.querySelectorAll(".cat-chip").forEach((c) => c.classList.toggle("active", c === btn));
+    renderFeedPanel();
+  });
 
   document.getElementById("toggleSidebarBtn").addEventListener("click", () => {
     sidebarEl.classList.toggle("open");

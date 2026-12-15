@@ -4,14 +4,19 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
+import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
+import net.minecraft.text.TranslatableTextContent;
 import net.minecraft.util.math.BlockPos;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +33,7 @@ public final class McWebViewMod implements ModInitializer {
     private ServerStateSnapshotter snapshotter;
     private TerrainTileManager tileManager;
     private PinStore pinStore;
+    private ActivityTracker activityTracker;
     private WebViewHttpServer httpServer;
     private int tickCounter = 0;
 
@@ -38,6 +44,7 @@ public final class McWebViewMod implements ModInitializer {
         this.snapshotter = new ServerStateSnapshotter();
         this.tileManager = new TerrainTileManager();
         this.pinStore = new PinStore();
+        this.activityTracker = new ActivityTracker();
         this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore);
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
@@ -45,7 +52,8 @@ public final class McWebViewMod implements ModInitializer {
             this.tickCounter = 0;
             tileManager.start(server);
             pinStore.start(server);
-            snapshotter.capture(server, this.config, tileManager, pinStore);
+            activityTracker.start(server);
+            snapshotter.capture(server, this.config, tileManager, pinStore, activityTracker);
             try {
                 httpServer.start(this.config);
             } catch (IOException e) {
@@ -62,7 +70,40 @@ public final class McWebViewMod implements ModInitializer {
             httpServer.stop();
             tileManager.stop();
             pinStore.stop();
+            activityTracker.stop();
             LOGGER.info("MC WebView HTTP server and terrain renderer stopped.");
+        });
+
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            if (config.enableActivityFeed) {
+                activityTracker.recordJoin(handler.getPlayer());
+            }
+        });
+
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            if (config.enableActivityFeed) {
+                activityTracker.recordLeave(handler.getPlayer());
+            }
+        });
+
+        ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {
+            if (config.enableActivityFeed) {
+                activityTracker.recordChat(sender, message.getContent().getString());
+            }
+        });
+
+        ServerMessageEvents.GAME_MESSAGE.register((server, message, overlay) -> {
+            if (config.enableActivityFeed && !overlay
+                && message.getContent() instanceof TranslatableTextContent translatable
+                && translatable.getKey().startsWith("chat.type.advancement.")) {
+                activityTracker.recordAdvancement(message);
+            }
+        });
+
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, damageSource) -> {
+            if (config.enableActivityFeed && entity instanceof ServerPlayerEntity player) {
+                activityTracker.recordDeath(player, damageSource.getDeathMessage(player).getString());
+            }
         });
 
         ServerChunkEvents.CHUNK_LOAD.register((world, chunk) ->
@@ -71,10 +112,11 @@ public final class McWebViewMod implements ModInitializer {
 
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             tileManager.tick(server, config);
+            activityTracker.tick(server, config);
             tickCounter++;
             if (tickCounter >= config.updateIntervalTicks) {
                 tickCounter = 0;
-                snapshotter.capture(server, config, tileManager, pinStore);
+                snapshotter.capture(server, config, tileManager, pinStore, activityTracker);
             }
         });
 
@@ -94,7 +136,7 @@ public final class McWebViewMod implements ModInitializer {
                 }))
                 .then(CommandManager.literal("reload").executes(ctx -> {
                     this.config = WebViewConfig.load(getConfigPath());
-                    snapshotter.capture(ctx.getSource().getServer(), this.config, tileManager, pinStore);
+                    snapshotter.capture(ctx.getSource().getServer(), this.config, tileManager, pinStore, activityTracker);
                     try {
                         httpServer.start(this.config);
                         ctx.getSource().sendFeedback(
