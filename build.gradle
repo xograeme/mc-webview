@@ -12,6 +12,7 @@ base {
 
 repositories {
     mavenCentral()
+    maven { url = 'https://maven.maxhenkel.de/repository/public' }
 }
 
 dependencies {
@@ -19,6 +20,7 @@ dependencies {
     mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    compileOnly 'de.maxhenkel.voicechat:voicechat-api:2.6.0'
 }
 
 processResources {
@@ -28,11 +30,11 @@ processResources {
     filteringCharset "UTF-8"
 
     filesMatching("fabric.mod.json") {
-        expand(
-            "version": project.version,
-            "minecraft_version": project.minecraft_version,
-            "loader_version": project.loader_version
-        )
+        filter { line ->
+            line.replace('${version}', project.version.toString())
+                .replace('${minecraft_version}', project.minecraft_version.toString())
+                .replace('${loader_version}', project.loader_version.toString())
+        }
     }
 }
 

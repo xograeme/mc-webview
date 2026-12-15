@@ -1,0 +1,274 @@
+package com.mcwebview;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.math.ChunkPos;
+import net.minecraft.world.chunk.WorldChunk;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
+
+public final class ServerOpsTracker {
+    private static final int MAX_SAMPLES = 120;
+    private static final int METRIC_SAMPLE_INTERVAL_TICKS = 100;
+    private static final int PLAYER_SAMPLE_INTERVAL_TICKS = 20;
+    private static final EquipmentSlot[] ARMOR_SLOTS = {
+        EquipmentSlot.HEAD,
+        EquipmentSlot.CHEST,
+        EquipmentSlot.LEGS,
+        EquipmentSlot.FEET
+    };
+
+    private record MetricSample(
+        long ts,
+        double tps,
+        double mspt,
+        long ramUsedMb,
+        long ramMaxMb,
+        int onlineCount,
+        int loadedChunks
+    ) {}
+
+    private final Object samplesLock = new Object();
+    private final ArrayDeque<MetricSample> samples = new ArrayDeque<>(MAX_SAMPLES);
+    private final ConcurrentHashMap<String, Set<Long>> loadedChunksByDim = new ConcurrentHashMap<>();
+    private final AtomicReference<JsonArray> latestAdminPlayers = new AtomicReference<>(new JsonArray());
+
+    private int metricTickCounter = 0;
+    private int playerTickCounter = 0;
+
+    public void start(MinecraftServer server) {
+        synchronized (samplesLock) {
+            samples.clear();
+        }
+        loadedChunksByDim.clear();
+        metricTickCounter = 0;
+        playerTickCounter = 0;
+        if (server != null) {
+            for (ServerWorld world : server.getWorlds()) {
+                String dimId = world.getRegistryKey().getValue().toString();
+                loadedChunksByDim.putIfAbsent(dimId, ConcurrentHashMap.newKeySet());
+            }
+            recordMetricSample(server);
+            captureAdminPlayers(server);
+        } else {
+            latestAdminPlayers.set(new JsonArray());
+        }
+    }
+
+    public void stop() {
+        synchronized (samplesLock) {
+            samples.clear();
+        }
+        loadedChunksByDim.clear();
+        latestAdminPlayers.set(new JsonArray());
+        metricTickCounter = 0;
+        playerTickCounter = 0;
+    }
+
+    public void tick(MinecraftServer server) {
+        if (server == null) {
+            return;
+        }
+        playerTickCounter++;
+        if (playerTickCounter >= PLAYER_SAMPLE_INTERVAL_TICKS) {
+            playerTickCounter = 0;
+            captureAdminPlayers(server);
+        }
+        metricTickCounter++;
+        if (metricTickCounter >= METRIC_SAMPLE_INTERVAL_TICKS) {
+            metricTickCounter = 0;
+            recordMetricSample(server);
+        }
+    }
+
+    public void onChunkLoad(ServerWorld world, WorldChunk chunk) {
+        if (world == null || chunk == null) {
+            return;
+        }
+        String dimId = world.getRegistryKey().getValue().toString();
+        loadedChunksByDim
+            .computeIfAbsent(dimId, k -> ConcurrentHashMap.newKeySet())
+            .add(chunk.getPos().toLong());
+    }
+
+    public void onChunkUnload(ServerWorld world, WorldChunk chunk) {
+        if (world == null || chunk == null) {
+            return;
+        }
+        String dimId = world.getRegistryKey().getValue().toString();
+        Set<Long> set = loadedChunksByDim.get(dimId);
+        if (set != null) {
+            set.remove(chunk.getPos().toLong());
+        }
+    }
+
+    public JsonObject getMetricsJson(TerrainTileManager tileManager, WebViewConfig config) {
+        return getMetricsJson(tileManager, config, null);
+    }
+
+    public JsonObject getMetricsJson(TerrainTileManager tileManager, WebViewConfig config, String optionalDim) {
+        JsonObject root = new JsonObject();
+        JsonArray history = new JsonArray();
+        MetricSample latest = null;
+        synchronized (samplesLock) {
+            for (MetricSample s : samples) {
+                history.add(toSampleJson(s));
+                latest = s;
+            }
+        }
+        root.add("history", history);
+        if (latest != null) {
+            root.add("current", toSampleJson(latest));
+        } else {
+            Runtime rt = Runtime.getRuntime();
+            long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
+            long maxMb = rt.maxMemory() / (1024L * 1024L);
+            root.add("current", toSampleJson(new MetricSample(
+                System.currentTimeMillis(), 20.0, 0.0, usedMb, maxMb, 0, getTotalLoadedChunkCount()
+            )));
+        }
+
+        JsonObject render = new JsonObject();
+        render.addProperty("enabled", config != null && config.enableTerrain);
+        render.addProperty("regions", tileManager != null ? tileManager.getTotalTileCount() : 0);
+        render.addProperty("queuedChunks", tileManager != null ? tileManager.getQueuedChunkCount() : 0);
+        render.addProperty("renderedTotal", tileManager != null ? tileManager.getChunksRenderedTotal() : 0);
+        root.add("render", render);
+
+        root.add("loadedChunks", getLoadedChunksJson(optionalDim));
+        return root;
+    }
+
+    public JsonObject getLoadedChunksJson(String optionalDim) {
+        JsonObject result = new JsonObject();
+        if (optionalDim != null && !optionalDim.isBlank()) {
+            Set<Long> coords = loadedChunksByDim.get(optionalDim);
+            result.add(optionalDim, buildChunkCoordArray(coords));
+            return result;
+        }
+        for (Map.Entry<String, Set<Long>> entry : loadedChunksByDim.entrySet()) {
+            result.add(entry.getKey(), buildChunkCoordArray(entry.getValue()));
+        }
+        return result;
+    }
+
+    public JsonArray getAdminPlayersJson() {
+        return latestAdminPlayers.get();
+    }
+
+    private void recordMetricSample(MinecraftServer server) {
+        double avgTickMs = server.getAverageNanosPerTick() / 1_000_000.0;
+        double mspt = round1(avgTickMs);
+        double tps = round1(Math.min(20.0, 1000.0 / Math.max(50.0, avgTickMs)));
+        Runtime rt = Runtime.getRuntime();
+        long ramUsedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
+        long ramMaxMb = rt.maxMemory() / (1024L * 1024L);
+        int onlineCount = server.getCurrentPlayerCount();
+        int loadedChunks = getTotalLoadedChunkCount();
+
+        MetricSample sample = new MetricSample(
+            System.currentTimeMillis(),
+            tps,
+            mspt,
+            ramUsedMb,
+            ramMaxMb,
+            onlineCount,
+            loadedChunks
+        );
+        synchronized (samplesLock) {
+            if (samples.size() >= MAX_SAMPLES) {
+                samples.removeFirst();
+            }
+            samples.addLast(sample);
+        }
+    }
+
+    private void captureAdminPlayers(MinecraftServer server) {
+        List<ServerPlayerEntity> playerList = new ArrayList<>(server.getPlayerManager().getPlayerList());
+        playerList.sort(Comparator.comparing(p -> p.getName().getString().toLowerCase()));
+
+        JsonArray arr = new JsonArray();
+        for (ServerPlayerEntity player : playerList) {
+            JsonObject pObj = new JsonObject();
+            pObj.addProperty("name", player.getName().getString());
+            pObj.addProperty("uuid", player.getUuidAsString());
+            pObj.addProperty("dimension", player.getEntityWorld().getRegistryKey().getValue().toString());
+            pObj.addProperty("x", round1(player.getX()));
+            pObj.addProperty("y", round1(player.getY()));
+            pObj.addProperty("z", round1(player.getZ()));
+            pObj.addProperty("health", round1(player.getHealth()));
+            pObj.addProperty("maxHealth", round1(player.getMaxHealth()));
+            pObj.addProperty("food", player.getHungerManager().getFoodLevel());
+            pObj.addProperty("xpLevel", player.experienceLevel);
+            pObj.addProperty("gamemode", player.interactionManager.getGameMode().asString());
+            pObj.addProperty("ping", player.networkHandler != null ? player.networkHandler.getLatency() : 0);
+            pObj.addProperty("mainHand", formatItemStack(player.getMainHandStack()));
+            pObj.addProperty("offHand", formatItemStack(player.getOffHandStack()));
+
+            JsonArray armorArr = new JsonArray();
+            for (EquipmentSlot slot : ARMOR_SLOTS) {
+                armorArr.add(formatItemStack(player.getEquippedStack(slot)));
+            }
+            pObj.add("armor", armorArr);
+            arr.add(pObj);
+        }
+        latestAdminPlayers.set(arr);
+    }
+
+    private int getTotalLoadedChunkCount() {
+        int total = 0;
+        for (Set<Long> set : loadedChunksByDim.values()) {
+            total += set.size();
+        }
+        return total;
+    }
+
+    private static JsonArray buildChunkCoordArray(Set<Long> packedCoords) {
+        JsonArray arr = new JsonArray();
+        if (packedCoords == null) {
+            return arr;
+        }
+        for (long packed : packedCoords) {
+            JsonArray pair = new JsonArray(2);
+            pair.add(ChunkPos.getPackedX(packed));
+            pair.add(ChunkPos.getPackedZ(packed));
+            arr.add(pair);
+        }
+        return arr;
+    }
+
+    private static JsonObject toSampleJson(MetricSample s) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("ts", s.ts());
+        obj.addProperty("tps", s.tps());
+        obj.addProperty("mspt", s.mspt());
+        obj.addProperty("ramUsedMb", s.ramUsedMb());
+        obj.addProperty("ramMaxMb", s.ramMaxMb());
+        obj.addProperty("onlineCount", s.onlineCount());
+        obj.addProperty("loadedChunks", s.loadedChunks());
+        return obj;
+    }
+
+    private static String formatItemStack(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return "";
+        }
+        return stack.getName().getString();
+    }
+
+    private static double round1(double value) {
+        return Math.round(value * 10.0) / 10.0;
+    }
+}

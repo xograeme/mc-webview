@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MC WebView — Admin &amp; Server Ops</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="admin-body" data-dimension="minecraft:overworld">
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+          <line x1="8" y1="21" x2="16" y2="21"></line>
+          <line x1="12" y1="17" x2="12" y2="21"></line>
+        </svg>
+      </div>
+      <div class="brand-meta">
+        <div class="brand-row">
+          <h1 class="server-name">Admin &amp; Server Ops</h1>
+          <span class="version-badge">v1.4.0</span>
+        </div>
+        <div class="status-row">
+          <span id="adminConnPill" class="conn-pill connecting">
+            <span class="conn-dot"></span>
+            <span id="adminConnLabel">Locked</span>
+          </span>
+          <span id="adminUpdated" class="meta-subtle">—</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <button id="adminDemoBtn" class="demo-toggle" type="button" title="Preview with simulated server metrics">Demo Preview</button>
+      <button id="adminLogoutBtn" class="topbar-link hidden" type="button" title="Clear saved admin token">Sign Out</button>
+      <a href="/" class="topbar-link" title="Return to Live Map">Live Map</a>
+    </div>
+  </header>
+
+  <main class="admin-main">
+    <section id="adminGate" class="admin-gate" aria-label="Admin authentication">
+      <h2>Admin Token Required</h2>
+      <p>Enter the <code>adminToken</code> configured in <code>config/mcwebview.json</code>. Your token is stored only in this browser tab's <code>sessionStorage</code>.</p>
+      <form id="adminGateForm" class="admin-gate-form" novalidate>
+        <div class="form-field">
+          <label for="adminTokenInput">Admin Token</label>
+          <input id="adminTokenInput" type="password" placeholder="Paste X-Admin-Token…" autocomplete="off" required>
+        </div>
+        <div id="adminGateError" class="inline-error hidden" role="alert"></div>
+        <div class="admin-gate-actions">
+          <button id="adminUnlockBtn" class="action-btn primary" type="submit">Unlock Ops Panel</button>
+          <button id="adminGateDemoBtn" class="action-btn" type="button">Demo Preview</button>
+        </div>
+      </form>
+    </section>
+
+    <div id="adminDashboard" class="hidden">
+      <section class="ops-grid" aria-label="Server performance metrics">
+        <article class="metric-card">
+          <div class="metric-card-head">
+            <span class="metric-card-title">TPS</span>
+            <span id="metricTpsVal" class="metric-card-val">20.0</span>
+          </div>
+          <div id="metricTpsSub" class="metric-card-sub">10m history (target 20.0)</div>
+          <canvas id="sparkTps" class="sparkline-canvas" width="260" height="54"></canvas>
+        </article>
+
+        <article class="metric-card">
+          <div class="metric-card-head">
+            <span class="metric-card-title">MSPT</span>
+            <span id="metricMsptVal" class="metric-card-val">0.0 ms</span>
+          </div>
+          <div id="metricMsptSub" class="metric-card-sub">Tick budget 50.0 ms</div>
+          <canvas id="sparkMspt" class="sparkline-canvas" width="260" height="54"></canvas>
+        </article>
+
+        <article class="metric-card">
+          <div class="metric-card-head">
+            <span class="metric-card-title">JVM RAM</span>
+            <span id="metricRamVal" class="metric-card-val">0 MB</span>
+          </div>
+          <div id="metricRamSub" class="metric-card-sub">0 / 0 MB</div>
+          <canvas id="sparkRam" class="sparkline-canvas" width="260" height="54"></canvas>
+        </article>
+
+        <article class="metric-card">
+          <div class="metric-card-head">
+            <span class="metric-card-title">Loaded Chunks</span>
+            <span id="metricChunksVal" class="metric-card-val">0</span>
+          </div>
+          <div id="metricChunksSub" class="metric-card-sub">0 players online</div>
+          <canvas id="sparkChunks" class="sparkline-canvas" width="260" height="54"></canvas>
+        </article>
+      </section>
+
+      <section class="ops-split">
+        <article class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Loaded-Chunk Heatmap</h2>
+            <select id="chunkDimSelect" class="ops-select" aria-label="Loaded chunk dimension"></select>
+          </div>
+          <div class="chunk-canvas-wrap">
+            <canvas id="chunkCanvas"></canvas>
+          </div>
+          <div class="chunk-hud">
+            <span id="chunkHoverInfo">Hover a chunk to inspect coordinates</span>
+            <span id="chunkDimCount">0 loaded</span>
+          </div>
+        </article>
+
+        <article class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Terrain Render Controls</h2>
+            <span id="renderEnabledBadge" class="version-badge">Enabled</span>
+          </div>
+          <form id="renderForm" class="ops-form" novalidate>
+            <div class="form-field">
+              <label for="renderDimSelect">Dimension</label>
+              <select id="renderDimSelect"></select>
+            </div>
+            <div class="ops-form-row">
+              <div class="form-field">
+                <label for="renderXInput">Center X</label>
+                <input id="renderXInput" type="number" step="1" value="0" required>
+              </div>
+              <div class="form-field">
+                <label for="renderZInput">Center Z</label>
+                <input id="renderZInput" type="number" step="1" value="0" required>
+              </div>
+              <div class="form-field">
+                <label for="renderRadiusInput">Radius (1–128 ch)</label>
+                <input id="renderRadiusInput" type="number" min="1" max="128" step="1" value="16" required>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button id="startRenderBtn" class="action-btn primary" type="submit">Start Render</button>
+              <button id="stopRenderBtn" class="action-btn danger" type="button">Stop Queue</button>
+            </div>
+          </form>
+          <div id="renderFeedback" class="ops-feedback hidden" role="status"></div>
+          <div class="render-status-bar">
+            <div class="render-stat">
+              <span class="render-stat-label">Regions</span>
+              <span id="statRegions" class="render-stat-val">0</span>
+            </div>
+            <div class="render-stat">
+              <span class="render-stat-label">Queued</span>
+              <span id="statQueued" class="render-stat-val">0</span>
+            </div>
+            <div class="render-stat">
+              <span class="render-stat-label">Rendered</span>
+              <span id="statRendered" class="render-stat-val">0</span>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <section class="ops-card" aria-label="Online player inspection">
+        <div class="ops-card-head">
+          <h2 class="ops-card-title">Player Inspection</h2>
+          <span id="adminPlayerCount" class="version-badge">0 online</span>
+        </div>
+        <div class="ops-table-wrap">
+          <table class="ops-table">
+            <thead>
+              <tr>
+                <th>Player</th>
+                <th>Dimension &amp; Coords</th>
+                <th>HP / Food</th>
+                <th>XP</th>
+                <th>Mode</th>
+                <th>Ping</th>
+                <th>Hands</th>
+                <th>Armor</th>
+              </tr>
+            </thead>
+            <tbody id="adminPlayersBody">
+              <tr><td colspan="8" class="meta-subtle">No players online.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="admin.js"></script>
+</body>
+</html>

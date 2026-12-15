@@ -34,6 +34,7 @@ public final class McWebViewMod implements ModInitializer {
     private TerrainTileManager tileManager;
     private PinStore pinStore;
     private ActivityTracker activityTracker;
+    private ServerOpsTracker opsTracker;
     private WebViewHttpServer httpServer;
     private int tickCounter = 0;
 
@@ -45,7 +46,8 @@ public final class McWebViewMod implements ModInitializer {
         this.tileManager = new TerrainTileManager();
         this.pinStore = new PinStore();
         this.activityTracker = new ActivityTracker();
-        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore);
+        this.opsTracker = new ServerOpsTracker();
+        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore, opsTracker);
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             this.config = WebViewConfig.load(getConfigPath());
@@ -53,6 +55,8 @@ public final class McWebViewMod implements ModInitializer {
             tileManager.start(server);
             pinStore.start(server);
             activityTracker.start(server);
+            opsTracker.start(server);
+            httpServer.setMinecraftServer(server);
             snapshotter.capture(server, this.config, tileManager, pinStore, activityTracker);
             try {
                 httpServer.start(this.config);
@@ -67,10 +71,12 @@ public final class McWebViewMod implements ModInitializer {
         });
 
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            httpServer.setMinecraftServer(null);
             httpServer.stop();
             tileManager.stop();
             pinStore.stop();
             activityTracker.stop();
+            opsTracker.stop();
             LOGGER.info("MC WebView HTTP server and terrain renderer stopped.");
         });
 
@@ -106,13 +112,19 @@ public final class McWebViewMod implements ModInitializer {
             }
         });
 
-        ServerChunkEvents.CHUNK_LOAD.register((world, chunk) ->
-            tileManager.onChunkLoad(world, chunk, this.config)
+        ServerChunkEvents.CHUNK_LOAD.register((world, chunk) -> {
+            tileManager.onChunkLoad(world, chunk, this.config);
+            opsTracker.onChunkLoad(world, chunk);
+        });
+
+        ServerChunkEvents.CHUNK_UNLOAD.register((world, chunk) ->
+            opsTracker.onChunkUnload(world, chunk)
         );
 
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             tileManager.tick(server, config);
             activityTracker.tick(server, config);
+            opsTracker.tick(server);
             tickCounter++;
             if (tickCounter >= config.updateIntervalTicks) {
                 tickCounter = 0;

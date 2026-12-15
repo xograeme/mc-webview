@@ -31,10 +31,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -66,26 +68,43 @@ public final class TerrainTileManager {
     private static final int FLAG_NO_SHADE = 1 << 30;
     private static final Pattern REGION_FILE_PATTERN = Pattern.compile("^r\\.(-?\\d+)\\.(-?\\d+)\\.png$");
 
+    public record InspectResult(int x, int z, Integer y, String biome) {}
+
+    private static final int[] ELEV_STOPS = {-64, 0, 64, 100, 160, 240, 360, 800, 1400, 2032};
+    private static final int[] ELEV_COLORS = {
+        0x0B1D51, 0x164E87, 0x1CA39B, 0x4DB857, 0xE6D84A,
+        0xEE7B2D, 0xD63031, 0xB833C9, 0xE58CF0, 0xFFFFFF
+    };
+
     private record ChunkJob(String dimId, int cx, int cz, boolean loadExistingFromDisk) {}
     private record RegionKey(String dimId, int rx, int rz) {}
-    private record ChunkPixels(String dimId, int cx, int cz, int[] colors, short[] heights) {}
+    private record ChunkPixels(String dimId, int cx, int cz, int[] colors, short[] heights, short[] biomes) {}
 
     private static final class RegionBuffer {
         final RegionKey key;
         final int[] baseColors = new int[TILE_SIZE * TILE_SIZE];
         final short[] heights = new short[TILE_SIZE * TILE_SIZE];
+        final short[] biomeGrid = new short[128 * 128];
         final BufferedImage image;
         final int[] imagePixels;
+        final BufferedImage elevationImage;
+        final int[] elevationPixels;
         boolean dirty = false;
 
-        RegionBuffer(RegionKey key, BufferedImage existing) {
+        RegionBuffer(RegionKey key, BufferedImage existing, BufferedImage existingElevation) {
             this.key = key;
             this.image = new BufferedImage(TILE_SIZE, TILE_SIZE, BufferedImage.TYPE_INT_ARGB);
             this.imagePixels = ((DataBufferInt) this.image.getRaster().getDataBuffer()).getData();
+            this.elevationImage = new BufferedImage(TILE_SIZE, TILE_SIZE, BufferedImage.TYPE_INT_ARGB);
+            this.elevationPixels = ((DataBufferInt) this.elevationImage.getRaster().getDataBuffer()).getData();
             java.util.Arrays.fill(heights, VOID_HEIGHT);
+            java.util.Arrays.fill(biomeGrid, (short) -1);
             if (existing != null && existing.getWidth() == TILE_SIZE && existing.getHeight() == TILE_SIZE) {
                 existing.getRGB(0, 0, TILE_SIZE, TILE_SIZE, this.imagePixels, 0, TILE_SIZE);
                 System.arraycopy(this.imagePixels, 0, baseColors, 0, baseColors.length);
+            }
+            if (existingElevation != null && existingElevation.getWidth() == TILE_SIZE && existingElevation.getHeight() == TILE_SIZE) {
+                existingElevation.getRGB(0, 0, TILE_SIZE, TILE_SIZE, this.elevationPixels, 0, TILE_SIZE);
             }
         }
     }
@@ -95,6 +114,9 @@ public final class TerrainTileManager {
     private final ConcurrentHashMap<String, ConcurrentHashMap<String, Long>> tileRevisions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> folderToDimId = new ConcurrentHashMap<>();
     private final AtomicInteger chunksRenderedTotal = new AtomicInteger(0);
+    private final List<String> biomePalette = new CopyOnWriteArrayList<>();
+    private final ConcurrentHashMap<String, Short> biomeToIdx = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<RegionKey, RegionBuffer> inspectRegions = new ConcurrentHashMap<>();
 
     // Worker-owned LRU of active editable regions
     private final Map<RegionKey, RegionBuffer> openRegions = new LinkedHashMap<>(64, 0.75f, true) {
@@ -105,6 +127,7 @@ public final class TerrainTileManager {
                 if (buf.dirty) {
                     flushRegionToDisk(buf);
                 }
+                inspectRegions.remove(eldest.getKey());
                 return true;
             }
             return false;
@@ -113,6 +136,15 @@ public final class TerrainTileManager {
 
     // Thread-safe LRU cache of encoded PNG bytes for fast HTTP responses
     private final Map<RegionKey, byte[]> pngCache = Collections.synchronizedMap(
+        new LinkedHashMap<>(128, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<RegionKey, byte[]> eldest) {
+                return size() > MAX_PNG_CACHE;
+            }
+        }
+    );
+
+    private final Map<RegionKey, byte[]> elevationPngCache = Collections.synchronizedMap(
         new LinkedHashMap<>(128, 0.75f, true) {
             @Override
             protected boolean removeEldestEntry(Map.Entry<RegionKey, byte[]> eldest) {
@@ -134,6 +166,8 @@ public final class TerrainTileManager {
         this.tileRevisions.clear();
         this.folderToDimId.clear();
         this.pngCache.clear();
+        this.elevationPngCache.clear();
+        this.inspectRegions.clear();
         this.chunkQueue.clear();
         this.queuedChunkKeys.clear();
 
@@ -168,6 +202,7 @@ public final class TerrainTileManager {
             worker.submit(() -> {
                 flushAllDirtyRegions();
                 openRegions.clear();
+                inspectRegions.clear();
             });
             worker.shutdown();
             try {
@@ -359,12 +394,30 @@ public final class TerrainTileManager {
             }
         }
 
+        short[] biomes = new short[16];
+        for (int bz = 0; bz < 4; bz++) {
+            int lz = (bz << 2) + 2;
+            int worldZ = baseZ + lz;
+            for (int bx = 0; bx < 4; bx++) {
+                int lx = (bx << 2) + 2;
+                int worldX = baseX + lx;
+                short h = heights[(lz << 4) | lx];
+                int sampleY = (h == VOID_HEIGHT) ? Math.max(bottomY, 64) : h;
+                pos.set(worldX, Math.min(topY, Math.max(bottomY, sampleY)), worldZ);
+                String biomeId = world.getBiome(pos).getKey()
+                    .map(k -> k.getValue().toString())
+                    .orElse("unknown");
+                biomes[(bz << 2) | bx] = internBiome(biomeId);
+            }
+        }
+
         return new ChunkPixels(
             world.getRegistryKey().getValue().toString(),
             chunk.getPos().x,
             chunk.getPos().z,
             colors,
-            heights
+            heights,
+            biomes
         );
     }
 
@@ -530,8 +583,10 @@ public final class TerrainTileManager {
         RegionBuffer region = openRegions.get(rKey);
         if (region == null) {
             BufferedImage existing = loadRegionImageFromDisk(rKey);
-            region = new RegionBuffer(rKey, existing);
+            BufferedImage existingElevation = loadElevationImageFromDisk(rKey);
+            region = new RegionBuffer(rKey, existing, existingElevation);
             openRegions.put(rKey, region);
+            inspectRegions.put(rKey, region);
         }
 
         int basePx = Math.floorMod(chunk.cx, CHUNKS_PER_REGION) * 16;
@@ -548,7 +603,17 @@ public final class TerrainTileManager {
             }
         }
 
-        // Shade updated chunk + 1px south/east border inside the tile for seamless hillshading
+        int baseBx = basePx >> 2;
+        int baseBz = basePz >> 2;
+        for (int bz = 0; bz < 4; bz++) {
+            int rowOffset = (baseBz + bz) * 128;
+            int chunkRow = bz << 2;
+            for (int bx = 0; bx < 4; bx++) {
+                region.biomeGrid[rowOffset + baseBx + bx] = chunk.biomes[chunkRow | bx];
+            }
+        }
+
+        // Shade updated chunk + 1px south/east border inside the tile for seamless hillshading & contours
         int maxPx = Math.min(TILE_SIZE - 1, basePx + 16);
         int maxPz = Math.min(TILE_SIZE - 1, basePz + 16);
         for (int pz = basePz; pz <= maxPz; pz++) {
@@ -558,21 +623,32 @@ public final class TerrainTileManager {
                 int raw = region.baseColors[idx];
                 if ((raw & 0xFF000000) == 0) {
                     region.imagePixels[idx] = 0;
+                    region.elevationPixels[idx] = 0;
                     continue;
                 }
 
                 int rgb = raw & 0x00FFFFFF;
                 short h = region.heights[idx];
-                if ((raw & FLAG_NO_SHADE) == 0 && h != VOID_HEIGHT) {
+                if (h != VOID_HEIGHT) {
                     short northH = (pz > 0 && region.heights[idx - TILE_SIZE] != VOID_HEIGHT)
                         ? region.heights[idx - TILE_SIZE]
                         : h;
                     short westH = (px > 0 && region.heights[idx - 1] != VOID_HEIGHT)
                         ? region.heights[idx - 1]
                         : h;
-                    double slope = (h - northH) * 0.65 + (h - westH) * 0.35;
-                    double shade = 1.0 + Math.tanh(slope * 0.14) * 0.28;
-                    rgb = applyShade(rgb, shade);
+                    if ((raw & FLAG_NO_SHADE) == 0) {
+                        double slope = (h - northH) * 0.65 + (h - westH) * 0.35;
+                        double shade = 1.0 + Math.tanh(slope * 0.14) * 0.28;
+                        rgb = applyShade(rgb, shade);
+                    }
+                    int elevRgb = computeElevationColor(h);
+                    int band = Math.floorDiv(h, 32);
+                    if (band != Math.floorDiv(northH, 32) || band != Math.floorDiv(westH, 32)) {
+                        elevRgb = applyShade(elevRgb, 0.55);
+                    }
+                    region.elevationPixels[idx] = 0xFF000000 | elevRgb;
+                } else {
+                    region.elevationPixels[idx] = 0;
                 }
 
                 region.imagePixels[idx] = 0xFF000000 | rgb;
@@ -604,6 +680,18 @@ public final class TerrainTileManager {
             Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
 
             pngCache.put(region.key, pngBytes);
+
+            ByteArrayOutputStream elevBaos = new ByteArrayOutputStream(32 * 1024);
+            ImageIO.write(region.elevationImage, "PNG", elevBaos);
+            byte[] elevPngBytes = elevBaos.toByteArray();
+
+            Path elevFile = getElevationFilePath(region.key);
+            Path elevTmp = elevFile.resolveSibling(elevFile.getFileName() + ".tmp");
+            Files.write(elevTmp, elevPngBytes);
+            Files.move(elevTmp, elevFile, StandardCopyOption.REPLACE_EXISTING);
+
+            elevationPngCache.put(region.key, elevPngBytes);
+
             long rev = System.currentTimeMillis();
             tileRevisions
                 .computeIfAbsent(region.key.dimId, k -> new ConcurrentHashMap<>())
@@ -630,6 +718,27 @@ public final class TerrainTileManager {
             return ImageIO.read(file.toFile());
         } catch (IOException e) {
             LOGGER.warn("Could not read existing tile {}, regenerating", file, e);
+            return null;
+        }
+    }
+
+    private BufferedImage loadElevationImageFromDisk(RegionKey key) {
+        byte[] cached = elevationPngCache.get(key);
+        if (cached != null) {
+            try {
+                return ImageIO.read(new ByteArrayInputStream(cached));
+            } catch (IOException ignored) {
+                // fall through to disk
+            }
+        }
+        Path file = getElevationFilePath(key);
+        if (!Files.exists(file)) {
+            return null;
+        }
+        try {
+            return ImageIO.read(file.toFile());
+        } catch (IOException e) {
+            LOGGER.warn("Could not read existing elevation tile {}, regenerating", file, e);
             return null;
         }
     }
@@ -698,6 +807,48 @@ public final class TerrainTileManager {
         }
     }
 
+    public byte[] getElevationTilePng(String dimId, int rx, int rz) {
+        if (tilesRootDir == null) {
+            return null;
+        }
+        RegionKey key = new RegionKey(dimId, rx, rz);
+        byte[] cached = elevationPngCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        Path file = getElevationFilePath(key);
+        if (!Files.exists(file)) {
+            return null;
+        }
+        try {
+            byte[] bytes = Files.readAllBytes(file);
+            elevationPngCache.put(key, bytes);
+            return bytes;
+        } catch (IOException e) {
+            LOGGER.warn("Failed reading elevation tile {}", file, e);
+            return null;
+        }
+    }
+
+    public InspectResult inspect(String dimId, int worldX, int worldZ) {
+        if (dimId == null) {
+            return new InspectResult(worldX, worldZ, null, null);
+        }
+        int rx = Math.floorDiv(worldX, TILE_SIZE);
+        int rz = Math.floorDiv(worldZ, TILE_SIZE);
+        RegionBuffer region = inspectRegions.get(new RegionKey(dimId, rx, rz));
+        if (region == null) {
+            return new InspectResult(worldX, worldZ, null, null);
+        }
+        int px = Math.floorMod(worldX, TILE_SIZE);
+        int pz = Math.floorMod(worldZ, TILE_SIZE);
+        short h = region.heights[pz * TILE_SIZE + px];
+        Integer y = (h == VOID_HEIGHT) ? null : (int) h;
+        short biomeIdx = region.biomeGrid[(pz >> 2) * 128 + (px >> 2)];
+        String biome = (biomeIdx >= 0 && biomeIdx < biomePalette.size()) ? biomePalette.get(biomeIdx) : null;
+        return new InspectResult(worldX, worldZ, y, biome);
+    }
+
     public int getTotalTileCount() {
         int total = 0;
         for (ConcurrentHashMap<String, Long> map : tileRevisions.values()) {
@@ -718,6 +869,56 @@ public final class TerrainTileManager {
         return tilesRootDir
             .resolve(sanitizeDimId(key.dimId))
             .resolve("r." + key.rx + "." + key.rz + ".png");
+    }
+
+    private Path getElevationFilePath(RegionKey key) {
+        return tilesRootDir
+            .resolve(sanitizeDimId(key.dimId))
+            .resolve("e." + key.rx + "." + key.rz + ".png");
+    }
+
+    private short internBiome(String biomeId) {
+        Short existing = biomeToIdx.get(biomeId);
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (biomePalette) {
+            existing = biomeToIdx.get(biomeId);
+            if (existing != null) {
+                return existing;
+            }
+            if (biomePalette.size() >= Short.MAX_VALUE) {
+                return -1;
+            }
+            short idx = (short) biomePalette.size();
+            biomePalette.add(biomeId);
+            biomeToIdx.put(biomeId, idx);
+            return idx;
+        }
+    }
+
+    private static int computeElevationColor(int y) {
+        if (y <= ELEV_STOPS[0]) {
+            return ELEV_COLORS[0];
+        }
+        int last = ELEV_STOPS.length - 1;
+        if (y >= ELEV_STOPS[last]) {
+            return ELEV_COLORS[last];
+        }
+        for (int i = 0; i < last; i++) {
+            int y0 = ELEV_STOPS[i];
+            int y1 = ELEV_STOPS[i + 1];
+            if (y <= y1) {
+                double t = (double) (y - y0) / (double) (y1 - y0);
+                int c0 = ELEV_COLORS[i];
+                int c1 = ELEV_COLORS[i + 1];
+                int r = (int) Math.round(((c0 >> 16) & 0xFF) * (1.0 - t) + ((c1 >> 16) & 0xFF) * t);
+                int g = (int) Math.round(((c0 >> 8) & 0xFF) * (1.0 - t) + ((c1 >> 8) & 0xFF) * t);
+                int b = (int) Math.round((c0 & 0xFF) * (1.0 - t) + (c1 & 0xFF) * t);
+                return (clampByte(r) << 16) | (clampByte(g) << 8) | clampByte(b);
+            }
+        }
+        return ELEV_COLORS[last];
     }
 
     public static String sanitizeDimId(String dimId) {

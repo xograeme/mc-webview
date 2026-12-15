@@ -1,0 +1,758 @@
+(() => {
+  "use strict";
+
+  const TOKEN_KEY = "mcwebview_admin_token";
+  const POLL_MS = 3000;
+
+  // DOM Elements
+  const connPillEl = document.getElementById("adminConnPill");
+  const connLabelEl = document.getElementById("adminConnLabel");
+  const updatedEl = document.getElementById("adminUpdated");
+  const demoBtn = document.getElementById("adminDemoBtn");
+  const logoutBtn = document.getElementById("adminLogoutBtn");
+
+  const gateEl = document.getElementById("adminGate");
+  const gateFormEl = document.getElementById("adminGateForm");
+  const tokenInputEl = document.getElementById("adminTokenInput");
+  const gateErrorEl = document.getElementById("adminGateError");
+  const unlockBtn = document.getElementById("adminUnlockBtn");
+  const gateDemoBtn = document.getElementById("adminGateDemoBtn");
+
+  const dashboardEl = document.getElementById("adminDashboard");
+  const metricTpsValEl = document.getElementById("metricTpsVal");
+  const metricTpsSubEl = document.getElementById("metricTpsSub");
+  const metricMsptValEl = document.getElementById("metricMsptVal");
+  const metricMsptSubEl = document.getElementById("metricMsptSub");
+  const metricRamValEl = document.getElementById("metricRamVal");
+  const metricRamSubEl = document.getElementById("metricRamSub");
+  const metricChunksValEl = document.getElementById("metricChunksVal");
+  const metricChunksSubEl = document.getElementById("metricChunksSub");
+
+  const sparkTpsCanvas = document.getElementById("sparkTps");
+  const sparkMsptCanvas = document.getElementById("sparkMspt");
+  const sparkRamCanvas = document.getElementById("sparkRam");
+  const sparkChunksCanvas = document.getElementById("sparkChunks");
+
+  const chunkDimSelectEl = document.getElementById("chunkDimSelect");
+  const chunkCanvas = document.getElementById("chunkCanvas");
+  const chunkHoverInfoEl = document.getElementById("chunkHoverInfo");
+  const chunkDimCountEl = document.getElementById("chunkDimCount");
+
+  const renderEnabledBadgeEl = document.getElementById("renderEnabledBadge");
+  const renderFormEl = document.getElementById("renderForm");
+  const renderDimSelectEl = document.getElementById("renderDimSelect");
+  const renderXInputEl = document.getElementById("renderXInput");
+  const renderZInputEl = document.getElementById("renderZInput");
+  const renderRadiusInputEl = document.getElementById("renderRadiusInput");
+  const startRenderBtn = document.getElementById("startRenderBtn");
+  const stopRenderBtn = document.getElementById("stopRenderBtn");
+  const renderFeedbackEl = document.getElementById("renderFeedback");
+  const statRegionsEl = document.getElementById("statRegions");
+  const statQueuedEl = document.getElementById("statQueued");
+  const statRenderedEl = document.getElementById("statRendered");
+
+  const adminPlayerCountEl = document.getElementById("adminPlayerCount");
+  const adminPlayersBodyEl = document.getElementById("adminPlayersBody");
+
+  const state = {
+    token: loadToken(),
+    demoMode: new URLSearchParams(window.location.search).get("demo") === "1" || window.location.protocol === "file:",
+    unlocked: false,
+    pollTimer: null,
+    pollInFlight: false,
+    metrics: null,
+    players: [],
+    selectedChunkDim: "minecraft:overworld",
+    chunkBounds: null,
+    hoveredChunk: null,
+    demoQueued: 0,
+    demoRendered: 384,
+  };
+
+  function loadToken() {
+    try {
+      return sessionStorage.getItem(TOKEN_KEY) || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function saveToken(tok) {
+    try {
+      if (tok) sessionStorage.setItem(TOKEN_KEY, tok);
+      else sessionStorage.removeItem(TOKEN_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function formatDimName(dimId) {
+    if (dimId === "minecraft:overworld") return "Overworld";
+    if (dimId === "minecraft:the_nether") return "The Nether";
+    if (dimId === "minecraft:the_end") return "The End";
+    return String(dimId || "unknown")
+      .replace(/^[^:]+:/, "")
+      .replace(/_/g, " ")
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
+  function setConnState(mode, label) {
+    connPillEl.className = "conn-pill " + mode;
+    connLabelEl.textContent = label;
+    demoBtn.classList.toggle("active", state.demoMode);
+    logoutBtn.classList.toggle("hidden", state.demoMode || !state.unlocked);
+  }
+
+  function showGate(errorMsg) {
+    state.unlocked = false;
+    gateEl.classList.remove("hidden");
+    dashboardEl.classList.add("hidden");
+    setConnState("offline", "Locked");
+    if (errorMsg) {
+      gateErrorEl.textContent = errorMsg;
+      gateErrorEl.classList.remove("hidden");
+    } else {
+      gateErrorEl.classList.add("hidden");
+    }
+  }
+
+  function showDashboard() {
+    state.unlocked = true;
+    gateEl.classList.add("hidden");
+    dashboardEl.classList.remove("hidden");
+    gateErrorEl.classList.add("hidden");
+    setConnState(state.demoMode ? "demo" : "live", state.demoMode ? "DEMO" : "LIVE");
+  }
+
+  function setRenderFeedback(msg, isError) {
+    if (!msg) {
+      renderFeedbackEl.classList.add("hidden");
+      return;
+    }
+    renderFeedbackEl.textContent = msg;
+    renderFeedbackEl.classList.toggle("error", Boolean(isError));
+    renderFeedbackEl.classList.remove("hidden");
+  }
+
+  // Demo Data Generator
+  function generateDemoData() {
+    const now = Date.now();
+    const history = [];
+    for (let i = 59; i >= 0; i--) {
+      const ts = now - i * 5000;
+      const wave = Math.sin(ts * 0.00025);
+      const tps = Math.max(17.2, Math.min(20.0, 19.8 + wave * 0.45));
+      const mspt = Math.max(8.5, 16.4 - wave * 5.2 + Math.cos(ts * 0.0007) * 2.1);
+      const ramUsedMb = Math.round(1820 + Math.sin(ts * 0.00018) * 290);
+      const loadedChunks = Math.round(468 + Math.cos(ts * 0.0003) * 34);
+      history.push({
+        ts,
+        tps: Math.round(tps * 10) / 10,
+        mspt: Math.round(mspt * 10) / 10,
+        ramUsedMb,
+        ramMaxMb: 4096,
+        onlineCount: 4,
+        loadedChunks,
+      });
+    }
+    if (state.demoQueued > 0) {
+      const step = Math.min(state.demoQueued, 16);
+      state.demoQueued -= step;
+      state.demoRendered += step;
+    }
+
+    const owChunks = [];
+    for (let cx = -10; cx <= 10; cx++) {
+      for (let cz = -9; cz <= 9; cz++) {
+        if (Math.hypot(cx, cz) <= 9.5 || Math.hypot(cx - 12, cz + 6) <= 4.5) {
+          owChunks.push([cx, cz]);
+        }
+      }
+    }
+    const netherChunks = [];
+    for (let cx = -5; cx <= 5; cx++) {
+      for (let cz = -5; cz <= 5; cz++) {
+        if (Math.hypot(cx, cz) <= 5.2) netherChunks.push([cx, cz]);
+      }
+    }
+    const endChunks = [];
+    for (let cx = -4; cx <= 4; cx++) {
+      for (let cz = -4; cz <= 4; cz++) {
+        if (Math.hypot(cx, cz) <= 4.2) endChunks.push([cx, cz]);
+      }
+    }
+
+    const current = history[history.length - 1];
+    const metrics = {
+      history,
+      current,
+      render: {
+        enabled: true,
+        regions: 14,
+        queuedChunks: state.demoQueued,
+        renderedTotal: state.demoRendered,
+      },
+      loadedChunks: {
+        "minecraft:overworld": owChunks,
+        "minecraft:the_nether": netherChunks,
+        "minecraft:the_end": endChunks,
+      },
+    };
+
+    const players = [
+      {
+        name: "Alex",
+        uuid: "00000000-0000-0000-0000-000000000001",
+        dimension: "minecraft:overworld",
+        x: 142.4,
+        y: 84.0,
+        z: -108.2,
+        health: 20.0,
+        maxHealth: 20.0,
+        food: 20,
+        xpLevel: 42,
+        gamemode: "survival",
+        ping: 24,
+        mainHand: "Netherite Pickaxe",
+        offHand: "Torch",
+        armor: ["Netherite Helmet", "Elytra", "Netherite Leggings", "Netherite Boots"],
+      },
+      {
+        name: "Steve",
+        uuid: "00000000-0000-0000-0000-000000000002",
+        dimension: "minecraft:overworld",
+        x: -184.0,
+        y: 72.0,
+        z: 128.5,
+        health: 17.5,
+        maxHealth: 20.0,
+        food: 18,
+        xpLevel: 19,
+        gamemode: "survival",
+        ping: 41,
+        mainHand: "Diamond Sword",
+        offHand: "Shield",
+        armor: ["Diamond Helmet", "Diamond Chestplate", "Diamond Leggings", "Diamond Boots"],
+      },
+      {
+        name: "KaiBuilder",
+        uuid: "00000000-0000-0000-0000-000000000003",
+        dimension: "minecraft:overworld",
+        x: 210.0,
+        y: 96.0,
+        z: 185.0,
+        health: 20.0,
+        maxHealth: 20.0,
+        food: 20,
+        xpLevel: 5,
+        gamemode: "creative",
+        ping: 18,
+        mainHand: "Deepslate Bricks",
+        offHand: "",
+        armor: ["", "", "", ""],
+      },
+      {
+        name: "NetherRunner",
+        uuid: "00000000-0000-0000-0000-000000000004",
+        dimension: "minecraft:the_nether",
+        x: -35.2,
+        y: 118.0,
+        z: 60.8,
+        health: 14.0,
+        maxHealth: 20.0,
+        food: 16,
+        xpLevel: 27,
+        gamemode: "survival",
+        ping: 63,
+        mainHand: "Bow",
+        offHand: "Golden Carrot",
+        armor: ["Golden Helmet", "Netherite Chestplate", "Diamond Leggings", "Netherite Boots"],
+      },
+    ];
+
+    return { metrics, players };
+  }
+
+  // API Fetching
+  async function adminFetch(url, options = {}) {
+    const headers = Object.assign({}, options.headers || {});
+    if (state.token) {
+      headers["X-Admin-Token"] = state.token;
+    }
+    return fetch(url, Object.assign({}, options, { headers, cache: "no-store" }));
+  }
+
+  async function pollAdmin() {
+    if (state.demoMode) {
+      const demo = generateDemoData();
+      state.metrics = demo.metrics;
+      state.players = demo.players;
+      showDashboard();
+      renderAll();
+      return;
+    }
+    if (!state.token || state.pollInFlight) return;
+
+    state.pollInFlight = true;
+    try {
+      const [mRes, pRes] = await Promise.all([
+        adminFetch("/api/admin/metrics"),
+        adminFetch("/api/admin/players"),
+      ]);
+
+      if (mRes.status === 503 || pRes.status === 503) {
+        const body = await (mRes.status === 503 ? mRes : pRes).json().catch(() => ({}));
+        showGate(body.error || "Set adminToken in config/mcwebview.json to enable /admin.");
+        return;
+      }
+      if (mRes.status === 401 || pRes.status === 401) {
+        const body = await (mRes.status === 401 ? mRes : pRes).json().catch(() => ({}));
+        showGate(body.error || "Invalid or missing X-Admin-Token.");
+        return;
+      }
+      if (!mRes.ok || !pRes.ok) {
+        setConnState("offline", `HTTP ${!mRes.ok ? mRes.status : pRes.status}`);
+        return;
+      }
+
+      const metrics = await mRes.json();
+      const playersRaw = await pRes.json();
+      state.metrics = metrics;
+      state.players = Array.isArray(playersRaw) ? playersRaw : (playersRaw.players || []);
+      showDashboard();
+      renderAll();
+    } catch {
+      if (!state.unlocked) {
+        showGate("Cannot reach server. Check connection or try Demo Preview.");
+      } else {
+        setConnState("offline", "OFFLINE");
+      }
+    } finally {
+      state.pollInFlight = false;
+    }
+  }
+
+  // Rendering
+  function renderAll() {
+    if (!state.metrics) return;
+    updatedEl.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+    renderMetricCards(state.metrics);
+    syncDimensionSelects(state.metrics);
+    renderChunkHeatmap();
+    renderTerrainStats(state.metrics.render || {});
+    renderPlayersTable(state.players || []);
+  }
+
+  function renderMetricCards(metrics) {
+    const history = Array.isArray(metrics.history) ? metrics.history : [];
+    const cur = metrics.current || history[history.length - 1] || {
+      tps: 20, mspt: 0, ramUsedMb: 0, ramMaxMb: 1, onlineCount: 0, loadedChunks: 0,
+    };
+
+    const tps = Number(cur.tps ?? 20);
+    const mspt = Number(cur.mspt ?? 0);
+    const ramUsed = Number(cur.ramUsedMb ?? 0);
+    const ramMax = Math.max(1, Number(cur.ramMaxMb ?? 1));
+    const ramPct = Math.round((ramUsed / ramMax) * 100);
+    const chunks = Number(cur.loadedChunks ?? 0);
+
+    metricTpsValEl.textContent = tps.toFixed(1);
+    metricTpsValEl.style.color = tps < 15 ? "#f87171" : tps < 18 ? "#fbbf24" : "#4ade80";
+    metricTpsSubEl.textContent = `${history.length} samples · target 20.0`;
+
+    metricMsptValEl.textContent = `${mspt.toFixed(1)} ms`;
+    metricMsptValEl.style.color = mspt > 50 ? "#f87171" : mspt > 35 ? "#fbbf24" : "#eef2f7";
+    metricMsptSubEl.textContent = "50.0 ms tick budget";
+
+    metricRamValEl.textContent = `${ramUsed.toLocaleString()} MB`;
+    metricRamSubEl.textContent = `${ramPct}% of ${ramMax.toLocaleString()} MB max`;
+
+    metricChunksValEl.textContent = chunks.toLocaleString();
+    metricChunksSubEl.textContent = `${cur.onlineCount ?? state.players.length} online`;
+
+    drawSparkline(sparkTpsCanvas, history.map((s) => Number(s.tps ?? 20)), 0, 20.5, "#22c55e");
+    drawSparkline(sparkMsptCanvas, history.map((s) => Number(s.mspt ?? 0)), 0, Math.max(50, ...history.map((s) => Number(s.mspt ?? 0))), "#f59e0b");
+    drawSparkline(sparkRamCanvas, history.map((s) => Number(s.ramUsedMb ?? 0)), 0, ramMax, "#38bdf8");
+    drawSparkline(sparkChunksCanvas, history.map((s) => Number(s.loadedChunks ?? 0)), 0, null, "#a855f7");
+  }
+
+  function drawSparkline(canvas, values, minY, maxY, color) {
+    const c = canvas.getContext("2d");
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(120, Math.floor(rect.width || 260));
+    const h = Math.max(40, Math.floor(rect.height || 54));
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+    }
+
+    c.save();
+    c.scale(dpr, dpr);
+    c.clearRect(0, 0, w, h);
+
+    if (!values || values.length === 0) {
+      c.restore();
+      return;
+    }
+
+    const lo = minY !== null && minY !== undefined ? minY : Math.min(...values);
+    let hi = maxY !== null && maxY !== undefined ? maxY : Math.max(...values);
+    if (hi <= lo) hi = lo + 1;
+
+    const padY = 4;
+    const plotH = h - padY * 2;
+    const stepX = values.length > 1 ? w / (values.length - 1) : 0;
+
+    c.beginPath();
+    values.forEach((v, idx) => {
+      const x = values.length > 1 ? idx * stepX : w / 2;
+      const norm = Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+      const y = padY + plotH * (1 - norm);
+      if (idx === 0) c.moveTo(x, y);
+      else c.lineTo(x, y);
+    });
+
+    c.strokeStyle = color;
+    c.lineWidth = 2;
+    c.lineJoin = "round";
+    c.stroke();
+
+    if (values.length > 1) {
+      c.lineTo(w, h);
+      c.lineTo(0, h);
+      c.closePath();
+      const grad = c.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, color + "44");
+      grad.addColorStop(1, color + "05");
+      c.fillStyle = grad;
+      c.fill();
+    }
+
+    c.restore();
+  }
+
+  function syncDimensionSelects(metrics) {
+    const dimKeys = Object.keys(metrics.loadedChunks || {});
+    if (dimKeys.length === 0) {
+      dimKeys.push("minecraft:overworld", "minecraft:the_nether", "minecraft:the_end");
+    }
+    if (!dimKeys.includes(state.selectedChunkDim)) {
+      state.selectedChunkDim = dimKeys[0];
+    }
+
+    const rebuildSelect = (sel, currentVal) => {
+      const existing = Array.from(sel.options).map((o) => o.value);
+      if (existing.length === dimKeys.length && existing.every((v, i) => v === dimKeys[i])) {
+        return;
+      }
+      sel.innerHTML = "";
+      for (const d of dimKeys) {
+        const opt = document.createElement("option");
+        opt.value = d;
+        opt.textContent = formatDimName(d);
+        if (d === currentVal) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    };
+
+    rebuildSelect(chunkDimSelectEl, state.selectedChunkDim);
+    rebuildSelect(renderDimSelectEl, renderDimSelectEl.value || state.selectedChunkDim);
+  }
+
+  function renderChunkHeatmap() {
+    const chunks = state.metrics?.loadedChunks?.[state.selectedChunkDim] || [];
+    chunkDimCountEl.textContent = `${chunks.length.toLocaleString()} loaded`;
+
+    const c = chunkCanvas.getContext("2d");
+    const dpr = window.devicePixelRatio || 1;
+    const rect = chunkCanvas.getBoundingClientRect();
+    const w = Math.max(100, Math.floor(rect.width || 500));
+    const h = Math.max(100, Math.floor(rect.height || 270));
+    if (chunkCanvas.width !== Math.floor(w * dpr) || chunkCanvas.height !== Math.floor(h * dpr)) {
+      chunkCanvas.width = Math.floor(w * dpr);
+      chunkCanvas.height = Math.floor(h * dpr);
+    }
+
+    c.save();
+    c.scale(dpr, dpr);
+    c.fillStyle = "#070a0f";
+    c.fillRect(0, 0, w, h);
+
+    if (chunks.length === 0) {
+      state.chunkBounds = null;
+      c.fillStyle = "#64748b";
+      c.font = '12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      c.fillText("No loaded chunks tracked in this dimension", w / 2, h / 2);
+      c.restore();
+      return;
+    }
+
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const pair of chunks) {
+      const cx = pair[0];
+      const cz = pair[1];
+      if (cx < minX) minX = cx;
+      if (cx > maxX) maxX = cx;
+      if (cz < minZ) minZ = cz;
+      if (cz > maxZ) maxZ = cz;
+    }
+
+    const pad = 2;
+    minX -= pad;
+    maxX += pad;
+    minZ -= pad;
+    maxZ += pad;
+    const spanX = Math.max(1, maxX - minX + 1);
+    const spanZ = Math.max(1, maxZ - minZ + 1);
+    const cell = Math.max(2, Math.min((w - 20) / spanX, (h - 20) / spanZ));
+    const offsetX = (w - spanX * cell) / 2;
+    const offsetY = (h - spanZ * cell) / 2;
+    state.chunkBounds = { minX, minZ, cell, offsetX, offsetY };
+
+    // Origin crosshairs (chunk 0, 0)
+    const ox = offsetX + (0 - minX + 0.5) * cell;
+    const oy = offsetY + (0 - minZ + 0.5) * cell;
+    c.strokeStyle = "rgba(255, 255, 255, 0.12)";
+    c.lineWidth = 1;
+    if (ox >= 0 && ox <= w) {
+      c.beginPath();
+      c.moveTo(ox, 0);
+      c.lineTo(ox, h);
+      c.stroke();
+    }
+    if (oy >= 0 && oy <= h) {
+      c.beginPath();
+      c.moveTo(0, oy);
+      c.lineTo(w, oy);
+      c.stroke();
+    }
+
+    const accent = state.selectedChunkDim === "minecraft:the_nether"
+      ? "#f97316"
+      : state.selectedChunkDim === "minecraft:the_end"
+        ? "#a855f7"
+        : "#22c55e";
+
+    const gap = cell >= 5 ? 1 : 0;
+    c.fillStyle = accent;
+    for (const pair of chunks) {
+      const px = offsetX + (pair[0] - minX) * cell;
+      const py = offsetY + (pair[1] - minZ) * cell;
+      c.fillRect(px, py, Math.max(1.5, cell - gap), Math.max(1.5, cell - gap));
+    }
+
+    if (state.hoveredChunk) {
+      const hx = offsetX + (state.hoveredChunk.cx - minX) * cell;
+      const hy = offsetY + (state.hoveredChunk.cz - minZ) * cell;
+      c.strokeStyle = "#ffffff";
+      c.lineWidth = 1.5;
+      c.strokeRect(hx - 0.5, hy - 0.5, Math.max(2, cell), Math.max(2, cell));
+    }
+
+    c.restore();
+  }
+
+  function renderTerrainStats(render) {
+    const enabled = render.enabled !== false;
+    renderEnabledBadgeEl.textContent = enabled ? "Enabled" : "Disabled";
+    statRegionsEl.textContent = Number(render.regions ?? 0).toLocaleString();
+    statQueuedEl.textContent = Number(render.queuedChunks ?? 0).toLocaleString();
+    statRenderedEl.textContent = Number(render.renderedTotal ?? 0).toLocaleString();
+  }
+
+  function renderPlayersTable(players) {
+    adminPlayerCountEl.textContent = `${players.length} online`;
+    if (players.length === 0) {
+      adminPlayersBodyEl.innerHTML = '<tr><td colspan="8" class="meta-subtle">No players online.</td></tr>';
+      return;
+    }
+
+    adminPlayersBodyEl.innerHTML = players.map((p) => {
+      const hands = [p.mainHand, p.offHand].filter(Boolean);
+      const armorList = Array.isArray(p.armor) ? p.armor.filter(Boolean) : [];
+      const handsHtml = hands.length
+        ? hands.map((item) => `<span class="gear-pill">${escapeHtml(item)}</span>`).join("")
+        : '<span class="meta-subtle">—</span>';
+      const armorHtml = armorList.length
+        ? armorList.map((item) => `<span class="gear-pill">${escapeHtml(item)}</span>`).join("")
+        : '<span class="meta-subtle">None</span>';
+
+      return `
+        <tr>
+          <td><strong>${escapeHtml(p.name || "Unknown")}</strong></td>
+          <td class="mono-cell">${escapeHtml(formatDimName(p.dimension))} · ${Math.round(p.x ?? 0)}, ${Math.round(p.y ?? 0)}, ${Math.round(p.z ?? 0)}</td>
+          <td class="mono-cell">${Number(p.health ?? 0).toFixed(1)}/${Number(p.maxHealth ?? 20).toFixed(0)} · ${p.food ?? 0}/20</td>
+          <td class="mono-cell">Lv ${p.xpLevel ?? 0}</td>
+          <td><span class="gamemode-badge">${escapeHtml(p.gamemode || "survival")}</span></td>
+          <td class="mono-cell">${p.ping ?? 0} ms</td>
+          <td><div class="gear-list">${handsHtml}</div></td>
+          <td><div class="gear-list">${armorHtml}</div></td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  // Events
+  gateFormEl.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const tok = tokenInputEl.value.trim();
+    if (!tok) {
+      gateErrorEl.textContent = "Please enter your adminToken.";
+      gateErrorEl.classList.remove("hidden");
+      return;
+    }
+    state.demoMode = false;
+    state.token = tok;
+    saveToken(tok);
+    unlockBtn.disabled = true;
+    unlockBtn.textContent = "Verifying…";
+    await pollAdmin();
+    unlockBtn.disabled = false;
+    unlockBtn.textContent = "Unlock Ops Panel";
+  });
+
+  function toggleDemo(force) {
+    state.demoMode = typeof force === "boolean" ? force : !state.demoMode;
+    if (state.demoMode) {
+      pollAdmin();
+    } else if (state.token) {
+      pollAdmin();
+    } else {
+      showGate("");
+    }
+  }
+
+  demoBtn.addEventListener("click", () => toggleDemo());
+  gateDemoBtn.addEventListener("click", () => toggleDemo(true));
+
+  logoutBtn.addEventListener("click", () => {
+    state.token = "";
+    saveToken("");
+    tokenInputEl.value = "";
+    showGate("");
+  });
+
+  chunkDimSelectEl.addEventListener("change", () => {
+    state.selectedChunkDim = chunkDimSelectEl.value;
+    state.hoveredChunk = null;
+    chunkHoverInfoEl.textContent = "Hover a chunk to inspect coordinates";
+    renderChunkHeatmap();
+  });
+
+  chunkCanvas.addEventListener("pointermove", (e) => {
+    if (!state.chunkBounds) return;
+    const rect = chunkCanvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const { minX, minZ, cell, offsetX, offsetY } = state.chunkBounds;
+    const cx = Math.floor((sx - offsetX) / cell + minX);
+    const cz = Math.floor((sy - offsetY) / cell + minZ);
+    state.hoveredChunk = { cx, cz };
+    chunkHoverInfoEl.textContent = `Chunk ${cx}, ${cz} · Block ${cx * 16}, ${cz * 16}`;
+    renderChunkHeatmap();
+  });
+
+  chunkCanvas.addEventListener("pointerleave", () => {
+    state.hoveredChunk = null;
+    chunkHoverInfoEl.textContent = "Hover a chunk to inspect coordinates";
+    renderChunkHeatmap();
+  });
+
+  renderFormEl.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const dimension = renderDimSelectEl.value || "minecraft:overworld";
+    const x = Math.round(Number(renderXInputEl.value) || 0);
+    const z = Math.round(Number(renderZInputEl.value) || 0);
+    const radiusChunks = Math.max(1, Math.min(128, Math.round(Number(renderRadiusInputEl.value) || 16)));
+    renderRadiusInputEl.value = String(radiusChunks);
+
+    if (state.demoMode) {
+      state.demoQueued += Math.min(2048, (radiusChunks * 2 + 1) * (radiusChunks * 2 + 1));
+      setRenderFeedback(`Demo: queued radius ${radiusChunks} chunks around (${x}, ${z}) in ${formatDimName(dimension)}.`, false);
+      pollAdmin();
+      return;
+    }
+
+    startRenderBtn.disabled = true;
+    try {
+      const res = await adminFetch("/api/admin/render", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "start", dimension, x, z, radiusChunks }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRenderFeedback(body.error || `Render request failed (HTTP ${res.status}).`, true);
+        return;
+      }
+      setRenderFeedback(`Queued render around (${x}, ${z}), radius ${radiusChunks} chunks.`, false);
+      pollAdmin();
+    } catch {
+      setRenderFeedback("Network error while starting render.", true);
+    } finally {
+      startRenderBtn.disabled = false;
+    }
+  });
+
+  stopRenderBtn.addEventListener("click", async () => {
+    if (state.demoMode) {
+      state.demoQueued = 0;
+      setRenderFeedback("Demo: render queue cleared.", false);
+      pollAdmin();
+      return;
+    }
+
+    stopRenderBtn.disabled = true;
+    try {
+      const res = await adminFetch("/api/admin/render", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "stop" }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRenderFeedback(body.error || `Stop failed (HTTP ${res.status}).`, true);
+        return;
+      }
+      setRenderFeedback("Render queue cleared.", false);
+      pollAdmin();
+    } catch {
+      setRenderFeedback("Network error while stopping queue.", true);
+    } finally {
+      stopRenderBtn.disabled = false;
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    if (state.unlocked && state.metrics) {
+      renderMetricCards(state.metrics);
+      renderChunkHeatmap();
+    }
+  });
+
+  // Boot
+  if (state.demoMode) {
+    pollAdmin();
+  } else if (state.token) {
+    tokenInputEl.value = state.token;
+    pollAdmin();
+  } else {
+    showGate("");
+  }
+  state.pollTimer = setInterval(() => {
+    if (!document.hidden && (state.demoMode || state.unlocked)) {
+      pollAdmin();
+    }
+  }, POLL_MS);
+})();

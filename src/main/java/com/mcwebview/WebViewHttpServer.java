@@ -2,12 +2,20 @@ package com.mcwebview;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import net.minecraft.registry.RegistryKey;
+import net.minecraft.registry.RegistryKeys;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.Identifier;
+import net.minecraft.world.World;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,29 +43,47 @@ public final class WebViewHttpServer {
     private final ServerStateSnapshotter snapshotter;
     private final TerrainTileManager tileManager;
     private final PinStore pinStore;
+    private final ServerOpsTracker opsTracker;
     private final Map<String, StaticAsset> staticAssets = new ConcurrentHashMap<>();
 
     private HttpServer server;
     private ExecutorService executor;
     private WebViewConfig activeConfig;
+    private volatile MinecraftServer minecraftServer;
 
     private record StaticAsset(byte[] bytes, String contentType) {}
 
     public WebViewHttpServer(ServerStateSnapshotter snapshotter, TerrainTileManager tileManager) {
-        this(snapshotter, tileManager, null);
+        this(snapshotter, tileManager, null, null);
     }
 
     public WebViewHttpServer(ServerStateSnapshotter snapshotter, TerrainTileManager tileManager, PinStore pinStore) {
+        this(snapshotter, tileManager, pinStore, null);
+    }
+
+    public WebViewHttpServer(
+        ServerStateSnapshotter snapshotter,
+        TerrainTileManager tileManager,
+        PinStore pinStore,
+        ServerOpsTracker opsTracker
+    ) {
         this.snapshotter = snapshotter;
         this.tileManager = tileManager;
         this.pinStore = pinStore;
+        this.opsTracker = opsTracker;
         loadStaticAssets();
+    }
+
+    public void setMinecraftServer(MinecraftServer minecraftServer) {
+        this.minecraftServer = minecraftServer;
     }
 
     private void loadStaticAssets() {
         registerAsset("index.html", "text/html; charset=utf-8");
         registerAsset("style.css", "text/css; charset=utf-8");
         registerAsset("app.js", "application/javascript; charset=utf-8");
+        registerAsset("admin.html", "text/html; charset=utf-8");
+        registerAsset("admin.js", "application/javascript; charset=utf-8");
     }
 
     private void registerAsset(String fileName, String contentType) {
@@ -82,7 +108,11 @@ public final class WebViewHttpServer {
 
         httpServer.createContext("/api/status", this::handleApiStatus);
         httpServer.createContext("/api/tiles", this::handleApiTile);
+        httpServer.createContext("/api/inspect", this::handleApiInspect);
         httpServer.createContext("/api/pins", this::handleApiPins);
+        httpServer.createContext("/api/admin/metrics", this::handleApiAdminMetrics);
+        httpServer.createContext("/api/admin/players", this::handleApiAdminPlayers);
+        httpServer.createContext("/api/admin/render", this::handleApiAdminRender);
         httpServer.createContext("/", this::handleStatic);
 
         AtomicInteger threadId = new AtomicInteger(1);
@@ -188,7 +218,10 @@ public final class WebViewHttpServer {
                 return;
             }
 
-            byte[] png = tileManager.getTilePng(dim, rx, rz);
+            String layer = params.get("layer");
+            byte[] png = "elevation".equalsIgnoreCase(layer)
+                ? tileManager.getElevationTilePng(dim, rx, rz)
+                : tileManager.getTilePng(dim, rx, rz);
             if (png == null) {
                 sendText(exchange, 404, "Tile not rendered yet");
                 return;
@@ -213,6 +246,243 @@ public final class WebViewHttpServer {
         } finally {
             exchange.close();
         }
+    }
+
+    private void handleApiInspect(HttpExchange exchange) throws IOException {
+        try {
+            applyCommonHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+
+            Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
+            String dim = params.get("dim");
+            String xStr = params.get("x");
+            String zStr = params.get("z");
+            if (dim == null || dim.isBlank() || xStr == null || zStr == null) {
+                sendJsonError(exchange, 400, "Missing dim, x, or z parameters");
+                return;
+            }
+
+            int x;
+            int z;
+            try {
+                x = Integer.parseInt(xStr);
+                z = Integer.parseInt(zStr);
+            } catch (NumberFormatException e) {
+                sendJsonError(exchange, 400, "Invalid x or z integer");
+                return;
+            }
+
+            TerrainTileManager.InspectResult result = tileManager != null ? tileManager.inspect(dim, x, z) : null;
+            JsonObject obj = new JsonObject();
+            obj.addProperty("x", result != null ? result.x() : x);
+            obj.addProperty("z", result != null ? result.z() : z);
+            if (result != null && result.y() != null) {
+                obj.addProperty("y", result.y());
+            } else {
+                obj.add("y", JsonNull.INSTANCE);
+            }
+            if (result != null && result.biome() != null) {
+                obj.addProperty("biome", result.biome());
+            } else {
+                obj.add("biome", JsonNull.INSTANCE);
+            }
+
+            if ("HEAD".equalsIgnoreCase(method)) {
+                Headers headers = exchange.getResponseHeaders();
+                headers.set("Content-Type", "application/json; charset=utf-8");
+                headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+                exchange.sendResponseHeaders(200, -1);
+                return;
+            }
+            sendJson(exchange, 200, GSON.toJson(obj));
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private void handleApiAdminMetrics(HttpExchange exchange) throws IOException {
+        try {
+            applyPinHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (!requireAdmin(exchange)) {
+                return;
+            }
+
+            Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
+            String dim = params.get("dim");
+            JsonObject payload = opsTracker != null
+                ? opsTracker.getMetricsJson(tileManager, activeConfig, dim)
+                : new ServerOpsTracker().getMetricsJson(tileManager, activeConfig, dim);
+
+            if ("HEAD".equalsIgnoreCase(method)) {
+                Headers headers = exchange.getResponseHeaders();
+                headers.set("Content-Type", "application/json; charset=utf-8");
+                headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+                exchange.sendResponseHeaders(200, -1);
+                return;
+            }
+            sendJson(exchange, 200, GSON.toJson(payload));
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private void handleApiAdminPlayers(HttpExchange exchange) throws IOException {
+        try {
+            applyPinHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (!requireAdmin(exchange)) {
+                return;
+            }
+
+            JsonArray players = opsTracker != null ? opsTracker.getAdminPlayersJson() : new JsonArray();
+            if ("HEAD".equalsIgnoreCase(method)) {
+                Headers headers = exchange.getResponseHeaders();
+                headers.set("Content-Type", "application/json; charset=utf-8");
+                headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+                exchange.sendResponseHeaders(200, -1);
+                return;
+            }
+            sendJson(exchange, 200, GSON.toJson(players));
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private void handleApiAdminRender(HttpExchange exchange) throws IOException {
+        try {
+            applyPinHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(method)) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (!requireAdmin(exchange)) {
+                return;
+            }
+
+            JsonObject body = readJsonObjectBody(exchange);
+            if (body == null) {
+                return;
+            }
+
+            String action;
+            try {
+                action = getOptionalString(body, "action");
+            } catch (IllegalArgumentException e) {
+                sendJsonError(exchange, 400, e.getMessage());
+                return;
+            }
+            if (action == null || action.isBlank()) {
+                sendJsonError(exchange, 400, "Field 'action' is required ('start' or 'stop')");
+                return;
+            }
+
+            if ("stop".equalsIgnoreCase(action)) {
+                int cleared = tileManager != null ? tileManager.clearQueue() : 0;
+                JsonObject res = new JsonObject();
+                res.addProperty("status", "stopped");
+                res.addProperty("cleared", cleared);
+                sendJson(exchange, 200, GSON.toJson(res));
+                return;
+            }
+
+            if ("start".equalsIgnoreCase(action)) {
+                if (tileManager == null || activeConfig == null || !activeConfig.enableTerrain) {
+                    sendJsonError(exchange, 400, "Terrain rendering is disabled");
+                    return;
+                }
+                MinecraftServer mcServer = this.minecraftServer;
+                if (mcServer == null) {
+                    sendJsonError(exchange, 503, "Minecraft server not ready");
+                    return;
+                }
+                String dimension;
+                int x;
+                int z;
+                int radius;
+                try {
+                    String dimRaw = getOptionalString(body, "dimension");
+                    dimension = (dimRaw == null || dimRaw.isBlank()) ? "minecraft:overworld" : dimRaw.trim();
+                    Integer xObj = getOptionalInt(body, "x");
+                    Integer zObj = getOptionalInt(body, "z");
+                    Integer rObj = getOptionalInt(body, "radiusChunks");
+                    x = xObj != null ? xObj : 0;
+                    z = zObj != null ? zObj : 0;
+                    radius = Math.max(1, Math.min(128, rObj != null ? rObj : 16));
+                } catch (IllegalArgumentException e) {
+                    sendJsonError(exchange, 400, e.getMessage());
+                    return;
+                }
+
+                Identifier dimId = Identifier.tryParse(dimension);
+                if (dimId == null) {
+                    sendJsonError(exchange, 400, "Invalid dimension identifier");
+                    return;
+                }
+                ServerWorld world = mcServer.getWorld(RegistryKey.of(RegistryKeys.WORLD, dimId));
+                if (world == null) {
+                    sendJsonError(exchange, 404, "Dimension not found: " + dimension);
+                    return;
+                }
+
+                mcServer.execute(() -> tileManager.enqueueRadiusScan(world, x >> 4, z >> 4, radius));
+
+                JsonObject res = new JsonObject();
+                res.addProperty("status", "queued");
+                res.addProperty("dimension", dimension);
+                res.addProperty("x", x);
+                res.addProperty("z", z);
+                res.addProperty("radiusChunks", radius);
+                sendJson(exchange, 200, GSON.toJson(res));
+                return;
+            }
+
+            sendJsonError(exchange, 400, "Invalid action; expected 'start' or 'stop'");
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private boolean requireAdmin(HttpExchange exchange) throws IOException {
+        WebViewConfig cfg = this.activeConfig;
+        if (cfg == null || cfg.adminToken == null || cfg.adminToken.isBlank()) {
+            sendJsonError(exchange, 503, "Set adminToken in config/mcwebview.json to enable /admin");
+            return false;
+        }
+        if (!isAdmin(exchange)) {
+            sendJsonError(exchange, 401, "Invalid or missing X-Admin-Token");
+            return false;
+        }
+        return true;
     }
 
     private void handleApiPins(HttpExchange exchange) throws IOException {
@@ -496,6 +766,10 @@ public final class WebViewHttpServer {
                 assetKey = "style.css";
             } else if (path.equals("/app.js")) {
                 assetKey = "app.js";
+            } else if (path.equals("/admin") || path.equals("/admin.html")) {
+                assetKey = "admin.html";
+            } else if (path.equals("/admin.js")) {
+                assetKey = "admin.js";
             } else {
                 sendText(exchange, 404, "Not Found");
                 return;

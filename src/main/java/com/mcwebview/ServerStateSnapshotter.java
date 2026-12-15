@@ -21,7 +21,7 @@ public final class ServerStateSnapshotter {
     private static final Pattern FORMATTING_CODES = Pattern.compile("§[0-9a-fk-orA-FK-OR]");
 
     private final AtomicReference<byte[]> latestJsonBytes = new AtomicReference<>(
-        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0},\"pins\":[],\"pinsEnabled\":true,\"activityEnabled\":true,\"activity\":[],\"leaderboards\":{\"playtime\":[],\"distance\":[],\"deaths\":[]},\"updatedAt\":0}".getBytes(StandardCharsets.UTF_8)
+        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"voiceChatAvailable\":false,\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0},\"pins\":[],\"pinsEnabled\":true,\"activityEnabled\":true,\"activity\":[],\"leaderboards\":{\"playtime\":[],\"distance\":[],\"deaths\":[]},\"updatedAt\":0}".getBytes(StandardCharsets.UTF_8)
     );
 
     public void capture(MinecraftServer server, WebViewConfig config, TerrainTileManager tileManager) {
@@ -107,6 +107,15 @@ public final class ServerStateSnapshotter {
                 pObj.addProperty("gamemode", player.interactionManager.getGameMode().asString());
             }
             pObj.addProperty("ping", player.networkHandler != null ? player.networkHandler.getLatency() : 0);
+            VoiceChatHook.VoiceState voice = VoiceChatHook.getVoiceState(player.getUuid());
+            if (voice != null) {
+                JsonObject vObj = new JsonObject();
+                vObj.addProperty("connected", voice.connected());
+                vObj.addProperty("speaking", voice.speaking());
+                vObj.addProperty("muted", voice.muted());
+                vObj.addProperty("group", voice.group() != null ? voice.group() : "");
+                pObj.add("voice", vObj);
+            }
             playersArr.add(pObj);
         }
 
@@ -122,6 +131,7 @@ public final class ServerStateSnapshotter {
         root.add("spawn", spawnObj);
         root.add("dimensions", dimensionsArr);
         root.add("players", playersArr);
+        root.addProperty("voiceChatAvailable", VoiceChatHook.isActive());
         root.addProperty("terrainEnabled", config.enableTerrain);
 
         if (tileManager != null && config.enableTerrain) {

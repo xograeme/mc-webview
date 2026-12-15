@@ -13,6 +13,9 @@
   "entrypoints": {
     "main": [
       "com.mcwebview.McWebViewMod"
+    ],
+    "voicechat": [
+      "com.mcwebview.VoiceChatHook$Plugin"
     ]
   },
   "depends": {

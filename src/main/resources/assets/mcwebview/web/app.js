@@ -125,6 +125,9 @@
   const cursorXEl = document.getElementById("cursorX");
   const cursorZEl = document.getElementById("cursorZ");
   const cursorChunkEl = document.getElementById("cursorChunk");
+  const cursorInspectSepEl = document.getElementById("cursorInspectSep");
+  const cursorInspectEl = document.getElementById("cursorInspect");
+  const elevationLegendEl = document.getElementById("elevationLegend");
   const portalHintEl = document.getElementById("portalHint");
   const scaleBarEl = document.getElementById("scaleBar");
   const scaleLabelEl = document.getElementById("scaleLabel");
@@ -144,6 +147,8 @@
   const cardHealthTextEl = document.getElementById("cardHealthText");
   const cardDistanceEl = document.getElementById("cardDistance");
   const cardPingEl = document.getElementById("cardPing");
+  const cardVoiceRowEl = document.getElementById("cardVoiceRow");
+  const cardVoiceBadgeEl = document.getElementById("cardVoiceBadge");
   const cardFollowBtn = document.getElementById("cardFollowBtn");
   const cardCopyTpBtn = document.getElementById("cardCopyTpBtn");
   const cardCloseBtn = document.getElementById("cardCloseBtn");
@@ -188,6 +193,7 @@
   const pinModalSaveBtn = document.getElementById("pinModalSaveBtn");
 
   // Map Controls
+  const toggleElevationBtn = document.getElementById("toggleElevationBtn");
   const togglePinsBtn = document.getElementById("togglePinsBtn");
   const addPinModeBtn = document.getElementById("addPinModeBtn");
 
@@ -200,10 +206,14 @@
     selectedPinId: null,
     following: false,
     showTerrain: true,
+    showElevation: false,
     showGrid: true,
     showTrails: true,
     showPins: true,
     addPinMode: false,
+    inspectTimer: null,
+    inspectSeq: 0,
+    lastInspectKey: "",
     pins: [],
     pinsEnabled: true,
     pinSearchQuery: "",
@@ -326,11 +336,11 @@
 
   // Demo Data Generator (for previewing without a live server)
   const demoActors = [
-    { name: "Alex", uuid: "00000000-0000-0000-0000-000000000001", dim: "minecraft:overworld", cx: 40, cz: -30, rx: 140, rz: 110, speed: 0.22, phase: 0.2, y: 71, health: 20, ping: 24, gamemode: "survival" },
-    { name: "Steve", uuid: "00000000-0000-0000-0000-000000000002", dim: "minecraft:overworld", cx: -180, cz: 120, rx: 95, rz: 160, speed: -0.18, phase: 1.7, y: 64, health: 17.5, ping: 41, gamemode: "survival" },
-    { name: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003", dim: "minecraft:overworld", cx: 210, cz: 185, rx: 65, rz: 50, speed: 0.31, phase: 3.1, y: 92, health: 20, ping: 18, gamemode: "creative" },
-    { name: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", dim: "minecraft:the_nether", cx: -35, cz: 60, rx: 85, rz: 70, speed: 0.28, phase: 0.9, y: 118, health: 14, ping: 63, gamemode: "survival" },
-    { name: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", dim: "minecraft:the_end", cx: 0, cz: 0, rx: 120, rz: 120, speed: 0.25, phase: 2.4, y: 62, health: 19, ping: 32, gamemode: "survival" },
+    { name: "Alex", uuid: "00000000-0000-0000-0000-000000000001", dim: "minecraft:overworld", cx: 40, cz: -30, rx: 140, rz: 110, speed: 0.22, phase: 0.2, y: 71, health: 20, ping: 24, gamemode: "survival", voice: { connected: true, speaking: true, muted: false, group: "Spawn Squad" } },
+    { name: "Steve", uuid: "00000000-0000-0000-0000-000000000002", dim: "minecraft:overworld", cx: -180, cz: 120, rx: 95, rz: 160, speed: -0.18, phase: 1.7, y: 64, health: 17.5, ping: 41, gamemode: "survival", voice: { connected: true, speaking: false, muted: false, group: "Spawn Squad" } },
+    { name: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003", dim: "minecraft:overworld", cx: 210, cz: 185, rx: 65, rz: 50, speed: 0.31, phase: 3.1, y: 92, health: 20, ping: 18, gamemode: "creative", voice: { connected: true, speaking: false, muted: true, group: "Builders" } },
+    { name: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", dim: "minecraft:the_nether", cx: -35, cz: 60, rx: 85, rz: 70, speed: 0.28, phase: 0.9, y: 118, health: 14, ping: 63, gamemode: "survival", voice: { connected: true, speaking: true, muted: false, group: "" } },
+    { name: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", dim: "minecraft:the_end", cx: 0, cz: 0, rx: 120, rz: 120, speed: 0.25, phase: 2.4, y: 62, health: 19, ping: 32, gamemode: "survival", voice: null },
   ];
 
   const demoPins = [
@@ -448,12 +458,14 @@
         maxHealth: 20,
         gamemode: a.gamemode,
         ping: a.ping,
+        ...(a.voice ? { voice: { ...a.voice } } : {}),
       };
     });
 
     return {
       serverName: "Survival SMP (Demo Preview)",
       version: "1.21.11",
+      voiceChatAvailable: true,
       onlineCount: players.length,
       totalOnlineCount: players.length,
       maxPlayers: 20,
@@ -619,6 +631,9 @@
           }
         }
         Object.assign(tracked, p);
+        if (!p.voice) {
+          tracked.voice = null;
+        }
       }
     }
     for (const uuid of Array.from(state.trackedPlayers.keys())) {
@@ -776,6 +791,7 @@
       renderPinsSidebar();
     }
     updatePortalHint();
+    setCursorInspectDisplay(null, null);
   }
 
   function setSidebarTab(tab) {
@@ -1077,6 +1093,7 @@
     for (const p of filtered) {
       const meta = getDimMeta(p.dimension);
       const avatar = getAvatarEntry(p.uuid, p.name);
+      const vb = formatVoiceBadge(p.voice);
       const row = document.createElement("button");
       row.type = "button";
       row.className = "player-row" + (p.uuid === state.selectedUuid ? " selected" : "");
@@ -1091,6 +1108,7 @@
             <span>${Math.round(p.x)}, ${Math.round(p.y)}, ${Math.round(p.z)}</span>
             <span class="row-ping">${p.ping ?? 0}ms</span>
           </div>
+          ${vb ? `<div class="row-voice-wrap"><span class="${vb.cls}">${escapeHtml(vb.text)}</span></div>` : ""}
         </div>
       `;
       row.addEventListener("click", () => {
@@ -1545,6 +1563,15 @@
     cardDistanceEl.textContent = `${dist.toLocaleString()} blocks`;
     cardPingEl.textContent = `${p.ping ?? 0} ms`;
 
+    const vb = formatVoiceBadge(p.voice);
+    if (vb) {
+      cardVoiceBadgeEl.textContent = vb.text;
+      cardVoiceBadgeEl.className = vb.cls;
+      cardVoiceRowEl.classList.remove("hidden");
+    } else {
+      cardVoiceRowEl.classList.add("hidden");
+    }
+
     cardFollowBtn.textContent = state.following ? "Following" : "Follow";
     cardFollowBtn.classList.toggle("primary", state.following);
   }
@@ -1694,12 +1721,138 @@
     requestAnimationFrame(renderFrame);
   }
 
+  function formatVoiceBadge(voice) {
+    if (!voice || !voice.connected) return null;
+    const grp = voice.group ? ` · ${voice.group}` : "";
+    if (voice.muted) return { text: `Muted${grp}`, cls: "voice-badge muted" };
+    if (voice.speaking) return { text: `Speaking${grp}`, cls: "voice-badge speaking" };
+    return { text: `Voice${grp}`, cls: "voice-badge" };
+  }
+
+  function formatBiomeId(raw) {
+    if (!raw || raw === "unknown") return "";
+    const parts = String(raw).split(":");
+    const title = (s) => s.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    if (parts.length === 2 && parts[0] !== "minecraft") {
+      return `${title(parts[0])}: ${title(parts[1])}`;
+    }
+    return title(parts[parts.length - 1]);
+  }
+
+  function setCursorInspectDisplay(y, biomeRaw) {
+    const biome = formatBiomeId(biomeRaw);
+    const hasY = typeof y === "number" && Number.isFinite(y);
+    if (!hasY && !biome) {
+      cursorInspectEl.classList.add("hidden");
+      cursorInspectSepEl.classList.add("hidden");
+      return;
+    }
+    const parts = [];
+    if (hasY) parts.push(`Y ${Math.round(y)}`);
+    if (biome) parts.push(biome);
+    cursorInspectEl.textContent = parts.join(" · ");
+    cursorInspectEl.classList.remove("hidden");
+    cursorInspectSepEl.classList.remove("hidden");
+  }
+
+  function sampleDemoSurface(dimId, wx, wz) {
+    const n1 = Math.sin(wx * 0.008) * Math.cos(wz * 0.008);
+    const n2 = Math.sin((wx + wz) * 0.019) * 0.45;
+    const n3 = Math.cos((wx - wz * 1.3) * 0.041) * 0.2;
+    const h = n1 + n2 + n3;
+
+    if (dimId === "minecraft:the_end") {
+      const dist = Math.hypot(wx, wz);
+      const island = dist < 150 + n2 * 45 || (h > 0.72 && dist > 230);
+      if (!island) return { y: null, biome: null };
+      return { y: Math.round(58 + h * 18), biome: dist < 170 ? "minecraft:the_end" : "minecraft:end_highlands" };
+    }
+    if (dimId === "minecraft:the_nether") {
+      const y = h < -0.35 ? 31 : Math.round(52 + (h + 0.35) * 65);
+      const biome = h < -0.35 ? "minecraft:nether_wastes" : h > 0.55 ? "minecraft:crimson_forest" : "minecraft:soul_sand_valley";
+      return { y, biome };
+    }
+    // Overworld with tall 2032-style peaks in demo
+    let y;
+    if (h < -0.32) {
+      y = Math.round(62 + (h + 0.32) * 85);
+    } else if (h < 0.6) {
+      y = Math.round(64 + (h + 0.32) * 105);
+    } else {
+      const peak = h - 0.6;
+      y = Math.round(160 + peak * 340 + peak * peak * 520);
+    }
+    let biome;
+    if (h < -0.32) biome = "minecraft:deep_ocean";
+    else if (h < -0.22) biome = "minecraft:beach";
+    else if (h < 0.25) biome = "minecraft:plains";
+    else if (h < 0.6) biome = "terralith:shield";
+    else if (h < 0.92) biome = "terralith:alpine_highlands";
+    else biome = "terralith:glacial_chasm";
+    return { y, biome };
+  }
+
+  function elevationColorRgb(y) {
+    const stops = [
+      [-64, 16, 42, 104],
+      [0, 18, 92, 152],
+      [64, 24, 156, 156],
+      [112, 56, 184, 84],
+      [160, 232, 212, 72],
+      [260, 232, 114, 36],
+      [360, 212, 56, 120],
+      [900, 216, 128, 224],
+      [2032, 244, 247, 251],
+    ];
+    if (y <= stops[0][0]) return [stops[0][1], stops[0][2], stops[0][3]];
+    for (let i = 1; i < stops.length; i++) {
+      if (y <= stops[i][0]) {
+        const a = stops[i - 1];
+        const b = stops[i];
+        const t = (y - a[0]) / (b[0] - a[0]);
+        return [
+          Math.round(a[1] + (b[1] - a[1]) * t),
+          Math.round(a[2] + (b[2] - a[2]) * t),
+          Math.round(a[3] + (b[3] - a[3]) * t),
+        ];
+      }
+    }
+    const last = stops[stops.length - 1];
+    return [last[1], last[2], last[3]];
+  }
+
+  function scheduleCursorInspect(rx, rz) {
+    const dim = state.activeDimension;
+    if (state.demoMode) {
+      const sample = sampleDemoSurface(dim, rx, rz);
+      setCursorInspectDisplay(sample.y, sample.biome);
+      return;
+    }
+    const key = `${dim}|${rx},${rz}`;
+    if (key === state.lastInspectKey) return;
+    state.lastInspectKey = key;
+    if (state.inspectTimer) clearTimeout(state.inspectTimer);
+    state.inspectTimer = setTimeout(async () => {
+      const seq = ++state.inspectSeq;
+      try {
+        const res = await fetch(`/api/inspect?dim=${encodeURIComponent(dim)}&x=${rx}&z=${rz}`, { cache: "no-store" });
+        if (!res.ok || seq !== state.inspectSeq || dim !== state.activeDimension) return;
+        const json = await res.json();
+        if (seq !== state.inspectSeq) return;
+        setCursorInspectDisplay(json.y, json.biome);
+      } catch {
+        // Ignore transient inspect errors
+      }
+    }, 180);
+  }
+
   function getOrFetchTile(dimId, rx, rz, rev) {
-    const cacheKey = `${dimId}|${rx},${rz}`;
+    const elev = state.showElevation;
+    const cacheKey = elev ? `${dimId}|elev|${rx},${rz}` : `${dimId}|${rx},${rz}`;
     if (state.demoMode) {
       let demoCanvas = state.demoTileCache.get(cacheKey);
       if (!demoCanvas) {
-        demoCanvas = buildDemoTerrainTile(dimId, rx, rz);
+        demoCanvas = elev ? buildDemoElevationTile(dimId, rx, rz) : buildDemoTerrainTile(dimId, rx, rz);
         state.demoTileCache.set(cacheKey, demoCanvas);
       }
       return demoCanvas;
@@ -1721,10 +1874,58 @@
       img.onerror = () => {
         entry.loadingRev = -1;
       };
-      img.src = `/api/tiles?dim=${encodeURIComponent(dimId)}&rx=${rx}&rz=${rz}&v=${rev}`;
+      const layerParam = elev ? "&layer=elevation" : "";
+      img.src = `/api/tiles?dim=${encodeURIComponent(dimId)}&rx=${rx}&rz=${rz}&v=${rev}${layerParam}`;
     }
 
     return entry.img;
+  }
+
+  function buildDemoElevationTile(dimId, rx, rz) {
+    const size = 128;
+    const c = document.createElement("canvas");
+    c.width = size;
+    c.height = size;
+    const tctx = c.getContext("2d");
+    const imgData = tctx.createImageData(size, size);
+    const data = imgData.data;
+    const heights = new Array(size * size);
+    const scale = state.tileSize / size;
+
+    for (let py = 0; py < size; py++) {
+      const wz = rz * state.tileSize + py * scale;
+      for (let px = 0; px < size; px++) {
+        const wx = rx * state.tileSize + px * scale;
+        heights[py * size + px] = sampleDemoSurface(dimId, wx, wz).y;
+      }
+    }
+
+    for (let py = 0; py < size; py++) {
+      for (let px = 0; px < size; px++) {
+        const i = py * size + px;
+        const y = heights[i];
+        const idx = i * 4;
+        if (y === null || y === undefined) {
+          data[idx + 3] = 0;
+          continue;
+        }
+        const [r, g, b] = elevationColorRgb(y);
+        const band = Math.floor(y / 32);
+        const northY = py > 0 ? heights[i - size] : y;
+        const westY = px > 0 ? heights[i - 1] : y;
+        const contour =
+          (northY !== null && Math.floor(northY / 32) !== band) ||
+          (westY !== null && Math.floor(westY / 32) !== band);
+        const mult = contour ? 0.55 : 1.0;
+        data[idx] = Math.round(r * mult);
+        data[idx + 1] = Math.round(g * mult);
+        data[idx + 2] = Math.round(b * mult);
+        data[idx + 3] = 255;
+      }
+    }
+
+    tctx.putImageData(imgData, 0, 0);
+    return c;
   }
 
   function buildDemoTerrainTile(dimId, rx, rz) {
@@ -2233,6 +2434,23 @@
       ctx.closePath();
       ctx.fill();
 
+      // Voice speaking pulsing ring
+      if (p.voice && p.voice.speaking) {
+        const pulse = (Math.sin(performance.now() * 0.008) + 1) * 0.5;
+        ctx.save();
+        ctx.strokeStyle = `rgba(34, 211, 238, ${(0.85 - pulse * 0.45).toFixed(2)})`;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(0, 0, radius + 4 + pulse * 5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = "rgba(16, 185, 129, 0.72)";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, radius + 3, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // Selection ring
       if (isSelected) {
         ctx.strokeStyle = dimMeta.color;
@@ -2262,6 +2480,19 @@
       ctx.lineWidth = isSelected ? 2.2 : 1.75;
       roundRectPath(ctx, -radius, -radius, size, size, 6);
       ctx.stroke();
+
+      // Voice muted indicator dot
+      if (p.voice && p.voice.muted) {
+        ctx.save();
+        ctx.fillStyle = "#ef4444";
+        ctx.strokeStyle = "#0a0d12";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(radius - 1, -radius + 1, 4.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
 
       // Name & Y-level pill below marker
       const label = p.name;
@@ -2509,6 +2740,7 @@
     cursorZEl.textContent = String(rz);
     cursorChunkEl.textContent = `Chunk ${Math.floor(rx / 16)}, ${Math.floor(rz / 16)}`;
     updatePortalHint();
+    scheduleCursorInspect(rx, rz);
 
     if (activePointers.has(e.pointerId)) {
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -2624,6 +2856,16 @@
   toggleTerrainBtn.addEventListener("click", () => {
     state.showTerrain = !state.showTerrain;
     toggleTerrainBtn.classList.toggle("active", state.showTerrain);
+  });
+
+  toggleElevationBtn.addEventListener("click", () => {
+    state.showElevation = !state.showElevation;
+    if (state.showElevation && !state.showTerrain) {
+      state.showTerrain = true;
+      toggleTerrainBtn.classList.add("active");
+    }
+    toggleElevationBtn.classList.toggle("active", state.showElevation);
+    elevationLegendEl.classList.toggle("hidden", !state.showElevation);
   });
 
   const toggleTrailsBtn = document.getElementById("toggleTrailsBtn");
