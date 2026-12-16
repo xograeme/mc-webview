@@ -7,13 +7,18 @@ import com.google.gson.JsonObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -22,6 +27,9 @@ public final class DiscordWebhookBridge {
     private static final Logger LOGGER = LoggerFactory.getLogger(McWebViewMod.MOD_ID);
     private static final Gson GSON = new GsonBuilder().create();
     private static final Pattern FORMATTING_CODES = Pattern.compile("§[0-9a-fk-orA-FK-OR]");
+    private static final Pattern VALID_MC_USERNAME = Pattern.compile("^[A-Za-z0-9_]{3,16}$");
+    private static final Pattern IPV4_LITERAL = Pattern.compile("^\\d{1,3}(\\.\\d{1,3}){3}$");
+    private static final Set<String> NON_PLAYER_NAMES = Set.of("web", "server", "console", "rcon", "unknown", "system");
     private static final int MAX_QUEUE_CAPACITY = 64;
     private static final long MIN_INTERVAL_MS = 1200L;
     private static final long MAX_RETRY_AFTER_MS = 10_000L;
@@ -40,6 +48,7 @@ public final class DiscordWebhookBridge {
         .build();
 
     private volatile WebViewConfig config;
+    private volatile PlayerAvatarManager avatarManager;
     private volatile boolean running = false;
     private Thread workerThread;
 
@@ -81,6 +90,10 @@ public final class DiscordWebhookBridge {
         this.config = config;
     }
 
+    public void setAvatarManager(PlayerAvatarManager avatarManager) {
+        this.avatarManager = avatarManager;
+    }
+
     public synchronized void stop() {
         this.running = false;
         if (workerThread != null) {
@@ -115,19 +128,11 @@ public final class DiscordWebhookBridge {
         if (cfg == null || !cfg.discordSendChat || !isConfigured()) {
             return;
         }
-        String cleanName = cleanText(playerName, 48);
-        String cleanMsg = cleanText(message, 500);
-        if (cleanName.isEmpty() || cleanMsg.isEmpty()) {
-            return;
+        String resolvedUuid = resolveEffectiveUuid(uuid, playerName);
+        String payload = buildChatPayload(cfg, playerName, resolvedUuid, message, resolveSkinHash(resolvedUuid));
+        if (payload != null) {
+            enqueuePayload(payload);
         }
-        JsonObject root = basePayload();
-        root.addProperty("username", cleanName);
-        String avatar = avatarUrl(uuid);
-        if (avatar != null) {
-            root.addProperty("avatar_url", avatar);
-        }
-        root.addProperty("content", cleanMsg);
-        enqueuePayload(GSON.toJson(root));
     }
 
     public void sendJoinLeave(String playerName, String uuid, boolean joined, int onlineCount, int maxPlayers) {
@@ -135,9 +140,8 @@ public final class DiscordWebhookBridge {
         if (cfg == null || !cfg.discordSendJoinLeave || !isConfigured()) {
             return;
         }
-        String cleanName = cleanText(playerName, 48);
-        String desc = "**" + cleanName + "** " + (joined ? "joined" : "left") + " the server (" + onlineCount + "/" + maxPlayers + " online)";
-        enqueuePayload(buildEmbedPayload(null, desc, joined ? 0x22C55E : 0x64748B, avatarUrl(uuid), null));
+        String resolvedUuid = resolveEffectiveUuid(uuid, playerName);
+        enqueuePayload(buildJoinLeavePayload(cfg, playerName, resolvedUuid, joined, onlineCount, maxPlayers, resolveSkinHash(resolvedUuid)));
     }
 
     public void sendDeath(String playerName, String uuid, String deathMessage, String dimension, int x, int y, int z) {
@@ -145,35 +149,37 @@ public final class DiscordWebhookBridge {
         if (cfg == null || !cfg.discordSendDeaths || !isConfigured()) {
             return;
         }
-        String cleanMsg = cleanText(deathMessage, 256);
-        String footer = formatDimension(dimension) + " · " + x + ", " + y + ", " + z;
-        enqueuePayload(buildEmbedPayload("Player Death", cleanMsg, 0xEF4444, avatarUrl(uuid), null, footer));
+        String resolvedUuid = resolveEffectiveUuid(uuid, playerName);
+        enqueuePayload(buildDeathPayload(cfg, playerName, resolvedUuid, deathMessage, dimension, x, y, z, resolveSkinHash(resolvedUuid)));
     }
 
     public void sendAdvancement(String message) {
+        sendAdvancement(null, null, message);
+    }
+
+    public void sendAdvancement(String playerName, String uuid, String message) {
         WebViewConfig cfg = this.config;
         if (cfg == null || !cfg.discordSendAdvancements || !isConfigured()) {
             return;
         }
-        String cleanMsg = cleanText(message, 256);
-        if (!cleanMsg.isEmpty()) {
-            enqueuePayload(buildEmbedPayload("Advancement", cleanMsg, 0xF59E0B, null, null));
+        String resolvedUuid = resolveEffectiveUuid(uuid, playerName);
+        String payload = buildAdvancementPayload(cfg, playerName, resolvedUuid, message, resolveSkinHash(resolvedUuid));
+        if (payload != null) {
+            enqueuePayload(payload);
         }
     }
 
     public void sendPinCreated(PinStore.Pin pin) {
+        sendPinCreated(pin, null);
+    }
+
+    public void sendPinCreated(PinStore.Pin pin, String creatorUuid) {
         WebViewConfig cfg = this.config;
         if (cfg == null || !cfg.discordSendPins || pin == null || !isConfigured()) {
             return;
         }
-        StringBuilder desc = new StringBuilder();
-        desc.append("**").append(cleanText(pin.name(), 48)).append("** (`").append(pin.category()).append("`)\n");
-        desc.append(formatDimension(pin.dimension())).append(" · `").append(pin.x()).append(", ").append(pin.y()).append(", ").append(pin.z()).append("`");
-        if (pin.note() != null && !pin.note().isBlank()) {
-            desc.append("\n").append(cleanText(pin.note(), 160));
-        }
-        int color = parseHexColor(pin.color(), 0x38BDF8);
-        enqueuePayload(buildEmbedPayload("New Waypoint Pin", desc.toString(), color, null, cfg.publicUrl, "Created by " + cleanText(pin.createdBy(), 32)));
+        String resolvedUuid = resolveEffectiveUuid(creatorUuid, pin.createdBy());
+        enqueuePayload(buildPinCreatedPayload(cfg, pin, resolvedUuid, resolveSkinHash(resolvedUuid)));
     }
 
     public boolean sendTestMessage(String serverName) {
@@ -185,13 +191,109 @@ public final class DiscordWebhookBridge {
         return enqueuePayload(buildEmbedPayload("MC WebView Test", desc, 0x38BDF8, null, cfg != null ? cfg.publicUrl : null));
     }
 
+    static String buildChatPayload(WebViewConfig cfg, String playerName, String uuid, String message, String skinHash) {
+        String cleanName = cleanText(playerName, 48);
+        String cleanMsg = cleanText(message, 500);
+        if (cleanName.isEmpty() || cleanMsg.isEmpty()) {
+            return null;
+        }
+        JsonObject root = basePayload();
+        root.addProperty("username", cleanName);
+        String avatar = resolveAvatarUrl(cfg, uuid, cleanName, skinHash);
+        if (avatar != null) {
+            root.addProperty("avatar_url", avatar);
+        }
+        root.addProperty("content", cleanMsg);
+        return GSON.toJson(root);
+    }
+
+    static String buildJoinLeavePayload(
+        WebViewConfig cfg,
+        String playerName,
+        String uuid,
+        boolean joined,
+        int onlineCount,
+        int maxPlayers,
+        String skinHash
+    ) {
+        String cleanName = cleanText(playerName, 48);
+        String desc = "**" + cleanName + "** " + (joined ? "joined" : "left") + " the server (" + onlineCount + "/" + maxPlayers + " online)";
+        String avatar = resolveAvatarUrl(cfg, uuid, cleanName, skinHash);
+        return buildEmbedPayload(null, desc, joined ? 0x22C55E : 0x64748B, null, null, null, cleanName, avatar);
+    }
+
+    static String buildDeathPayload(
+        WebViewConfig cfg,
+        String playerName,
+        String uuid,
+        String deathMessage,
+        String dimension,
+        int x,
+        int y,
+        int z,
+        String skinHash
+    ) {
+        String cleanName = cleanText(playerName, 48);
+        String cleanMsg = cleanText(deathMessage, 256);
+        String footer = formatDimension(dimension) + " · " + x + ", " + y + ", " + z;
+        String avatar = resolveAvatarUrl(cfg, uuid, cleanName, skinHash);
+        return buildEmbedPayload("Player Death", cleanMsg, 0xEF4444, null, null, footer, cleanName, avatar);
+    }
+
+    static String buildAdvancementPayload(WebViewConfig cfg, String playerName, String uuid, String message, String skinHash) {
+        String cleanMsg = cleanText(message, 256);
+        if (cleanMsg.isEmpty()) {
+            return null;
+        }
+        String cleanName = cleanText(playerName, 48);
+        String avatar = resolveAvatarUrl(cfg, uuid, cleanName, skinHash);
+        String authorName = !cleanName.isEmpty() ? cleanName : null;
+        return buildEmbedPayload("Advancement", cleanMsg, 0xF59E0B, null, null, null, authorName, avatar);
+    }
+
+    static String buildPinCreatedPayload(WebViewConfig cfg, PinStore.Pin pin, String creatorUuid, String skinHash) {
+        StringBuilder desc = new StringBuilder();
+        desc.append("**").append(cleanText(pin.name(), 48)).append("** (`").append(pin.category()).append("`)\n");
+        desc.append(formatDimension(pin.dimension())).append(" · `").append(pin.x()).append(", ").append(pin.y()).append(", ").append(pin.z()).append("`");
+        if (pin.note() != null && !pin.note().isBlank()) {
+            desc.append("\n").append(cleanText(pin.note(), 160));
+        }
+        int color = parseHexColor(pin.color(), 0x38BDF8);
+        String cleanCreator = cleanText(pin.createdBy(), 32);
+        String avatar = resolveAvatarUrl(cfg, creatorUuid, cleanCreator, skinHash);
+        String authorName = avatar != null && !cleanCreator.isEmpty() ? cleanCreator : null;
+        String publicUrl = cfg != null ? cfg.publicUrl : null;
+        return buildEmbedPayload("New Waypoint Pin", desc.toString(), color, null, publicUrl, "Created by " + cleanCreator, authorName, avatar);
+    }
+
     static String buildEmbedPayload(String title, String description, int color, String thumbnailUrl, String url) {
-        return buildEmbedPayload(title, description, color, thumbnailUrl, url, null);
+        return buildEmbedPayload(title, description, color, thumbnailUrl, url, null, null, null);
     }
 
     static String buildEmbedPayload(String title, String description, int color, String thumbnailUrl, String url, String footerText) {
+        return buildEmbedPayload(title, description, color, thumbnailUrl, url, footerText, null, null);
+    }
+
+    static String buildEmbedPayload(
+        String title,
+        String description,
+        int color,
+        String thumbnailUrl,
+        String url,
+        String footerText,
+        String authorName,
+        String authorIconUrl
+    ) {
         JsonObject root = basePayload();
         JsonObject embed = new JsonObject();
+        if (authorName != null && !authorName.isBlank()) {
+            JsonObject author = new JsonObject();
+            author.addProperty("name", authorName);
+            if (authorIconUrl != null && !authorIconUrl.isBlank()) {
+                author.addProperty("icon_url", authorIconUrl);
+            }
+            embed.add("author", author);
+        }
         if (title != null && !title.isBlank()) {
             embed.addProperty("title", title);
         }
@@ -203,7 +305,7 @@ public final class DiscordWebhookBridge {
         }
         embed.addProperty("color", color);
         embed.addProperty("timestamp", Instant.now().toString());
-        if (thumbnailUrl != null) {
+        if (thumbnailUrl != null && !thumbnailUrl.isBlank()) {
             JsonObject thumb = new JsonObject();
             thumb.addProperty("url", thumbnailUrl);
             embed.add("thumbnail", thumb);
@@ -268,7 +370,7 @@ public final class DiscordWebhookBridge {
                 .uri(URI.create(cfg.discordWebhookUrl))
                 .timeout(Duration.ofSeconds(8))
                 .header("Content-Type", "application/json")
-                .header("User-Agent", "MC-WebView/1.6.0")
+                .header("User-Agent", "MC-WebView/1.7.1")
                 .POST(HttpRequest.BodyPublishers.ofString(payload))
                 .build();
 
@@ -298,12 +400,95 @@ public final class DiscordWebhookBridge {
         }
     }
 
-    private static String avatarUrl(String uuid) {
-        if (uuid == null || uuid.isBlank()) {
+    private String resolveEffectiveUuid(String uuid, String playerName) {
+        String normalized = PlayerAvatarManager.normalizeUuid(uuid);
+        if (normalized != null) {
+            return normalized;
+        }
+        PlayerAvatarManager mgr = this.avatarManager;
+        return mgr != null ? mgr.resolveUuidByName(playerName) : null;
+    }
+
+    private String resolveSkinHash(String canonicalUuid) {
+        PlayerAvatarManager mgr = this.avatarManager;
+        return (mgr != null && canonicalUuid != null) ? mgr.getAvatarHash(canonicalUuid) : null;
+    }
+
+    public static String resolveAvatarUrl(WebViewConfig cfg, String uuid, String playerName, String skinHash) {
+        String canonicalUuid = PlayerAvatarManager.normalizeUuid(uuid);
+        String validName = isValidMcUsername(playerName) ? playerName.trim() : null;
+        if (canonicalUuid == null && validName == null) {
             return null;
         }
-        String clean = uuid.replace("-", "").trim();
-        return clean.length() == 32 ? "https://mc-heads.net/avatar/" + clean + "/64" : null;
+
+        String publicUrl = cfg != null ? cfg.publicUrl : null;
+        if (isPublicHttpsUrl(publicUrl)) {
+            String base = publicUrl.trim();
+            while (base.endsWith("/")) {
+                base = base.substring(0, base.length() - 1);
+            }
+            if (canonicalUuid != null) {
+                String url = base + "/api/avatar?uuid=" + canonicalUuid;
+                if (skinHash != null && !skinHash.isBlank()) {
+                    url += "&v=" + URLEncoder.encode(skinHash.trim(), StandardCharsets.UTF_8);
+                }
+                return url;
+            }
+            return base + "/api/avatar?name=" + URLEncoder.encode(validName, StandardCharsets.UTF_8);
+        }
+
+        if (canonicalUuid != null) {
+            return "https://mc-heads.net/avatar/" + canonicalUuid.replace("-", "") + "/64";
+        }
+        return "https://mc-heads.net/avatar/" + URLEncoder.encode(validName, StandardCharsets.UTF_8) + "/64";
+    }
+
+    static boolean isPublicHttpsUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return false;
+        }
+        URI uri;
+        try {
+            uri = URI.create(rawUrl.trim());
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getUserInfo() != null) {
+            return false;
+        }
+        String host = uri.getHost();
+        if (host == null || host.isBlank()) {
+            return false;
+        }
+        String lower = host.toLowerCase(Locale.ROOT);
+        if ("localhost".equals(lower)
+            || lower.endsWith(".localhost")
+            || lower.endsWith(".local")
+            || lower.endsWith(".internal")
+            || lower.endsWith(".lan")
+            || lower.endsWith(".home")) {
+            return false;
+        }
+        String unbracketed = (lower.startsWith("[") && lower.endsWith("]"))
+            ? lower.substring(1, lower.length() - 1)
+            : lower;
+        if (unbracketed.contains(":") || IPV4_LITERAL.matcher(unbracketed).matches()) {
+            try {
+                return PlayerAvatarManager.isPublicAddress(InetAddress.getByName(unbracketed));
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return lower.contains(".");
+    }
+
+    private static boolean isValidMcUsername(String name) {
+        if (name == null || name.isBlank()) {
+            return false;
+        }
+        String trimmed = name.trim();
+        return VALID_MC_USERNAME.matcher(trimmed).matches()
+            && !NON_PLAYER_NAMES.contains(trimmed.toLowerCase(Locale.ROOT));
     }
 
     private static String formatDimension(String dim) {

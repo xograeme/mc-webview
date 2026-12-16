@@ -36,6 +36,7 @@ public final class McWebViewMod implements ModInitializer {
     private ActivityTracker activityTracker;
     private ServerOpsTracker opsTracker;
     private DiscordWebhookBridge discordBridge;
+    private PlayerAvatarManager avatarManager;
     private WebViewHttpServer httpServer;
     private int tickCounter = 0;
 
@@ -49,7 +50,10 @@ public final class McWebViewMod implements ModInitializer {
         this.activityTracker = new ActivityTracker();
         this.opsTracker = new ServerOpsTracker();
         this.discordBridge = new DiscordWebhookBridge();
-        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore, opsTracker, discordBridge);
+        this.avatarManager = new PlayerAvatarManager();
+        this.opsTracker.setAvatarManager(avatarManager);
+        this.discordBridge.setAvatarManager(avatarManager);
+        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore, opsTracker, discordBridge, avatarManager);
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             this.config = WebViewConfig.load(getConfigPath());
@@ -57,10 +61,11 @@ public final class McWebViewMod implements ModInitializer {
             tileManager.start(server);
             pinStore.start(server);
             activityTracker.start(server);
+            avatarManager.start(server);
             opsTracker.start(server);
             discordBridge.start(this.config);
             httpServer.setMinecraftServer(server);
-            snapshotter.capture(server, this.config, tileManager, pinStore, activityTracker);
+            snapshotter.capture(server, this.config, tileManager, pinStore, activityTracker, avatarManager);
             try {
                 httpServer.start(this.config);
             } catch (IOException e) {
@@ -82,12 +87,14 @@ public final class McWebViewMod implements ModInitializer {
             pinStore.stop();
             activityTracker.stop();
             opsTracker.stop();
+            avatarManager.stop();
             discordBridge.stop();
             LOGGER.info("MC WebView HTTP server and terrain renderer stopped.");
         });
 
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             ServerPlayerEntity player = handler.getPlayer();
+            avatarManager.observePlayer(player);
             if (config.enableActivityFeed) {
                 activityTracker.recordJoin(player);
             }
@@ -126,10 +133,21 @@ public final class McWebViewMod implements ModInitializer {
             if (!overlay
                 && message.getContent() instanceof TranslatableTextContent translatable
                 && translatable.getKey().startsWith("chat.type.advancement.")) {
-                if (config.enableActivityFeed) {
-                    activityTracker.recordAdvancement(message);
+                String advPlayerName = "";
+                if (translatable.getArgs().length > 0) {
+                    Object first = translatable.getArgs()[0];
+                    advPlayerName = (first instanceof Text argText) ? argText.getString() : String.valueOf(first);
                 }
-                discordBridge.sendAdvancement(message.getString());
+                ServerPlayerEntity advPlayer = !advPlayerName.isBlank()
+                    ? server.getPlayerManager().getPlayer(advPlayerName)
+                    : null;
+                String advUuid = advPlayer != null
+                    ? advPlayer.getUuidAsString()
+                    : avatarManager.resolveUuidByName(advPlayerName);
+                if (config.enableActivityFeed) {
+                    activityTracker.recordAdvancement(message, advUuid);
+                }
+                discordBridge.sendAdvancement(advPlayerName, advUuid, message.getString());
             }
         });
 
@@ -168,7 +186,7 @@ public final class McWebViewMod implements ModInitializer {
             tickCounter++;
             if (tickCounter >= config.updateIntervalTicks) {
                 tickCounter = 0;
-                snapshotter.capture(server, config, tileManager, pinStore, activityTracker);
+                snapshotter.capture(server, config, tileManager, pinStore, activityTracker, avatarManager);
             }
         });
 
@@ -190,7 +208,7 @@ public final class McWebViewMod implements ModInitializer {
                 .then(CommandManager.literal("reload").executes(ctx -> {
                     this.config = WebViewConfig.load(getConfigPath());
                     discordBridge.updateConfig(this.config);
-                    snapshotter.capture(ctx.getSource().getServer(), this.config, tileManager, pinStore, activityTracker);
+                    snapshotter.capture(ctx.getSource().getServer(), this.config, tileManager, pinStore, activityTracker, avatarManager);
                     try {
                         httpServer.start(this.config);
                         ctx.getSource().sendFeedback(
@@ -316,7 +334,9 @@ public final class McWebViewMod implements ModInitializer {
                 createdBy,
                 config.maxPins
             );
-            discordBridge.sendPinCreated(created);
+            ServerPlayerEntity creator = source.getPlayer();
+            String creatorUuid = creator != null ? creator.getUuidAsString() : avatarManager.resolveUuidByName(createdBy);
+            discordBridge.sendPinCreated(created, creatorUuid);
             source.sendFeedback(
                 () -> Text.literal(
                     "Added " + created.category() + " pin '" + created.name() + "' at ("

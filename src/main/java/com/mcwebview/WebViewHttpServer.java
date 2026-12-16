@@ -45,6 +45,7 @@ public final class WebViewHttpServer {
     private final PinStore pinStore;
     private final ServerOpsTracker opsTracker;
     private final DiscordWebhookBridge discordBridge;
+    private final PlayerAvatarManager avatarManager;
     private final Map<String, StaticAsset> staticAssets = new ConcurrentHashMap<>();
 
     private HttpServer server;
@@ -55,11 +56,11 @@ public final class WebViewHttpServer {
     private record StaticAsset(byte[] bytes, String contentType) {}
 
     public WebViewHttpServer(ServerStateSnapshotter snapshotter, TerrainTileManager tileManager) {
-        this(snapshotter, tileManager, null, null, null);
+        this(snapshotter, tileManager, null, null, null, null);
     }
 
     public WebViewHttpServer(ServerStateSnapshotter snapshotter, TerrainTileManager tileManager, PinStore pinStore) {
-        this(snapshotter, tileManager, pinStore, null, null);
+        this(snapshotter, tileManager, pinStore, null, null, null);
     }
 
     public WebViewHttpServer(
@@ -68,7 +69,7 @@ public final class WebViewHttpServer {
         PinStore pinStore,
         ServerOpsTracker opsTracker
     ) {
-        this(snapshotter, tileManager, pinStore, opsTracker, null);
+        this(snapshotter, tileManager, pinStore, opsTracker, null, null);
     }
 
     public WebViewHttpServer(
@@ -78,11 +79,23 @@ public final class WebViewHttpServer {
         ServerOpsTracker opsTracker,
         DiscordWebhookBridge discordBridge
     ) {
+        this(snapshotter, tileManager, pinStore, opsTracker, discordBridge, null);
+    }
+
+    public WebViewHttpServer(
+        ServerStateSnapshotter snapshotter,
+        TerrainTileManager tileManager,
+        PinStore pinStore,
+        ServerOpsTracker opsTracker,
+        DiscordWebhookBridge discordBridge,
+        PlayerAvatarManager avatarManager
+    ) {
         this.snapshotter = snapshotter;
         this.tileManager = tileManager;
         this.pinStore = pinStore;
         this.opsTracker = opsTracker;
         this.discordBridge = discordBridge;
+        this.avatarManager = avatarManager;
         loadStaticAssets();
     }
 
@@ -120,6 +133,7 @@ public final class WebViewHttpServer {
 
         httpServer.createContext("/api/status", this::handleApiStatus);
         httpServer.createContext("/api/tiles", this::handleApiTile);
+        httpServer.createContext("/api/avatar", this::handleApiAvatar);
         httpServer.createContext("/api/inspect", this::handleApiInspect);
         httpServer.createContext("/api/pins", this::handleApiPins);
         httpServer.createContext("/api/admin/metrics", this::handleApiAdminMetrics);
@@ -247,6 +261,57 @@ public final class WebViewHttpServer {
                 "Cache-Control",
                 (rev != null && !rev.isBlank()) ? "public, max-age=31536000, immutable" : "public, max-age=10"
             );
+
+            if ("HEAD".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(200, -1);
+                return;
+            }
+            exchange.sendResponseHeaders(200, png.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(png);
+            }
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private void handleApiAvatar(HttpExchange exchange) throws IOException {
+        try {
+            applyCommonHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                sendText(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (avatarManager == null) {
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                sendText(exchange, 404, "Avatars unavailable");
+                return;
+            }
+
+            Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
+            String uuid = params.get("uuid");
+            String name = params.get("name");
+            if ((uuid == null || uuid.isBlank()) && (name == null || name.isBlank())) {
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                sendText(exchange, 400, "Missing uuid or name parameter");
+                return;
+            }
+
+            byte[] png = avatarManager.getAvatarPng(uuid, name);
+            if (png == null) {
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                sendText(exchange, 404, "Avatar not ready");
+                return;
+            }
+
+            Headers headers = exchange.getResponseHeaders();
+            headers.set("Content-Type", "image/png");
+            headers.set("Cache-Control", "public, max-age=300");
 
             if ("HEAD".equalsIgnoreCase(method)) {
                 exchange.sendResponseHeaders(200, -1);
@@ -626,7 +691,8 @@ public final class WebViewHttpServer {
                         name, category, dimension, x, y, z, note, color, createdBy, maxPins
                     );
                     if (discordBridge != null) {
-                        discordBridge.sendPinCreated(created);
+                        String creatorUuid = avatarManager != null ? avatarManager.resolveUuidByName(created.createdBy()) : null;
+                        discordBridge.sendPinCreated(created, creatorUuid);
                     }
                     sendJson(exchange, 201, GSON.toJson(PinStore.toJsonObject(created)));
                 } catch (PinStore.PinLimitReachedException e) {

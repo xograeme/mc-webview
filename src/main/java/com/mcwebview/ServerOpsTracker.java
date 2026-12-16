@@ -44,9 +44,14 @@ public final class ServerOpsTracker {
     private final ArrayDeque<MetricSample> samples = new ArrayDeque<>(MAX_SAMPLES);
     private final ConcurrentHashMap<String, Set<Long>> loadedChunksByDim = new ConcurrentHashMap<>();
     private final AtomicReference<JsonArray> latestAdminPlayers = new AtomicReference<>(new JsonArray());
+    private volatile PlayerAvatarManager avatarManager;
 
     private int metricTickCounter = 0;
     private int playerTickCounter = 0;
+
+    public void setAvatarManager(PlayerAvatarManager avatarManager) {
+        this.avatarManager = avatarManager;
+    }
 
     public void start(MinecraftServer server) {
         synchronized (samplesLock) {
@@ -201,10 +206,18 @@ public final class ServerOpsTracker {
         playerList.sort(Comparator.comparing(p -> p.getName().getString().toLowerCase()));
 
         JsonArray arr = new JsonArray();
+        PlayerAvatarManager avatars = this.avatarManager;
         for (ServerPlayerEntity player : playerList) {
             JsonObject pObj = new JsonObject();
+            String uuidStr = player.getUuidAsString();
             pObj.addProperty("name", player.getName().getString());
-            pObj.addProperty("uuid", player.getUuidAsString());
+            pObj.addProperty("uuid", uuidStr);
+            if (avatars != null) {
+                String avatarRev = avatars.getAvatarHash(uuidStr);
+                if (avatarRev != null) {
+                    pObj.addProperty("avatarRev", avatarRev);
+                }
+            }
             pObj.addProperty("dimension", player.getEntityWorld().getRegistryKey().getValue().toString());
             pObj.addProperty("x", round1(player.getX()));
             pObj.addProperty("y", round1(player.getY()));

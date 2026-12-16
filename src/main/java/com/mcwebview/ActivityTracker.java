@@ -215,6 +215,10 @@ public final class ActivityTracker {
     }
 
     public void recordAdvancement(Text text) {
+        recordAdvancement(text, null);
+    }
+
+    public void recordAdvancement(Text text, String playerUuid) {
         if (text == null) {
             return;
         }
@@ -223,10 +227,21 @@ public final class ActivityTracker {
             Object first = translatable.getArgs()[0];
             playerName = (first instanceof Text argText) ? argText.getString() : String.valueOf(first);
         }
+        String resolvedUuid = playerUuid == null ? "" : playerUuid.trim();
+        if (resolvedUuid.isEmpty() && !playerName.isBlank()) {
+            synchronized (lock) {
+                for (PlayerStats ps : statsByUuid.values()) {
+                    if (playerName.equalsIgnoreCase(ps.name)) {
+                        resolvedUuid = ps.uuid;
+                        break;
+                    }
+                }
+            }
+        }
         recordRawEvent(
             "advancement",
             playerName,
-            "",
+            resolvedUuid,
             text.getString(),
             null,
             null,

@@ -97,6 +97,34 @@
       .replace(/"/g, "&quot;");
   }
 
+  function makeFallbackAvatar(name) {
+    const clean = String(name || "?");
+    let hash = 0;
+    for (let i = 0; i < clean.length; i++) {
+      hash = ((hash << 5) - hash + clean.charCodeAt(i)) | 0;
+    }
+    const hue = Math.abs(hash) % 360;
+    const bg = `hsl(${hue}, 52%, 34%)`;
+    const shade = `hsl(${hue}, 52%, 24%)`;
+    const initial = (clean[0] || "?").toUpperCase();
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+      <rect width="48" height="48" fill="${bg}"/>
+      <rect x="0" y="34" width="48" height="14" fill="${shade}"/>
+      <text x="24" y="31" text-anchor="middle" fill="#ffffff" font-family="monospace" font-size="24" font-weight="700">${initial}</text>
+    </svg>`;
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  }
+
+  function getAdminAvatarSrc(player) {
+    const name = player?.name || "Unknown";
+    if (state.demoMode) return makeFallbackAvatar(name);
+    const params = [];
+    if (player?.uuid) params.push("uuid=" + encodeURIComponent(player.uuid));
+    if (player?.name) params.push("name=" + encodeURIComponent(player.name));
+    if (player?.avatarRev) params.push("v=" + encodeURIComponent(player.avatarRev));
+    return params.length > 0 ? "/api/avatar?" + params.join("&") : makeFallbackAvatar(name);
+  }
+
   function formatDimName(dimId) {
     if (dimId === "minecraft:overworld") return "Overworld";
     if (dimId === "minecraft:the_nether") return "The Nether";
@@ -584,7 +612,7 @@
       return;
     }
 
-    adminPlayersBodyEl.innerHTML = players.map((p) => {
+    adminPlayersBodyEl.innerHTML = players.map((p, idx) => {
       const hands = [p.mainHand, p.offHand].filter(Boolean);
       const armorList = Array.isArray(p.armor) ? p.armor.filter(Boolean) : [];
       const handsHtml = hands.length
@@ -593,10 +621,16 @@
       const armorHtml = armorList.length
         ? armorList.map((item) => `<span class="gear-pill">${escapeHtml(item)}</span>`).join("")
         : '<span class="meta-subtle">None</span>';
+      const avatarSrc = getAdminAvatarSrc(p);
 
       return `
         <tr>
-          <td><strong>${escapeHtml(p.name || "Unknown")}</strong></td>
+          <td>
+            <div class="admin-player-cell">
+              <img class="admin-player-avatar" data-player-idx="${idx}" src="${avatarSrc}" alt="" width="24" height="24">
+              <strong>${escapeHtml(p.name || "Unknown")}</strong>
+            </div>
+          </td>
           <td class="mono-cell">${escapeHtml(formatDimName(p.dimension))} · ${Math.round(p.x ?? 0)}, ${Math.round(p.y ?? 0)}, ${Math.round(p.z ?? 0)}</td>
           <td class="mono-cell">${Number(p.health ?? 0).toFixed(1)}/${Number(p.maxHealth ?? 20).toFixed(0)} · ${p.food ?? 0}/20</td>
           <td class="mono-cell">Lv ${p.xpLevel ?? 0}</td>
@@ -607,6 +641,15 @@
         </tr>
       `;
     }).join("");
+
+    adminPlayersBodyEl.querySelectorAll(".admin-player-avatar").forEach((imgEl) => {
+      const idx = Number(imgEl.getAttribute("data-player-idx"));
+      const fallback = makeFallbackAvatar(players[idx]?.name || "?");
+      imgEl.onerror = () => {
+        imgEl.onerror = null;
+        imgEl.src = fallback;
+      };
+    });
   }
 
   // Events

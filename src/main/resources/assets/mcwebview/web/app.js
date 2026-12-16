@@ -335,36 +335,80 @@
     return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
   }
 
-  function getAvatarEntry(uuid, name) {
-    const key = uuid || name;
-    let entry = state.avatarCache.get(key);
-    if (entry) return entry;
+  function buildAvatarUrl(uuid, name, rev) {
+    const params = [];
+    if (uuid) params.push("uuid=" + encodeURIComponent(uuid));
+    if (name) params.push("name=" + encodeURIComponent(name));
+    if (rev) params.push("v=" + encodeURIComponent(rev));
+    return "/api/avatar?" + params.join("&");
+  }
 
-    const fallbackSrc = makeFallbackAvatar(name);
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    entry = { img, loaded: false, failed: false, src: fallbackSrc };
+  function refreshAvatarSurfaces() {
+    state.renderCache.sidebar = "";
+    state.renderCache.activity = "";
+    state.renderCache.leaderboards = "";
+    if (state.data) {
+      renderSidebar(state.data);
+      updateSelectedPlayerCard();
+      if (state.sidebarTab === "feed") {
+        renderFeedPanel();
+      }
+    }
+  }
+
+  function loadAvatarIntoEntry(entry, url, rev) {
+    entry.loadingRev = rev || "";
+    const realImg = new Image();
+    realImg.onload = () => {
+      if (realImg.naturalWidth > 0) {
+        entry.img = realImg;
+        entry.loaded = true;
+        entry.failed = false;
+        entry.src = url;
+        entry.rev = rev || entry.rev;
+        refreshAvatarSurfaces();
+      }
+    };
+    realImg.onerror = () => {
+      entry.failed = true;
+    };
+    realImg.src = url;
+  }
+
+  function getAvatarEntry(uuid, name, rev) {
+    const cleanUuid = (uuid || "").trim().toLowerCase();
+    const hasUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanUuid)
+      || /^[0-9a-f]{32}$/i.test(cleanUuid);
+    const cleanName = (name || "").trim();
+    const effectiveRev = rev || (hasUuid ? (state.trackedPlayers.get(uuid)?.avatarRev || "") : "");
+    const key = hasUuid ? cleanUuid : ("name:" + cleanName.toLowerCase());
+
+    let entry = state.avatarCache.get(key);
+    if (entry) {
+      if (!state.demoMode && effectiveRev && effectiveRev !== entry.rev && effectiveRev !== entry.loadingRev && (hasUuid || cleanName)) {
+        loadAvatarIntoEntry(entry, buildAvatarUrl(hasUuid ? cleanUuid : "", cleanName, effectiveRev), effectiveRev);
+      }
+      return entry;
+    }
+
+    const fallbackSrc = makeFallbackAvatar(cleanName || "?");
+    const fallbackImg = new Image();
+    fallbackImg.src = fallbackSrc;
+    entry = {
+      img: fallbackImg,
+      loaded: false,
+      failed: false,
+      src: fallbackSrc,
+      fallbackSrc,
+      rev: "",
+      loadingRev: "",
+    };
     state.avatarCache.set(key, entry);
 
-    const cleanUuid = (uuid || "").replace(/-/g, "");
-    if (!state.demoMode && /^[0-9a-f]{32}$/i.test(cleanUuid)) {
-      const remoteUrl = `https://mc-heads.net/avatar/${cleanUuid}/48`;
-      img.onload = () => {
-        entry.loaded = true;
-        entry.src = remoteUrl;
-        state.renderCache.sidebar = "";
-        if (state.data) renderSidebar(state.data);
-      };
-      img.onerror = () => {
-        entry.failed = true;
-        img.src = fallbackSrc;
-      };
-      img.src = remoteUrl;
+    if (!state.demoMode && (hasUuid || cleanName)) {
+      loadAvatarIntoEntry(entry, buildAvatarUrl(hasUuid ? cleanUuid : "", cleanName, effectiveRev), effectiveRev);
     } else {
-      img.onload = () => {
-        entry.loaded = true;
-      };
-      img.src = fallbackSrc;
+      entry.loaded = true;
     }
     return entry;
   }
@@ -516,7 +560,7 @@
       activityEnabled: true,
       activity: [
         { id: 5, type: "chat", player: "Alex", uuid: "00000000-0000-0000-0000-000000000001", message: "Just finished the ice highway to the End portal!", timestamp: Date.now() - 18000 },
-        { id: 4, type: "advancement", player: "EnderScout", uuid: "", message: "EnderScout has made the advancement [Free the End]", timestamp: Date.now() - 95000 },
+        { id: 4, type: "advancement", player: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", message: "EnderScout has made the advancement [Free the End]", timestamp: Date.now() - 95000 },
         { id: 3, type: "death", player: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", message: "NetherRunner tried to swim in lava", dimension: "minecraft:the_nether", x: -35, y: 31, z: 60, timestamp: Date.now() - 210000 },
         { id: 2, type: "join", player: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003", message: "joined the server", timestamp: Date.now() - 420000 },
         { id: 1, type: "chat", player: "Steve", uuid: "00000000-0000-0000-0000-000000000002", message: "Iron farm is stocked if anyone needs blocks", timestamp: Date.now() - 780000 },
@@ -952,9 +996,10 @@
 
     const sig = items.length === 0
       ? `empty|${state.feedFilter}`
-      : `${state.feedFilter}|` + items.map((ev) =>
-          `${ev.id}|${ev.type}|${ev.player}|${ev.message}|${ev.dimension}|${ev.x}|${ev.y}|${ev.z}|${formatRelativeTime(ev.timestamp)}`
-        ).join(";");
+      : `${state.feedFilter}|` + items.map((ev) => {
+          const av = (ev.player || ev.uuid) ? getAvatarEntry(ev.uuid, ev.player || "Player").src : "";
+          return `${ev.id}|${ev.type}|${ev.player}|${ev.uuid || ""}|${av}|${ev.message}|${ev.dimension}|${ev.x}|${ev.y}|${ev.z}|${formatRelativeTime(ev.timestamp)}`;
+        }).join(";");
     if (sig === state.renderCache.activity) return;
     state.renderCache.activity = sig;
 
@@ -968,6 +1013,8 @@
       const card = document.createElement("div");
       card.className = "feed-item";
       const typeLabel = ev.type === "advancement" ? "Advancement" : (ev.type || "event");
+      const hasActor = Boolean(ev.player || ev.uuid);
+      const avatar = hasActor ? getAvatarEntry(ev.uuid, ev.player || "Player") : null;
       const bodyHtml = ev.type === "chat"
         ? `<span class="feed-player">${escapeHtml(ev.player || "Player")}:</span> ${escapeHtml(ev.message || "")}`
         : (ev.type === "join" || ev.type === "leave")
@@ -979,9 +1026,21 @@
           <span class="feed-badge"><span class="feed-dot ${escapeHtml(ev.type || "event")}"></span>${escapeHtml(typeLabel)}</span>
           <span class="feed-time">${formatRelativeTime(ev.timestamp)}</span>
         </div>
-        <div class="feed-body">${bodyHtml}</div>
+        <div class="feed-body">
+          ${avatar ? `<img class="feed-avatar" src="${avatar.src}" alt="" width="18" height="18">` : ""}
+          <span class="feed-body-text">${bodyHtml}</span>
+        </div>
         ${hasCoords ? `<button class="feed-coords-btn" type="button" title="Jump map to death location">${escapeHtml(getDimMeta(ev.dimension).short)} · ${Math.round(ev.x)}, ${Math.round(ev.y ?? 64)}, ${Math.round(ev.z)}</button>` : ""}
       `;
+      if (avatar) {
+        const avEl = card.querySelector(".feed-avatar");
+        if (avEl) {
+          avEl.onerror = () => {
+            avEl.onerror = null;
+            avEl.src = avatar.fallbackSrc;
+          };
+        }
+      }
       if (hasCoords) {
         card.querySelector(".feed-coords-btn").addEventListener("click", () => {
           state.following = false;
@@ -1003,7 +1062,10 @@
 
     const sig = entries.length === 0
       ? `empty|${metric}`
-      : `${metric}|` + entries.map((e) => `${e.name}|${e.value}|${e.online ? 1 : 0}`).join(";");
+      : `${metric}|` + entries.map((e) => {
+          const av = getAvatarEntry(e.uuid, e.name || "Unknown").src;
+          return `${e.uuid || ""}|${e.name}|${av}|${e.value}|${e.online ? 1 : 0}`;
+        }).join(";");
     if (sig === state.renderCache.leaderboards) return;
     state.renderCache.leaderboards = sig;
 
@@ -1023,17 +1085,26 @@
         : metric === "distance"
           ? formatDistance(val)
           : `${val.toLocaleString()} ${val === 1 ? "death" : "deaths"}`;
+      const avatar = getAvatarEntry(entry.uuid, entry.name || "Unknown");
       const row = document.createElement("div");
       row.className = "lb-row";
       row.innerHTML = `
         <div class="lb-fill" style="width:${pct}%"></div>
         <span class="lb-rank ${rank <= 3 ? `top-${rank}` : ""}">#${rank}</span>
         <span class="lb-name-wrap">
+          <img class="lb-avatar" src="${avatar.src}" alt="" width="20" height="20">
           <span class="lb-name">${escapeHtml(entry.name || "Unknown")}</span>
           ${entry.online ? '<span class="lb-online-dot" title="Online now"></span>' : ""}
         </span>
         <span class="lb-val">${escapeHtml(formatted)}</span>
       `;
+      const avEl = row.querySelector(".lb-avatar");
+      if (avEl) {
+        avEl.onerror = () => {
+          avEl.onerror = null;
+          avEl.src = avatar.fallbackSrc;
+        };
+      }
       leaderboardListEl.appendChild(row);
     });
     leaderboardListEl.scrollTop = prevScroll;
@@ -1197,7 +1268,7 @@
       : filtered.length === 0
         ? `nomatch|${query}`
         : `${state.activeDimension}|${state.selectedUuid || ""}|` + filtered.map((p) => {
-            const avatar = getAvatarEntry(p.uuid, p.name);
+            const avatar = getAvatarEntry(p.uuid, p.name, p.avatarRev);
             const vb = formatVoiceBadge(p.voice);
             return `${p.uuid}|${p.name}|${p.dimension}|${Math.round(p.x)},${Math.round(p.y)},${Math.round(p.z)}|${p.ping ?? 0}|${avatar.src}|${vb ? vb.cls + ":" + vb.text : ""}`;
           }).join(";");
@@ -1226,7 +1297,7 @@
     playerListEl.innerHTML = "";
     for (const p of filtered) {
       const meta = getDimMeta(p.dimension);
-      const avatar = getAvatarEntry(p.uuid, p.name);
+      const avatar = getAvatarEntry(p.uuid, p.name, p.avatarRev);
       const vb = formatVoiceBadge(p.voice);
       const row = document.createElement("button");
       row.type = "button";
@@ -1245,6 +1316,13 @@
           ${vb ? `<div class="row-voice-wrap"><span class="${vb.cls}">${escapeHtml(vb.text)}</span></div>` : ""}
         </div>
       `;
+      const avEl = row.querySelector(".row-avatar");
+      if (avEl) {
+        avEl.onerror = () => {
+          avEl.onerror = null;
+          avEl.src = avatar.fallbackSrc;
+        };
+      }
       row.addEventListener("click", () => {
         focusPlayer(p.uuid, true);
         closeSidebarOnMobile();
@@ -1661,8 +1739,12 @@
     }
 
     const meta = getDimMeta(p.dimension);
-    const avatar = getAvatarEntry(p.uuid, p.name);
+    const avatar = getAvatarEntry(p.uuid, p.name, p.avatarRev);
     playerCardEl.classList.remove("hidden");
+    cardAvatarEl.onerror = () => {
+      cardAvatarEl.onerror = null;
+      cardAvatarEl.src = avatar.fallbackSrc;
+    };
     cardAvatarEl.src = avatar.src;
     cardNameEl.textContent = p.name;
     cardGamemodeEl.textContent = p.gamemode || "survival";
@@ -2765,7 +2847,7 @@
 
       // Avatar head clipped to rounded square
       const size = radius * 2;
-      const avatar = getAvatarEntry(p.uuid, p.name);
+      const avatar = getAvatarEntry(p.uuid, p.name, p.avatarRev);
       ctx.save();
       roundRectPath(ctx, -radius, -radius, size, size, 6);
       ctx.clip();

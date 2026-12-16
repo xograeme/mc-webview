@@ -39,6 +39,17 @@ public final class ServerStateSnapshotter {
         PinStore pinStore,
         ActivityTracker activityTracker
     ) {
+        capture(server, config, tileManager, pinStore, activityTracker, null);
+    }
+
+    public void capture(
+        MinecraftServer server,
+        WebViewConfig config,
+        TerrainTileManager tileManager,
+        PinStore pinStore,
+        ActivityTracker activityTracker,
+        PlayerAvatarManager avatarManager
+    ) {
         JsonObject root = new JsonObject();
 
         String rawMotd = server.getServerMotd();
@@ -92,8 +103,16 @@ public final class ServerStateSnapshotter {
                 continue;
             }
             JsonObject pObj = new JsonObject();
+            String uuidStr = player.getUuidAsString();
             pObj.addProperty("name", player.getName().getString());
-            pObj.addProperty("uuid", player.getUuidAsString());
+            pObj.addProperty("uuid", uuidStr);
+            if (avatarManager != null) {
+                avatarManager.observePlayer(player);
+                String avatarRev = avatarManager.getAvatarHash(uuidStr);
+                if (avatarRev != null) {
+                    pObj.addProperty("avatarRev", avatarRev);
+                }
+            }
             pObj.addProperty("x", round1(player.getX()));
             pObj.addProperty("y", round1(player.getY()));
             pObj.addProperty("z", round1(player.getZ()));
