@@ -19,6 +19,7 @@ import net.minecraft.util.math.ChunkPos;
 import net.minecraft.world.Heightmap;
 import net.minecraft.world.World;
 import net.minecraft.world.biome.Biome;
+import net.minecraft.world.biome.BiomeEffects;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.ChunkStatus;
 import net.minecraft.world.chunk.WorldChunk;
@@ -35,6 +36,8 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.RecordComponent;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -46,6 +49,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -85,8 +89,43 @@ public final class TerrainTileManager {
     private static final int MAX_QUEUE_SIZE = 262_144;
     private static final long FLUSH_INTERVAL_MS = 5_000L;
     private static final short VOID_HEIGHT = Short.MIN_VALUE;
+    // Top 2 bits of baseColors entries: bit 31 = opaque, bit 30 = skip hillshading (also naturally set on 0xFF disk PNG pixels)
+    private static final int FLAG_OPAQUE = 1 << 31;
     private static final int FLAG_NO_SHADE = 1 << 30;
     private static final int META_MAGIC = 0x4D575631;
+    private static final int DEFAULT_WATER_COLOR = 0x3F76E4;
+    private static final Field BIOME_WEATHER_FIELD;
+    private static final Field WEATHER_DOWNFALL_FIELD;
+
+    static {
+        Field weatherField = null;
+        Field downfallField = null;
+        try {
+            for (Field f : Biome.class.getDeclaredFields()) {
+                Class<?> type = f.getType();
+                if (!type.isRecord() || type == BiomeEffects.class) {
+                    continue;
+                }
+                RecordComponent[] comps = type.getRecordComponents();
+                if (comps != null && comps.length == 4
+                    && comps[0].getType() == boolean.class
+                    && comps[1].getType() == float.class
+                    && comps[2].getType() == Biome.TemperatureModifier.class
+                    && comps[3].getType() == float.class) {
+                    f.setAccessible(true);
+                    Field df = type.getDeclaredField(comps[3].getName());
+                    df.setAccessible(true);
+                    weatherField = f;
+                    downfallField = df;
+                    break;
+                }
+            }
+        } catch (ReflectiveOperationException | SecurityException e) {
+            LOGGER.warn("Could not bind Biome weather downfall field; falling back to precipitation estimate", e);
+        }
+        BIOME_WEATHER_FIELD = weatherField;
+        WEATHER_DOWNFALL_FIELD = downfallField;
+    }
     private static final Pattern REGION_FILE_PATTERN = Pattern.compile("^r\\.(-?\\d+)\\.(-?\\d+)\\.png$");
     private static final Pattern MCA_FILE_PATTERN = Pattern.compile("^r\\.(-?\\d+)\\.(-?\\d+)\\.mca$");
 
@@ -655,19 +694,19 @@ public final class TerrainTileManager {
             if (!state.isAir()) {
                 if (state.getFluidState().isIn(FluidTags.WATER)) {
                     int waterColor = computeWaterColor(world, chunk, pos, worldX, y, worldZ, bottomY);
-                    colors[idx] = 0xFF000000 | FLAG_NO_SHADE | waterColor;
+                    colors[idx] = FLAG_OPAQUE | FLAG_NO_SHADE | waterColor;
                     heights[idx] = clampShort(y);
                     return;
                 }
                 if (state.getFluidState().isIn(FluidTags.LAVA)) {
-                    colors[idx] = 0xFF000000 | FLAG_NO_SHADE | 0xE85D1A;
+                    colors[idx] = FLAG_OPAQUE | FLAG_NO_SHADE | 0xE85D1A;
                     heights[idx] = clampShort(y);
                     return;
                 }
                 MapColor mapColor = state.getMapColor(world, pos);
                 if (mapColor != MapColor.CLEAR) {
-                    int rgb = resolveBlockColor(world, pos, state, mapColor, worldX, worldZ);
-                    colors[idx] = 0xFF000000 | rgb;
+                    int rgb = resolveBlockColor(world, pos, state, mapColor);
+                    colors[idx] = FLAG_OPAQUE | rgb;
                     heights[idx] = clampShort(y);
                     return;
                 }
@@ -706,26 +745,26 @@ public final class TerrainTileManager {
                 if (isOpen || isLava) {
                     foundCavern = true;
                     if (isLava) {
-                        colors[idx] = 0xFF000000 | FLAG_NO_SHADE | 0xE85D1A;
+                        colors[idx] = FLAG_OPAQUE | FLAG_NO_SHADE | 0xE85D1A;
                         heights[idx] = clampShort(y);
                         return;
                     }
                 }
             } else {
                 if (isLava) {
-                    colors[idx] = 0xFF000000 | FLAG_NO_SHADE | 0xE85D1A;
+                    colors[idx] = FLAG_OPAQUE | FLAG_NO_SHADE | 0xE85D1A;
                     heights[idx] = clampShort(y);
                     return;
                 }
                 if (isWater) {
-                    colors[idx] = 0xFF000000 | FLAG_NO_SHADE | 0x2F78B5;
+                    colors[idx] = FLAG_OPAQUE | FLAG_NO_SHADE | 0x2F78B5;
                     heights[idx] = clampShort(y);
                     return;
                 }
                 if (!isOpen) {
                     MapColor mapColor = state.getMapColor(world, pos);
                     if (mapColor != MapColor.CLEAR) {
-                        colors[idx] = 0xFF000000 | (mapColor.color & 0xFFFFFF);
+                        colors[idx] = FLAG_OPAQUE | (mapColor.color & 0xFFFFFF);
                         heights[idx] = clampShort(y);
                         return;
                     }
@@ -735,7 +774,7 @@ public final class TerrainTileManager {
         }
 
         // Solid rock column from roof to bedrock -> subdued wall tone so caverns & lava pop
-        colors[idx] = 0xFF000000 | FLAG_NO_SHADE | 0x2A1415;
+        colors[idx] = FLAG_OPAQUE | FLAG_NO_SHADE | 0x2A1415;
         heights[idx] = clampShort(startY);
     }
 
@@ -743,9 +782,7 @@ public final class TerrainTileManager {
         ServerWorld world,
         BlockPos pos,
         BlockState state,
-        MapColor mapColor,
-        int worldX,
-        int worldZ
+        MapColor mapColor
     ) {
         if (state.isOf(Blocks.GRASS_BLOCK)
             || state.isOf(Blocks.SHORT_GRASS)
@@ -754,7 +791,19 @@ public final class TerrainTileManager {
             || state.isOf(Blocks.LARGE_FERN)
             || state.isOf(Blocks.SUGAR_CANE)) {
             Biome biome = world.getBiome(pos).value();
-            return biome.getGrassColorAt(worldX, worldZ) & 0xFFFFFF;
+            BiomeEffects effects = biome.getEffects();
+            return computeGrassTint(
+                effects.grassColor(),
+                biome.getTemperature(),
+                getBiomeDownfall(biome),
+                effects.grassColorModifier()
+            );
+        }
+        if (state.isOf(Blocks.SPRUCE_LEAVES)) {
+            return 0x619961;
+        }
+        if (state.isOf(Blocks.BIRCH_LEAVES)) {
+            return 0x80A755;
         }
         if ((state.isIn(BlockTags.LEAVES)
             && !state.isOf(Blocks.CHERRY_LEAVES)
@@ -763,9 +812,97 @@ public final class TerrainTileManager {
             || state.isOf(Blocks.VINE)
             || state.isOf(Blocks.LILY_PAD)) {
             Biome biome = world.getBiome(pos).value();
-            return biome.getFoliageColor() & 0xFFFFFF;
+            return computeFoliageTint(
+                biome.getEffects().foliageColor(),
+                biome.getTemperature(),
+                getBiomeDownfall(biome)
+            );
         }
         return mapColor.color & 0xFFFFFF;
+    }
+
+    /**
+     * Server-safe biome grass tint (avoids GrassColors.colorMap which stays all-zeros on dedicated servers).
+     */
+    public static int computeGrassTint(
+        Optional<Integer> explicitColor,
+        float temperature,
+        float downfall,
+        BiomeEffects.GrassColorModifier modifier
+    ) {
+        int rgb = (explicitColor != null && explicitColor.isPresent())
+            ? (explicitColor.get() & 0xFFFFFF)
+            : bilerpColor(0x80B497, 0xBFB755, 0x79C05A, 0x48B518, temperature, downfall);
+        if (modifier == BiomeEffects.GrassColorModifier.DARK_FOREST) {
+            return ((rgb & 0xFEFEFE) + 0x28340A) >> 1;
+        }
+        if (modifier == BiomeEffects.GrassColorModifier.SWAMP) {
+            return 0x6A7039;
+        }
+        return rgb;
+    }
+
+    /**
+     * Server-safe biome foliage tint (avoids FoliageColors.colorMap which stays all-zeros on dedicated servers).
+     */
+    public static int computeFoliageTint(
+        Optional<Integer> explicitColor,
+        float temperature,
+        float downfall
+    ) {
+        if (explicitColor != null && explicitColor.isPresent()) {
+            return explicitColor.get() & 0xFFFFFF;
+        }
+        return bilerpColor(0x60A17B, 0xAEA42A, 0x59AE30, 0x1FBF00, temperature, downfall);
+    }
+
+    private static float getBiomeDownfall(Biome biome) {
+        if (BIOME_WEATHER_FIELD != null && WEATHER_DOWNFALL_FIELD != null) {
+            try {
+                Object weather = BIOME_WEATHER_FIELD.get(biome);
+                if (weather != null) {
+                    return WEATHER_DOWNFALL_FIELD.getFloat(weather);
+                }
+            } catch (IllegalAccessException ignored) {
+                // fall through to precipitation estimate
+            }
+        }
+        return biome.hasPrecipitation() ? 0.5f : 0.0f;
+    }
+
+    private static int bilerpColor(int cold, int arid, int temperate, int lush, float temperature, float downfall) {
+        double t = clampUnit(temperature);
+        double d = clampUnit(downfall);
+        double w00 = (1.0 - t) * (1.0 - d);
+        double w10 = t * (1.0 - d);
+        double w01 = (1.0 - t) * d;
+        double w11 = t * d;
+        int r = clampByte((int) Math.round(
+            ((cold >> 16) & 0xFF) * w00
+            + ((arid >> 16) & 0xFF) * w10
+            + ((temperate >> 16) & 0xFF) * w01
+            + ((lush >> 16) & 0xFF) * w11
+        ));
+        int g = clampByte((int) Math.round(
+            ((cold >> 8) & 0xFF) * w00
+            + ((arid >> 8) & 0xFF) * w10
+            + ((temperate >> 8) & 0xFF) * w01
+            + ((lush >> 8) & 0xFF) * w11
+        ));
+        int b = clampByte((int) Math.round(
+            (cold & 0xFF) * w00
+            + (arid & 0xFF) * w10
+            + (temperate & 0xFF) * w01
+            + (lush & 0xFF) * w11
+        ));
+        return (r << 16) | (g << 8) | b;
+    }
+
+    private static double clampUnit(float v) {
+        if (Float.isNaN(v)) {
+            return 0.5;
+        }
+        return Math.max(0.0, Math.min(1.0, v));
     }
 
     private int computeWaterColor(
@@ -777,7 +914,8 @@ public final class TerrainTileManager {
         int worldZ,
         int bottomY
     ) {
-        int waterTint = world.getBiome(pos).value().getWaterColor() & 0xFFFFFF;
+        int rawWater = world.getBiome(pos).value().getEffects().waterColor() & 0xFFFFFF;
+        int waterTint = (rawWater > 0) ? rawWater : DEFAULT_WATER_COLOR;
         int depth = 1;
         int floorRgb = 0x2A6699;
         int minScanY = Math.max(bottomY, surfaceY - 24);
@@ -864,9 +1002,12 @@ public final class TerrainTileManager {
             for (int px = basePx; px <= maxPx; px++) {
                 int idx = rowOffset + px;
                 int raw = region.baseColors[idx];
-                if ((raw & 0xFF000000) == 0) {
-                    region.imagePixels[idx] = 0;
-                    region.elevationPixels[idx] = 0;
+                boolean inChunk = px < basePx + 16 && pz < basePz + 16;
+                if ((raw & FLAG_OPAQUE) == 0) {
+                    if (inChunk) {
+                        region.imagePixels[idx] = 0;
+                        region.elevationPixels[idx] = 0;
+                    }
                     continue;
                 }
 
@@ -890,7 +1031,7 @@ public final class TerrainTileManager {
                         elevRgb = applyShade(elevRgb, 0.55);
                     }
                     region.elevationPixels[idx] = 0xFF000000 | elevRgb;
-                } else {
+                } else if (inChunk) {
                     region.elevationPixels[idx] = 0;
                 }
 
