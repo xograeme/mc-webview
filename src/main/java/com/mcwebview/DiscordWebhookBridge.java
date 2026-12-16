@@ -1,0 +1,334 @@
+package com.mcwebview;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+public final class DiscordWebhookBridge {
+    private static final Logger LOGGER = LoggerFactory.getLogger(McWebViewMod.MOD_ID);
+    private static final Gson GSON = new GsonBuilder().create();
+    private static final Pattern FORMATTING_CODES = Pattern.compile("§[0-9a-fk-orA-FK-OR]");
+    private static final int MAX_QUEUE_CAPACITY = 64;
+    private static final long MIN_INTERVAL_MS = 1200L;
+    private static final long MAX_RETRY_AFTER_MS = 10_000L;
+
+    private static final List<String> ALLOWED_PREFIXES = List.of(
+        "https://discord.com/api/webhooks/",
+        "https://discordapp.com/api/webhooks/",
+        "https://ptb.discord.com/api/webhooks/",
+        "https://canary.discord.com/api/webhooks/"
+    );
+
+    private final boolean allowLocalTestUrl;
+    private final LinkedBlockingQueue<String> queue = new LinkedBlockingQueue<>(MAX_QUEUE_CAPACITY);
+    private final HttpClient httpClient = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(5))
+        .build();
+
+    private volatile WebViewConfig config;
+    private volatile boolean running = false;
+    private Thread workerThread;
+
+    public DiscordWebhookBridge() {
+        this(false);
+    }
+
+    public DiscordWebhookBridge(boolean allowLocalTestUrl) {
+        this.allowLocalTestUrl = allowLocalTestUrl;
+    }
+
+    public static boolean isValidWebhookUrl(String url) {
+        return isValidWebhookUrl(url, false);
+    }
+
+    static boolean isValidWebhookUrl(String url, boolean allowLocalTestUrl) {
+        if (url == null || url.isBlank()) {
+            return false;
+        }
+        String trimmed = url.trim();
+        for (String prefix : ALLOWED_PREFIXES) {
+            if (trimmed.startsWith(prefix) && trimmed.length() > prefix.length()) {
+                return true;
+            }
+        }
+        return allowLocalTestUrl && (trimmed.startsWith("http://127.0.0.1:") || trimmed.startsWith("http://localhost:"));
+    }
+
+    public synchronized void start(WebViewConfig config) {
+        stop();
+        this.config = config;
+        this.running = true;
+        this.workerThread = new Thread(this::runWorkerLoop, "mc-webview-discord");
+        this.workerThread.setDaemon(true);
+        this.workerThread.start();
+    }
+
+    public void updateConfig(WebViewConfig config) {
+        this.config = config;
+    }
+
+    public synchronized void stop() {
+        this.running = false;
+        if (workerThread != null) {
+            workerThread.interrupt();
+            try {
+                workerThread.join(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            workerThread = null;
+        }
+        queue.clear();
+    }
+
+    public boolean isConfigured() {
+        WebViewConfig cfg = this.config;
+        return cfg != null && isValidWebhookUrl(cfg.discordWebhookUrl, allowLocalTestUrl);
+    }
+
+    public void sendServerLifecycle(String serverName, boolean started) {
+        WebViewConfig cfg = this.config;
+        if (cfg == null || !cfg.discordSendServerLifecycle || !isConfigured()) {
+            return;
+        }
+        String title = started ? "Server Online" : "Server Stopping";
+        String desc = cleanText(serverName, 80) + (started ? " is now online." : " is shutting down.");
+        enqueuePayload(buildEmbedPayload(title, desc, started ? 0x22C55E : 0x64748B, null, cfg.publicUrl));
+    }
+
+    public void sendChat(String playerName, String uuid, String message) {
+        WebViewConfig cfg = this.config;
+        if (cfg == null || !cfg.discordSendChat || !isConfigured()) {
+            return;
+        }
+        String cleanName = cleanText(playerName, 48);
+        String cleanMsg = cleanText(message, 500);
+        if (cleanName.isEmpty() || cleanMsg.isEmpty()) {
+            return;
+        }
+        JsonObject root = basePayload();
+        root.addProperty("username", cleanName);
+        String avatar = avatarUrl(uuid);
+        if (avatar != null) {
+            root.addProperty("avatar_url", avatar);
+        }
+        root.addProperty("content", cleanMsg);
+        enqueuePayload(GSON.toJson(root));
+    }
+
+    public void sendJoinLeave(String playerName, String uuid, boolean joined, int onlineCount, int maxPlayers) {
+        WebViewConfig cfg = this.config;
+        if (cfg == null || !cfg.discordSendJoinLeave || !isConfigured()) {
+            return;
+        }
+        String cleanName = cleanText(playerName, 48);
+        String desc = "**" + cleanName + "** " + (joined ? "joined" : "left") + " the server (" + onlineCount + "/" + maxPlayers + " online)";
+        enqueuePayload(buildEmbedPayload(null, desc, joined ? 0x22C55E : 0x64748B, avatarUrl(uuid), null));
+    }
+
+    public void sendDeath(String playerName, String uuid, String deathMessage, String dimension, int x, int y, int z) {
+        WebViewConfig cfg = this.config;
+        if (cfg == null || !cfg.discordSendDeaths || !isConfigured()) {
+            return;
+        }
+        String cleanMsg = cleanText(deathMessage, 256);
+        String footer = formatDimension(dimension) + " · " + x + ", " + y + ", " + z;
+        enqueuePayload(buildEmbedPayload("Player Death", cleanMsg, 0xEF4444, avatarUrl(uuid), null, footer));
+    }
+
+    public void sendAdvancement(String message) {
+        WebViewConfig cfg = this.config;
+        if (cfg == null || !cfg.discordSendAdvancements || !isConfigured()) {
+            return;
+        }
+        String cleanMsg = cleanText(message, 256);
+        if (!cleanMsg.isEmpty()) {
+            enqueuePayload(buildEmbedPayload("Advancement", cleanMsg, 0xF59E0B, null, null));
+        }
+    }
+
+    public void sendPinCreated(PinStore.Pin pin) {
+        WebViewConfig cfg = this.config;
+        if (cfg == null || !cfg.discordSendPins || pin == null || !isConfigured()) {
+            return;
+        }
+        StringBuilder desc = new StringBuilder();
+        desc.append("**").append(cleanText(pin.name(), 48)).append("** (`").append(pin.category()).append("`)\n");
+        desc.append(formatDimension(pin.dimension())).append(" · `").append(pin.x()).append(", ").append(pin.y()).append(", ").append(pin.z()).append("`");
+        if (pin.note() != null && !pin.note().isBlank()) {
+            desc.append("\n").append(cleanText(pin.note(), 160));
+        }
+        int color = parseHexColor(pin.color(), 0x38BDF8);
+        enqueuePayload(buildEmbedPayload("New Waypoint Pin", desc.toString(), color, null, cfg.publicUrl, "Created by " + cleanText(pin.createdBy(), 32)));
+    }
+
+    public boolean sendTestMessage(String serverName) {
+        if (!isConfigured()) {
+            return false;
+        }
+        WebViewConfig cfg = this.config;
+        String desc = "Discord webhook connected for **" + cleanText(serverName, 80) + "**.";
+        return enqueuePayload(buildEmbedPayload("MC WebView Test", desc, 0x38BDF8, null, cfg != null ? cfg.publicUrl : null));
+    }
+
+    static String buildEmbedPayload(String title, String description, int color, String thumbnailUrl, String url) {
+        return buildEmbedPayload(title, description, color, thumbnailUrl, url, null);
+    }
+
+    static String buildEmbedPayload(String title, String description, int color, String thumbnailUrl, String url, String footerText) {
+        JsonObject root = basePayload();
+        JsonObject embed = new JsonObject();
+        if (title != null && !title.isBlank()) {
+            embed.addProperty("title", title);
+        }
+        if (description != null && !description.isBlank()) {
+            embed.addProperty("description", description);
+        }
+        if (url != null && !url.isBlank()) {
+            embed.addProperty("url", url);
+        }
+        embed.addProperty("color", color);
+        embed.addProperty("timestamp", Instant.now().toString());
+        if (thumbnailUrl != null) {
+            JsonObject thumb = new JsonObject();
+            thumb.addProperty("url", thumbnailUrl);
+            embed.add("thumbnail", thumb);
+        }
+        if (footerText != null && !footerText.isBlank()) {
+            JsonObject footer = new JsonObject();
+            footer.addProperty("text", footerText);
+            embed.add("footer", footer);
+        }
+        JsonArray embeds = new JsonArray();
+        embeds.add(embed);
+        root.add("embeds", embeds);
+        return GSON.toJson(root);
+    }
+
+    private static JsonObject basePayload() {
+        JsonObject root = new JsonObject();
+        JsonObject allowedMentions = new JsonObject();
+        allowedMentions.add("parse", new JsonArray());
+        root.add("allowed_mentions", allowedMentions);
+        return root;
+    }
+
+    private boolean enqueuePayload(String json) {
+        if (!running || !isConfigured()) {
+            return false;
+        }
+        if (!queue.offer(json)) {
+            queue.poll();
+            return queue.offer(json);
+        }
+        return true;
+    }
+
+    private void runWorkerLoop() {
+        while (running) {
+            try {
+                String payload = queue.poll(500, TimeUnit.MILLISECONDS);
+                if (payload == null) {
+                    continue;
+                }
+                postToDiscord(payload);
+                Thread.sleep(MIN_INTERVAL_MS);
+            } catch (InterruptedException e) {
+                if (!running) {
+                    break;
+                }
+                Thread.currentThread().interrupt();
+            } catch (Exception e) {
+                LOGGER.warn("Unexpected error in Discord webhook worker: {}", e.getMessage());
+            }
+        }
+    }
+
+    private void postToDiscord(String payload) throws InterruptedException {
+        WebViewConfig cfg = this.config;
+        if (cfg == null || !isValidWebhookUrl(cfg.discordWebhookUrl, allowLocalTestUrl)) {
+            return;
+        }
+        try {
+            HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(cfg.discordWebhookUrl))
+                .timeout(Duration.ofSeconds(8))
+                .header("Content-Type", "application/json")
+                .header("User-Agent", "MC-WebView/1.6.0")
+                .POST(HttpRequest.BodyPublishers.ofString(payload))
+                .build();
+
+            HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (res.statusCode() == 429) {
+                long waitMs = parseRetryAfterMs(res);
+                Thread.sleep(waitMs);
+                httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            } else if (res.statusCode() < 200 || res.statusCode() >= 300) {
+                LOGGER.warn("Discord webhook returned HTTP {}", res.statusCode());
+            }
+        } catch (InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            LOGGER.warn("Failed sending Discord webhook: {}", e.getMessage());
+        }
+    }
+
+    private static long parseRetryAfterMs(HttpResponse<String> res) {
+        String header = res.headers().firstValue("Retry-After").orElse("2");
+        try {
+            double sec = Double.parseDouble(header.trim());
+            long ms = (long) Math.ceil(sec * 1000.0);
+            return Math.max(500L, Math.min(MAX_RETRY_AFTER_MS, ms));
+        } catch (NumberFormatException e) {
+            return 2000L;
+        }
+    }
+
+    private static String avatarUrl(String uuid) {
+        if (uuid == null || uuid.isBlank()) {
+            return null;
+        }
+        String clean = uuid.replace("-", "").trim();
+        return clean.length() == 32 ? "https://mc-heads.net/avatar/" + clean + "/64" : null;
+    }
+
+    private static String formatDimension(String dim) {
+        if ("minecraft:overworld".equals(dim)) return "Overworld";
+        if ("minecraft:the_nether".equals(dim)) return "The Nether";
+        if ("minecraft:the_end".equals(dim)) return "The End";
+        return dim == null ? "Unknown" : dim;
+    }
+
+    private static int parseHexColor(String hex, int fallback) {
+        if (hex == null || !hex.startsWith("#") || hex.length() != 7) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(hex.substring(1), 16);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static String cleanText(String text, int maxLen) {
+        if (text == null) {
+            return "";
+        }
+        String stripped = FORMATTING_CODES.matcher(text).replaceAll("").trim();
+        return stripped.length() <= maxLen ? stripped : stripped.substring(0, maxLen);
+    }
+}

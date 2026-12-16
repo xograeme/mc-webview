@@ -146,6 +146,7 @@ public final class ServerOpsTracker {
         render.addProperty("queuedChunks", tileManager != null ? tileManager.getQueuedChunkCount() : 0);
         render.addProperty("renderedTotal", tileManager != null ? tileManager.getChunksRenderedTotal() : 0);
         root.add("render", render);
+        root.addProperty("discordConfigured", config != null && DiscordWebhookBridge.isValidWebhookUrl(config.discordWebhookUrl));
 
         root.add("loadedChunks", getLoadedChunksJson(optionalDim));
         return root;

@@ -35,6 +35,7 @@ public final class McWebViewMod implements ModInitializer {
     private PinStore pinStore;
     private ActivityTracker activityTracker;
     private ServerOpsTracker opsTracker;
+    private DiscordWebhookBridge discordBridge;
     private WebViewHttpServer httpServer;
     private int tickCounter = 0;
 
@@ -47,7 +48,8 @@ public final class McWebViewMod implements ModInitializer {
         this.pinStore = new PinStore();
         this.activityTracker = new ActivityTracker();
         this.opsTracker = new ServerOpsTracker();
-        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore, opsTracker);
+        this.discordBridge = new DiscordWebhookBridge();
+        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore, opsTracker, discordBridge);
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             this.config = WebViewConfig.load(getConfigPath());
@@ -56,6 +58,7 @@ public final class McWebViewMod implements ModInitializer {
             pinStore.start(server);
             activityTracker.start(server);
             opsTracker.start(server);
+            discordBridge.start(this.config);
             httpServer.setMinecraftServer(server);
             snapshotter.capture(server, this.config, tileManager, pinStore, activityTracker);
             try {
@@ -68,47 +71,84 @@ public final class McWebViewMod implements ModInitializer {
                     e
                 );
             }
+            discordBridge.sendServerLifecycle(resolveServerName(server), true);
         });
 
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            discordBridge.sendServerLifecycle(resolveServerName(server), false);
             httpServer.setMinecraftServer(null);
             httpServer.stop();
             tileManager.stop();
             pinStore.stop();
             activityTracker.stop();
             opsTracker.stop();
+            discordBridge.stop();
             LOGGER.info("MC WebView HTTP server and terrain renderer stopped.");
         });
 
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            ServerPlayerEntity player = handler.getPlayer();
             if (config.enableActivityFeed) {
-                activityTracker.recordJoin(handler.getPlayer());
+                activityTracker.recordJoin(player);
             }
+            discordBridge.sendJoinLeave(
+                player.getName().getString(),
+                player.getUuidAsString(),
+                true,
+                server.getCurrentPlayerCount(),
+                server.getMaxPlayerCount()
+            );
         });
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            ServerPlayerEntity player = handler.getPlayer();
             if (config.enableActivityFeed) {
-                activityTracker.recordLeave(handler.getPlayer());
+                activityTracker.recordLeave(player);
             }
+            discordBridge.sendJoinLeave(
+                player.getName().getString(),
+                player.getUuidAsString(),
+                false,
+                Math.max(0, server.getCurrentPlayerCount() - 1),
+                server.getMaxPlayerCount()
+            );
         });
 
         ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {
+            String content = message.getContent().getString();
             if (config.enableActivityFeed) {
-                activityTracker.recordChat(sender, message.getContent().getString());
+                activityTracker.recordChat(sender, content);
             }
+            discordBridge.sendChat(sender.getName().getString(), sender.getUuidAsString(), content);
         });
 
         ServerMessageEvents.GAME_MESSAGE.register((server, message, overlay) -> {
-            if (config.enableActivityFeed && !overlay
+            if (!overlay
                 && message.getContent() instanceof TranslatableTextContent translatable
                 && translatable.getKey().startsWith("chat.type.advancement.")) {
-                activityTracker.recordAdvancement(message);
+                if (config.enableActivityFeed) {
+                    activityTracker.recordAdvancement(message);
+                }
+                discordBridge.sendAdvancement(message.getString());
             }
         });
 
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, damageSource) -> {
-            if (config.enableActivityFeed && entity instanceof ServerPlayerEntity player) {
-                activityTracker.recordDeath(player, damageSource.getDeathMessage(player).getString());
+            if (entity instanceof ServerPlayerEntity player) {
+                String deathMsg = damageSource.getDeathMessage(player).getString();
+                if (config.enableActivityFeed) {
+                    activityTracker.recordDeath(player, deathMsg);
+                }
+                BlockPos pos = player.getBlockPos();
+                discordBridge.sendDeath(
+                    player.getName().getString(),
+                    player.getUuidAsString(),
+                    deathMsg,
+                    player.getEntityWorld().getRegistryKey().getValue().toString(),
+                    pos.getX(),
+                    pos.getY(),
+                    pos.getZ()
+                );
             }
         });
 
@@ -142,12 +182,14 @@ public final class McWebViewMod implements ModInitializer {
                             + " (" + tileManager.getTotalTileCount() + " region tiles, "
                             + tileManager.getQueuedChunkCount() + " chunks queued)"
                             + " | Pins: " + pinStore.size()
+                            + " | Discord: " + (discordBridge.isConfigured() ? "ON" : "OFF")
                         : "MC WebView HTTP server is NOT running (check server logs).";
                     ctx.getSource().sendFeedback(() -> Text.literal(status), false);
                     return 1;
                 }))
                 .then(CommandManager.literal("reload").executes(ctx -> {
                     this.config = WebViewConfig.load(getConfigPath());
+                    discordBridge.updateConfig(this.config);
                     snapshotter.capture(ctx.getSource().getServer(), this.config, tileManager, pinStore, activityTracker);
                     try {
                         httpServer.start(this.config);
@@ -162,6 +204,18 @@ public final class McWebViewMod implements ModInitializer {
                         return 0;
                     }
                 }))
+                .then(CommandManager.literal("discord")
+                    .then(CommandManager.literal("test").executes(ctx -> {
+                        if (!discordBridge.sendTestMessage(resolveServerName(ctx.getSource().getServer()))) {
+                            ctx.getSource().sendError(Text.literal(
+                                "Discord webhook URL is not configured or invalid in config/mcwebview.json."
+                            ));
+                            return 0;
+                        }
+                        ctx.getSource().sendFeedback(() -> Text.literal("Queued test embed to Discord webhook."), true);
+                        return 1;
+                    }))
+                )
                 .then(CommandManager.literal("render")
                     .executes(ctx -> startRadiusRender(ctx.getSource(), 16))
                     .then(CommandManager.literal("world").executes(ctx -> startWorldRender(ctx.getSource())))
@@ -262,6 +316,7 @@ public final class McWebViewMod implements ModInitializer {
                 createdBy,
                 config.maxPins
             );
+            discordBridge.sendPinCreated(created);
             source.sendFeedback(
                 () -> Text.literal(
                     "Added " + created.category() + " pin '" + created.name() + "' at ("
@@ -380,6 +435,14 @@ public final class McWebViewMod implements ModInitializer {
             true
         );
         return 1;
+    }
+
+    private String resolveServerName(net.minecraft.server.MinecraftServer server) {
+        if (config != null && !config.customTitle.isBlank()) {
+            return config.customTitle;
+        }
+        String motd = server != null ? server.getServerMotd() : "";
+        return (motd != null && !motd.isBlank()) ? motd : "Minecraft Server";
     }
 
     private static Path getConfigPath() {

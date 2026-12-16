@@ -44,6 +44,7 @@ public final class WebViewHttpServer {
     private final TerrainTileManager tileManager;
     private final PinStore pinStore;
     private final ServerOpsTracker opsTracker;
+    private final DiscordWebhookBridge discordBridge;
     private final Map<String, StaticAsset> staticAssets = new ConcurrentHashMap<>();
 
     private HttpServer server;
@@ -54,11 +55,11 @@ public final class WebViewHttpServer {
     private record StaticAsset(byte[] bytes, String contentType) {}
 
     public WebViewHttpServer(ServerStateSnapshotter snapshotter, TerrainTileManager tileManager) {
-        this(snapshotter, tileManager, null, null);
+        this(snapshotter, tileManager, null, null, null);
     }
 
     public WebViewHttpServer(ServerStateSnapshotter snapshotter, TerrainTileManager tileManager, PinStore pinStore) {
-        this(snapshotter, tileManager, pinStore, null);
+        this(snapshotter, tileManager, pinStore, null, null);
     }
 
     public WebViewHttpServer(
@@ -67,10 +68,21 @@ public final class WebViewHttpServer {
         PinStore pinStore,
         ServerOpsTracker opsTracker
     ) {
+        this(snapshotter, tileManager, pinStore, opsTracker, null);
+    }
+
+    public WebViewHttpServer(
+        ServerStateSnapshotter snapshotter,
+        TerrainTileManager tileManager,
+        PinStore pinStore,
+        ServerOpsTracker opsTracker,
+        DiscordWebhookBridge discordBridge
+    ) {
         this.snapshotter = snapshotter;
         this.tileManager = tileManager;
         this.pinStore = pinStore;
         this.opsTracker = opsTracker;
+        this.discordBridge = discordBridge;
         loadStaticAssets();
     }
 
@@ -113,6 +125,7 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/admin/metrics", this::handleApiAdminMetrics);
         httpServer.createContext("/api/admin/players", this::handleApiAdminPlayers);
         httpServer.createContext("/api/admin/render", this::handleApiAdminRender);
+        httpServer.createContext("/api/admin/discord/test", this::handleApiAdminDiscordTest);
         httpServer.createContext("/", this::handleStatic);
 
         AtomicInteger threadId = new AtomicInteger(1);
@@ -513,6 +526,37 @@ public final class WebViewHttpServer {
         }
     }
 
+    private void handleApiAdminDiscordTest(HttpExchange exchange) throws IOException {
+        try {
+            applyPinHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(method)) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (!requireAdmin(exchange)) {
+                return;
+            }
+            MinecraftServer mcServer = this.minecraftServer;
+            String serverName = mcServer != null && mcServer.getServerMotd() != null && !mcServer.getServerMotd().isBlank()
+                ? mcServer.getServerMotd()
+                : (activeConfig != null && !activeConfig.customTitle.isBlank() ? activeConfig.customTitle : "Minecraft Server");
+            if (discordBridge == null || !discordBridge.sendTestMessage(serverName)) {
+                sendJsonError(exchange, 400, "Discord webhook URL not configured");
+                return;
+            }
+            JsonObject res = new JsonObject();
+            res.addProperty("status", "sent");
+            sendJson(exchange, 200, GSON.toJson(res));
+        } finally {
+            exchange.close();
+        }
+    }
+
     private boolean requireAdmin(HttpExchange exchange) throws IOException {
         WebViewConfig cfg = this.activeConfig;
         if (cfg == null || cfg.adminToken == null || cfg.adminToken.isBlank()) {
@@ -581,6 +625,9 @@ public final class WebViewHttpServer {
                     PinStore.Pin created = pinStore.addPin(
                         name, category, dimension, x, y, z, note, color, createdBy, maxPins
                     );
+                    if (discordBridge != null) {
+                        discordBridge.sendPinCreated(created);
+                    }
                     sendJson(exchange, 201, GSON.toJson(PinStore.toJsonObject(created)));
                 } catch (PinStore.PinLimitReachedException e) {
                     sendJsonError(exchange, 409, e.getMessage());

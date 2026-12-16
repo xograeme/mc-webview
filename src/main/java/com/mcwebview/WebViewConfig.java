@@ -39,6 +39,16 @@ public final class WebViewConfig {
     // Live activity feed & leaderboards
     public boolean enableActivityFeed = true;
 
+    // Discord Webhook integration
+    public String discordWebhookUrl = "";
+    public String publicUrl = "";
+    public boolean discordSendChat = true;
+    public boolean discordSendJoinLeave = true;
+    public boolean discordSendDeaths = true;
+    public boolean discordSendAdvancements = true;
+    public boolean discordSendPins = true;
+    public boolean discordSendServerLifecycle = true;
+
     public static WebViewConfig load(Path configPath) {
         WebViewConfig config = new WebViewConfig();
         if (Files.exists(configPath)) {
@@ -88,6 +98,15 @@ public final class WebViewConfig {
             maxPins = 10;
         } else if (maxPins > 5000) {
             maxPins = 5000;
+        }
+        discordWebhookUrl = discordWebhookUrl == null ? "" : discordWebhookUrl.trim();
+        if (publicUrl == null) {
+            publicUrl = "";
+        } else {
+            publicUrl = publicUrl.trim();
+            while (publicUrl.endsWith("/")) {
+                publicUrl = publicUrl.substring(0, publicUrl.length() - 1);
+            }
         }
     }
 

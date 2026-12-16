@@ -51,6 +51,8 @@
   const statRegionsEl = document.getElementById("statRegions");
   const statQueuedEl = document.getElementById("statQueued");
   const statRenderedEl = document.getElementById("statRendered");
+  const discordStatusBadgeEl = document.getElementById("discordStatusBadge");
+  const testDiscordBtn = document.getElementById("testDiscordBtn");
 
   const adminPlayerCountEl = document.getElementById("adminPlayerCount");
   const adminPlayersBodyEl = document.getElementById("adminPlayersBody");
@@ -195,6 +197,7 @@
     const metrics = {
       history,
       current,
+      discordConfigured: true,
       render: {
         enabled: true,
         regions: 14,
@@ -349,6 +352,8 @@
     syncDimensionSelects(state.metrics);
     renderChunkHeatmap();
     renderTerrainStats(state.metrics.render || {});
+    discordStatusBadgeEl.textContent = state.metrics.discordConfigured ? "Configured" : "Not configured";
+    testDiscordBtn.disabled = !state.demoMode && !state.metrics.discordConfigured;
     renderPlayersTable(state.players || []);
   }
 
@@ -765,6 +770,27 @@
       setRenderFeedback("Network error while stopping queue.", true);
     } finally {
       stopRenderBtn.disabled = false;
+    }
+  });
+
+  testDiscordBtn.addEventListener("click", async () => {
+    if (state.demoMode) {
+      setRenderFeedback("Demo: test Discord embed simulated.", false);
+      return;
+    }
+    testDiscordBtn.disabled = true;
+    try {
+      const res = await adminFetch("/api/admin/discord/test", { method: "POST" });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRenderFeedback(body.error || `Discord test failed (HTTP ${res.status}).`, true);
+        return;
+      }
+      setRenderFeedback("Queued test embed to Discord webhook.", false);
+    } catch {
+      setRenderFeedback("Network error while sending Discord test.", true);
+    } finally {
+      testDiscordBtn.disabled = !state.demoMode && !state.metrics?.discordConfigured;
     }
   });
 
