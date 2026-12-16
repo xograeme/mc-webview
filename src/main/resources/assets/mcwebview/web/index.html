@@ -7,63 +7,69 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body data-dimension="minecraft:overworld">
-  <header class="topbar">
-    <div class="topbar-left">
-      <div class="brand-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"></polygon>
-          <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
-          <line x1="12" y1="22.08" x2="12" y2="12"></line>
-        </svg>
-      </div>
-      <div class="brand-meta">
-        <div class="brand-row">
-          <h1 id="serverName" class="server-name">Minecraft Server</h1>
-          <span id="serverVersion" class="version-badge">1.21.1</span>
-        </div>
-        <div class="status-row">
-          <span id="connectionPill" class="conn-pill connecting">
-            <span class="conn-dot"></span>
-            <span id="connectionLabel">Connecting…</span>
-          </span>
-          <span id="worldClock" class="meta-subtle">Day 1 · 06:00</span>
-        </div>
-      </div>
-    </div>
-
-    <nav id="dimensionTabs" class="dimension-tabs" aria-label="Dimensions"></nav>
-
-    <div class="topbar-right">
-      <div class="metric-pill online-pill" title="Online players / Max slots">
-        <span class="online-dot"></span>
-        <span id="onlineCount" class="metric-value">0</span>
-        <span class="metric-sep">/</span>
-        <span id="maxPlayers" class="metric-sub">20</span>
-        <span class="metric-label">online</span>
-      </div>
-      <div id="tpsPill" class="metric-pill tps-pill" title="Server Ticks Per Second &amp; Milliseconds Per Tick">
-        <span id="tpsValue" class="metric-value">20.0</span>
-        <span class="metric-label">TPS</span>
-      </div>
-      <a href="/admin" class="topbar-link" title="Server Ops &amp; Admin Panel">Admin</a>
-      <button id="toggleSidebarBtn" class="icon-btn sidebar-toggle" type="button" aria-label="Toggle player list" title="Toggle player list">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
-          <circle cx="9" cy="7" r="4"></circle>
-          <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
-          <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-        </svg>
-      </button>
-    </div>
-  </header>
-
   <main class="workspace">
     <section class="map-stage" aria-label="Live player map">
       <canvas id="mapCanvas"></canvas>
 
-      <div id="bannerNotice" class="banner-notice hidden" role="status">
-        <span id="bannerText"></span>
-        <button id="bannerAction" class="banner-btn hidden" type="button"></button>
+      <div id="mapLoadingOverlay" class="map-loading-overlay" role="status" aria-live="polite">
+        <span class="loading-spinner" aria-hidden="true"></span>
+        <span>Connecting to live map…</span>
+      </div>
+
+      <header class="hud-top">
+        <div class="hud-island hud-island-brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"></polygon>
+              <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+              <line x1="12" y1="22.08" x2="12" y2="12"></line>
+            </svg>
+          </div>
+          <div class="brand-compact">
+            <div class="brand-row">
+              <h1 id="serverName" class="server-name">Minecraft Server</h1>
+              <span id="serverVersion" class="version-badge">1.21.11</span>
+            </div>
+            <div class="status-row">
+              <span id="connectionPill" class="conn-pill connecting">
+                <span class="conn-dot"></span>
+                <span id="connectionLabel">Connecting…</span>
+              </span>
+              <span id="worldClock" class="meta-subtle">Day 1 · 06:00</span>
+              <span id="tpsPill" class="tps-badge hidden" title="Server Ticks Per Second &amp; Milliseconds Per Tick">
+                <span id="tpsValue">20.0</span> TPS
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <nav id="dimensionTabs" class="hud-island hud-island-dims dimension-tabs" aria-label="Dimensions"></nav>
+
+        <div class="hud-island hud-island-actions">
+          <button id="toggleSidebarBtn" class="sidebar-pill-btn" type="button" aria-label="Toggle sidebar panel" aria-expanded="false" title="Toggle panel (B)">
+            <span class="online-dot" aria-hidden="true"></span>
+            <span id="onlineCount" class="pill-count">0</span>
+            <span class="pill-sep">/</span>
+            <span id="maxPlayers" class="pill-max">20</span>
+            <svg class="pill-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+              <line x1="15" y1="4" x2="15" y2="20"></line>
+            </svg>
+          </button>
+          <a href="/admin" class="hud-admin-link" title="Server Ops &amp; Admin Panel">Admin</a>
+        </div>
+      </header>
+
+      <div class="hud-top-notices">
+        <div id="bannerNotice" class="banner-notice hidden" role="status">
+          <span id="bannerText"></span>
+          <button id="bannerAction" class="banner-btn hidden" type="button"></button>
+        </div>
+
+        <div id="renderProgressPill" class="render-pill hidden" role="status" aria-live="polite">
+          <span class="render-pill-spinner" aria-hidden="true"></span>
+          <span id="renderProgressText">Rendering 0 chunks…</span>
+        </div>
       </div>
 
       <aside id="playerCard" class="player-card hidden" aria-label="Selected player details">
@@ -181,163 +187,206 @@
             <span>2032</span>
           </div>
         </div>
-        <div class="coord-readout">
-          <span class="readout-pair"><span class="axis-tag">X</span><span id="cursorX">0</span></span>
-          <span class="readout-pair"><span class="axis-tag">Z</span><span id="cursorZ">0</span></span>
-          <span class="readout-sep">|</span>
-          <span id="cursorChunk" class="readout-chunk">Chunk 0, 0</span>
-          <span id="cursorInspectSep" class="readout-sep hidden">|</span>
-          <span id="cursorInspect" class="readout-inspect hidden"></span>
-        </div>
-        <div id="portalHint" class="portal-hint"></div>
-        <div class="scale-bar-wrap">
-          <div id="scaleBar" class="scale-bar"></div>
-          <span id="scaleLabel" class="scale-label">256 blocks</span>
+
+        <div id="coordDock" class="coord-dock">
+          <div class="coord-dock-primary">
+            <button id="copyCoordsBtn" class="dock-coords-btn" type="button" title="Click to copy /tp command">
+              <span class="readout-pair"><span class="axis-tag">X</span><span id="cursorX" class="coord-val">0</span></span>
+              <span class="readout-pair"><span class="axis-tag">Z</span><span id="cursorZ" class="coord-val">0</span></span>
+              <svg class="copy-coords-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span id="coordsCopiedBadge" class="copied-badge hidden">Copied /tp</span>
+            </button>
+            <span class="readout-sep" aria-hidden="true">·</span>
+            <span id="cursorChunk" class="readout-chunk">Chunk 0, 0</span>
+            <span id="cursorInspectSep" class="readout-sep hidden" aria-hidden="true">·</span>
+            <span id="cursorInspect" class="readout-inspect hidden"></span>
+          </div>
+          <div class="coord-dock-secondary">
+            <span id="portalHint" class="portal-hint"></span>
+            <div class="scale-bar-wrap">
+              <div id="scaleBar" class="scale-bar"></div>
+              <span id="scaleLabel" class="scale-label">256 blocks</span>
+            </div>
+          </div>
         </div>
       </div>
 
       <div class="hud-bottom-right" role="toolbar" aria-label="Map controls">
-        <button id="zoomInBtn" class="map-ctrl-btn" type="button" title="Zoom in (+)">+</button>
-        <button id="zoomOutBtn" class="map-ctrl-btn" type="button" title="Zoom out (-)">&minus;</button>
-        <div class="ctrl-divider"></div>
-        <button id="fitAllBtn" class="map-ctrl-btn" type="button" title="Fit all players in dimension">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="15 3 21 3 21 9"></polyline>
-            <polyline points="9 21 3 21 3 15"></polyline>
-            <line x1="21" y1="3" x2="14" y2="10"></line>
-            <line x1="3" y1="21" x2="10" y2="14"></line>
-          </svg>
-        </button>
-        <button id="centerSpawnBtn" class="map-ctrl-btn" type="button" title="Center on spawn / origin">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3"></circle>
-            <line x1="12" y1="2" x2="12" y2="6"></line>
-            <line x1="12" y1="18" x2="12" y2="22"></line>
-            <line x1="2" y1="12" x2="6" y2="12"></line>
-            <line x1="18" y1="12" x2="22" y2="12"></line>
-          </svg>
-        </button>
-        <button id="toggleTerrainBtn" class="map-ctrl-btn active" type="button" title="Toggle live terrain map">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
-            <line x1="8" y1="2" x2="8" y2="18"></line>
-            <line x1="16" y1="6" x2="16" y2="22"></line>
-          </svg>
-        </button>
-        <button id="toggleElevationBtn" class="map-ctrl-btn" type="button" title="Toggle elevation &amp; contour heatmap (-64 to 2032)">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 18l5-8 4 5 3-4 6 7H3z"></path>
-            <path d="M2 21h20"></path>
-          </svg>
-        </button>
-        <button id="toggleTrailsBtn" class="map-ctrl-btn active" type="button" title="Toggle player movement trails">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 17c3-4 6-6 9-6s6-2 9-6"></path>
-            <circle cx="3" cy="17" r="2"></circle>
-            <circle cx="21" cy="5" r="2"></circle>
-          </svg>
-        </button>
-        <button id="toggleGridBtn" class="map-ctrl-btn active" type="button" title="Toggle coordinate grid">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="18" height="18" rx="2"></rect>
-            <line x1="3" y1="9" x2="21" y2="9"></line>
-            <line x1="3" y1="15" x2="21" y2="15"></line>
-            <line x1="9" y1="3" x2="9" y2="21"></line>
-            <line x1="15" y1="3" x2="15" y2="21"></line>
-          </svg>
-        </button>
-        <button id="togglePinsBtn" class="map-ctrl-btn active" type="button" title="Toggle waypoint pins">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
-            <circle cx="12" cy="10" r="3"></circle>
-          </svg>
-        </button>
-        <div class="ctrl-divider"></div>
-        <button id="addPinModeBtn" class="map-ctrl-btn" type="button" title="Add Pin Mode (click map to place pin)">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <div class="layers-control-wrap">
+          <button id="layersBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="layersPopover" title="Toggle map layers">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+              <polyline points="2 17 12 22 22 17"></polyline>
+              <polyline points="2 12 12 17 22 12"></polyline>
+            </svg>
+            <span class="ctrl-label">Layers</span>
+          </button>
+
+          <div id="layersPopover" class="layers-popover hidden" role="menu" aria-label="Map layers">
+            <div class="layers-popover-title">Map Layers</div>
+            <button id="toggleTerrainBtn" class="layer-item active" type="button" role="menuitemcheckbox" aria-checked="true">
+              <span class="layer-item-left">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+                  <line x1="8" y1="2" x2="8" y2="18"></line>
+                  <line x1="16" y1="6" x2="16" y2="22"></line>
+                </svg>
+                <span>Terrain</span>
+              </span>
+              <span class="layer-switch" aria-hidden="true"></span>
+            </button>
+            <button id="toggleElevationBtn" class="layer-item" type="button" role="menuitemcheckbox" aria-checked="false">
+              <span class="layer-item-left">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 18l5-8 4 5 3-4 6 7H3z"></path>
+                  <path d="M2 21h20"></path>
+                </svg>
+                <span>Elevation</span>
+              </span>
+              <span class="layer-switch" aria-hidden="true"></span>
+            </button>
+            <button id="toggleGridBtn" class="layer-item active" type="button" role="menuitemcheckbox" aria-checked="true">
+              <span class="layer-item-left">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+                  <line x1="3" y1="9" x2="21" y2="9"></line>
+                  <line x1="3" y1="15" x2="21" y2="15"></line>
+                  <line x1="9" y1="3" x2="9" y2="21"></line>
+                  <line x1="15" y1="3" x2="15" y2="21"></line>
+                </svg>
+                <span>Grid</span>
+              </span>
+              <span class="layer-switch" aria-hidden="true"></span>
+            </button>
+            <button id="toggleTrailsBtn" class="layer-item active" type="button" role="menuitemcheckbox" aria-checked="true">
+              <span class="layer-item-left">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 17c3-4 6-6 9-6s6-2 9-6"></path>
+                  <circle cx="3" cy="17" r="2"></circle>
+                  <circle cx="21" cy="5" r="2"></circle>
+                </svg>
+                <span>Trails</span>
+              </span>
+              <span class="layer-switch" aria-hidden="true"></span>
+            </button>
+            <button id="togglePinsBtn" class="layer-item active" type="button" role="menuitemcheckbox" aria-checked="true">
+              <span class="layer-item-left">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                  <circle cx="12" cy="10" r="3"></circle>
+                </svg>
+                <span>Pins</span>
+              </span>
+              <span class="layer-switch" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+
+        <button id="addPinModeBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" title="Add Pin Mode (click map to place pin)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
             <line x1="12" y1="7" x2="12" y2="13"></line>
             <line x1="9" y1="10" x2="15" y2="10"></line>
           </svg>
+          <span class="ctrl-label">Add Pin</span>
         </button>
-      </div>
-    </section>
 
-    <aside id="sidebar" class="sidebar" aria-label="Players and waypoints">
-      <div class="sidebar-tabs" role="tablist" aria-label="Sidebar views">
-        <button id="tabPlayersBtn" class="sidebar-tab active" type="button" role="tab" aria-selected="true">
-          <span>Players</span>
-          <span id="sidebarCount" class="sidebar-count">0</span>
-        </button>
-        <button id="tabPinsBtn" class="sidebar-tab" type="button" role="tab" aria-selected="false">
-          <span>Pins</span>
-          <span id="sidebarPinsCount" class="sidebar-count">0</span>
-        </button>
-        <button id="tabFeedBtn" class="sidebar-tab" type="button" role="tab" aria-selected="false">
-          <span>Feed</span>
-          <span id="feedUnreadDot" class="feed-unread-dot hidden" aria-hidden="true"></span>
-        </button>
-      </div>
+        <div class="ctrl-divider"></div>
 
-      <div id="playersPanel" class="sidebar-panel">
-        <div class="sidebar-header">
-          <div class="search-wrap">
-            <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="8"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        <div class="ctrl-zoom-group">
+          <button id="zoomInBtn" class="map-ctrl-btn" type="button" title="Zoom in (+)" aria-label="Zoom in">+</button>
+          <button id="zoomOutBtn" class="map-ctrl-btn" type="button" title="Zoom out (-)" aria-label="Zoom out">&minus;</button>
+          <button id="fitSpawnBtn" class="map-ctrl-btn" type="button" title="Fit players / Center spawn" aria-label="Fit players or center spawn">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <line x1="12" y1="2" x2="12" y2="6"></line>
+              <line x1="12" y1="18" x2="12" y2="22"></line>
+              <line x1="2" y1="12" x2="6" y2="12"></line>
+              <line x1="18" y1="12" x2="22" y2="12"></line>
             </svg>
-            <input id="playerSearch" type="search" placeholder="Search players…" autocomplete="off">
-          </div>
+          </button>
+        </div>
+      </div>
+
+      <aside id="sidebar" class="sidebar" aria-label="Players, waypoints, and feed">
+        <div class="sidebar-tabs" role="tablist" aria-label="Sidebar views">
+          <button id="tabPlayersBtn" class="sidebar-tab active" type="button" role="tab" aria-selected="true">
+            <span>Players</span>
+            <span id="sidebarCount" class="sidebar-count">0</span>
+          </button>
+          <button id="tabPinsBtn" class="sidebar-tab" type="button" role="tab" aria-selected="false">
+            <span>Pins</span>
+            <span id="sidebarPinsCount" class="sidebar-count">0</span>
+          </button>
+          <button id="tabFeedBtn" class="sidebar-tab" type="button" role="tab" aria-selected="false">
+            <span>Feed</span>
+            <span id="feedUnreadDot" class="feed-unread-dot hidden" aria-hidden="true"></span>
+          </button>
         </div>
 
-        <div id="playerList" class="player-list"></div>
-      </div>
-
-      <div id="pinsPanel" class="sidebar-panel hidden">
-        <div class="sidebar-header pins-header">
-          <div class="pins-search-row">
+        <div id="playersPanel" class="sidebar-panel">
+          <div class="sidebar-header">
             <div class="search-wrap">
               <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="11" cy="11" r="8"></circle>
                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
               </svg>
-              <input id="pinSearch" type="search" placeholder="Search pins…" autocomplete="off">
+              <input id="playerSearch" type="search" placeholder="Search players…" autocomplete="off">
             </div>
-            <button id="addPinBtn" class="add-pin-btn" type="button" title="Create a new waypoint pin">+ Add Pin</button>
           </div>
-          <div id="pinCategoryChips" class="category-chips" role="group" aria-label="Filter pins by category"></div>
+
+          <div id="playerList" class="player-list"></div>
         </div>
 
-        <div id="pinList" class="player-list pin-list"></div>
-      </div>
+        <div id="pinsPanel" class="sidebar-panel hidden">
+          <div class="sidebar-header pins-header">
+            <div class="pins-search-row">
+              <div class="search-wrap">
+                <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input id="pinSearch" type="search" placeholder="Search pins…" autocomplete="off">
+              </div>
+              <button id="addPinBtn" class="add-pin-btn" type="button" title="Create a new waypoint pin">+ Add Pin</button>
+            </div>
+            <div id="pinCategoryChips" class="category-chips" role="group" aria-label="Filter pins by category"></div>
+          </div>
 
-      <div id="feedPanel" class="sidebar-panel hidden">
-        <div class="sidebar-header feed-header">
-          <div class="feed-subtabs" role="tablist" aria-label="Feed views">
-            <button id="feedSubLiveBtn" class="feed-subtab active" type="button" role="tab" aria-selected="true">Live Feed</button>
-            <button id="feedSubBoardBtn" class="feed-subtab" type="button" role="tab" aria-selected="false">Leaderboards</button>
-          </div>
-          <div id="feedFilterChips" class="category-chips" role="group" aria-label="Filter feed">
-            <button class="cat-chip active" type="button" data-feed-filter="all">All</button>
-            <button class="cat-chip" type="button" data-feed-filter="chat">Chat</button>
-            <button class="cat-chip" type="button" data-feed-filter="events">Events</button>
-          </div>
-          <div id="leaderboardMetricChips" class="category-chips hidden" role="group" aria-label="Leaderboard metric">
-            <button class="cat-chip active" type="button" data-lb-metric="playtime">Playtime</button>
-            <button class="cat-chip" type="button" data-lb-metric="distance">Distance</button>
-            <button class="cat-chip" type="button" data-lb-metric="deaths">Deaths</button>
-          </div>
+          <div id="pinList" class="player-list pin-list"></div>
         </div>
 
-        <div id="activityList" class="player-list feed-list"></div>
-        <div id="leaderboardList" class="player-list leaderboard-list hidden"></div>
-      </div>
+        <div id="feedPanel" class="sidebar-panel hidden">
+          <div class="sidebar-header feed-header">
+            <div class="feed-subtabs" role="tablist" aria-label="Feed views">
+              <button id="feedSubLiveBtn" class="feed-subtab active" type="button" role="tab" aria-selected="true">Live Feed</button>
+              <button id="feedSubBoardBtn" class="feed-subtab" type="button" role="tab" aria-selected="false">Leaderboards</button>
+            </div>
+            <div id="feedFilterChips" class="category-chips" role="group" aria-label="Filter feed">
+              <button class="cat-chip active" type="button" data-feed-filter="all">All</button>
+              <button class="cat-chip" type="button" data-feed-filter="chat">Chat</button>
+              <button class="cat-chip" type="button" data-feed-filter="events">Events</button>
+            </div>
+            <div id="leaderboardMetricChips" class="category-chips hidden" role="group" aria-label="Leaderboard metric">
+              <button class="cat-chip active" type="button" data-lb-metric="playtime">Playtime</button>
+              <button class="cat-chip" type="button" data-lb-metric="distance">Distance</button>
+              <button class="cat-chip" type="button" data-lb-metric="deaths">Deaths</button>
+            </div>
+          </div>
 
-      <div class="sidebar-footer">
-        <span id="lastUpdated" class="last-updated">Waiting for data…</span>
-        <button id="demoToggleBtn" class="demo-toggle" type="button" title="Preview with simulated players">Demo</button>
-      </div>
-    </aside>
+          <div id="activityList" class="player-list feed-list"></div>
+          <div id="leaderboardList" class="player-list leaderboard-list hidden"></div>
+        </div>
+
+        <div class="sidebar-footer">
+          <span id="lastUpdated" class="last-updated">Waiting for data…</span>
+          <button id="demoToggleBtn" class="demo-toggle hidden" type="button" title="Preview with simulated players">Demo</button>
+        </div>
+      </aside>
+    </section>
   </main>
 
   <div id="pinModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pinModalTitle">

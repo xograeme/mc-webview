@@ -45,25 +45,28 @@
       label: "Overworld",
       short: "Overworld",
       color: "#22c55e",
-      gridMajor: "rgba(34, 197, 94, 0.16)",
-      gridMinor: "rgba(148, 163, 184, 0.07)",
-      bg: "#090d11",
+      gridMajor: "rgba(148, 179, 214, 0.14)",
+      gridMinor: "rgba(148, 179, 214, 0.055)",
+      bg: "#121821",
+      patternInk: "rgba(216, 232, 255, 0.038)",
     },
     "minecraft:the_nether": {
       label: "The Nether",
       short: "Nether",
       color: "#f97316",
-      gridMajor: "rgba(249, 115, 22, 0.18)",
-      gridMinor: "rgba(249, 115, 22, 0.06)",
-      bg: "#120a09",
+      gridMajor: "rgba(249, 140, 88, 0.15)",
+      gridMinor: "rgba(249, 140, 88, 0.055)",
+      bg: "#1c1012",
+      patternInk: "rgba(255, 200, 176, 0.04)",
     },
     "minecraft:the_end": {
       label: "The End",
       short: "The End",
       color: "#a855f7",
-      gridMajor: "rgba(168, 85, 247, 0.18)",
-      gridMinor: "rgba(168, 85, 247, 0.06)",
-      bg: "#0d0914",
+      gridMajor: "rgba(186, 148, 255, 0.16)",
+      gridMinor: "rgba(186, 148, 255, 0.055)",
+      bg: "#141020",
+      patternInk: "rgba(224, 204, 255, 0.042)",
     },
   };
 
@@ -75,11 +78,19 @@
       label,
       short: label,
       color: "#06b6d4",
-      gridMajor: "rgba(6, 182, 212, 0.17)",
-      gridMinor: "rgba(148, 163, 184, 0.07)",
-      bg: "#091014",
+      gridMajor: "rgba(56, 189, 248, 0.15)",
+      gridMinor: "rgba(148, 184, 214, 0.055)",
+      bg: "#101920",
+      patternInk: "rgba(200, 238, 255, 0.038)",
     };
   }
+
+  // Reusable offscreen compositing buffers (allocated once to avoid per-frame GC)
+  const terrainCanvas = document.createElement("canvas");
+  const terrainCtx = terrainCanvas.getContext("2d");
+  const haloCanvas = document.createElement("canvas");
+  const haloCtx = haloCanvas.getContext("2d");
+  const bedPatternCache = new Map();
 
   // DOM Elements
   const canvas = document.getElementById("mapCanvas");
@@ -118,10 +129,16 @@
   const pinListEl = document.getElementById("pinList");
   const lastUpdatedEl = document.getElementById("lastUpdated");
   const demoToggleBtn = document.getElementById("demoToggleBtn");
+  const mapLoadingOverlayEl = document.getElementById("mapLoadingOverlay");
   const bannerNoticeEl = document.getElementById("bannerNotice");
   const bannerTextEl = document.getElementById("bannerText");
   const bannerActionEl = document.getElementById("bannerAction");
+  const renderProgressPillEl = document.getElementById("renderProgressPill");
+  const renderProgressTextEl = document.getElementById("renderProgressText");
+  const toggleSidebarBtn = document.getElementById("toggleSidebarBtn");
 
+  const copyCoordsBtn = document.getElementById("copyCoordsBtn");
+  const coordsCopiedBadgeEl = document.getElementById("coordsCopiedBadge");
   const cursorXEl = document.getElementById("cursorX");
   const cursorZEl = document.getElementById("cursorZ");
   const cursorChunkEl = document.getElementById("cursorChunk");
@@ -193,15 +210,24 @@
   const pinModalSaveBtn = document.getElementById("pinModalSaveBtn");
 
   // Map Controls
+  const layersBtn = document.getElementById("layersBtn");
+  const layersPopoverEl = document.getElementById("layersPopover");
+  const toggleTerrainBtn = document.getElementById("toggleTerrainBtn");
   const toggleElevationBtn = document.getElementById("toggleElevationBtn");
+  const toggleGridBtn = document.getElementById("toggleGridBtn");
+  const toggleTrailsBtn = document.getElementById("toggleTrailsBtn");
   const togglePinsBtn = document.getElementById("togglePinsBtn");
   const addPinModeBtn = document.getElementById("addPinModeBtn");
+  const fitSpawnBtn = document.getElementById("fitSpawnBtn");
 
   // App State
   const state = {
     data: null,
     activeDimension: "minecraft:overworld",
-    sidebarTab: "players", // players | pins
+    sidebarTab: "players", // players | pins | feed
+    sidebarOpen: window.innerWidth > 1080,
+    layersOpen: false,
+    coordsCopiedTimer: null,
     selectedUuid: null,
     selectedPinId: null,
     following: false,
@@ -252,6 +278,13 @@
     // Interpolated player states keyed by uuid
     trackedPlayers: new Map(),
     avatarCache: new Map(),
+    renderCache: {
+      dimTabs: "",
+      sidebar: "",
+      pins: "",
+      activity: "",
+      leaderboards: "",
+    },
     lastFrameTime: performance.now(),
     modal: {
       open: false,
@@ -319,6 +352,8 @@
       img.onload = () => {
         entry.loaded = true;
         entry.src = remoteUrl;
+        state.renderCache.sidebar = "";
+        if (state.data) renderSidebar(state.data);
       };
       img.onerror = () => {
         entry.failed = true;
@@ -680,6 +715,37 @@
     return dims;
   }
 
+  function setSidebarOpen(open) {
+    state.sidebarOpen = Boolean(open);
+    sidebarEl.classList.toggle("open", state.sidebarOpen);
+    sidebarEl.inert = !state.sidebarOpen;
+    sidebarEl.setAttribute("aria-hidden", String(!state.sidebarOpen));
+    document.body.classList.toggle("sidebar-open", state.sidebarOpen);
+    toggleSidebarBtn.classList.toggle("active", state.sidebarOpen);
+    toggleSidebarBtn.setAttribute("aria-expanded", String(state.sidebarOpen));
+    if (!state.sidebarOpen && sidebarEl.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+  }
+
+  function closeSidebarOnMobile() {
+    if (window.innerWidth <= 960) {
+      setSidebarOpen(false);
+    }
+  }
+
+  function setLayersOpen(open) {
+    state.layersOpen = Boolean(open);
+    layersPopoverEl.classList.toggle("hidden", !state.layersOpen);
+    layersBtn.classList.toggle("active", state.layersOpen);
+    layersBtn.setAttribute("aria-expanded", String(state.layersOpen));
+  }
+
+  function syncLayerButton(btn, active) {
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-checked", String(active));
+  }
+
   function setConnectionState(mode) {
     state.connectionState = mode;
     connectionPillEl.className = "conn-pill " + mode;
@@ -692,6 +758,10 @@
     } else {
       connectionLabelEl.textContent = "Connecting…";
     }
+    const showLoading = !state.data && mode === "connecting";
+    mapLoadingOverlayEl.classList.toggle("hidden", !showLoading);
+    const hideDemoBtn = mode === "live" && !state.demoMode;
+    demoToggleBtn.classList.toggle("hidden", hideDemoBtn);
     demoToggleBtn.classList.toggle("active", state.demoMode);
   }
 
@@ -699,6 +769,7 @@
     state.demoMode = enabled;
     state.trackedPlayers.clear();
     state.avatarCache.clear();
+    state.renderCache = { dimTabs: "", sidebar: "", pins: "", activity: "", leaderboards: "" };
     clearSelection();
     state.consecutiveFailures = 0;
     pollStatus();
@@ -740,21 +811,27 @@
     maxPlayersEl.textContent = String(snapshot.maxPlayers ?? 0);
     worldClockEl.textContent = formatMcClock(snapshot.worldTime || 0, snapshot.weather || "clear");
 
-    const tps = Number(snapshot.tps ?? 20).toFixed(1);
+    const tpsNum = Number(snapshot.tps ?? 20);
+    const tps = tpsNum.toFixed(1);
     const mspt = Number(snapshot.mspt ?? 0).toFixed(1);
     tpsValueEl.textContent = tps;
     tpsPillEl.title = `Server TPS: ${tps} · MSPT: ${mspt} ms`;
-    tpsPillEl.classList.toggle("warn", Number(tps) < 18 && Number(tps) >= 15);
-    tpsPillEl.classList.toggle("bad", Number(tps) < 15);
+    // Only show TPS warning pill when server performance dips below 18 TPS
+    tpsPillEl.classList.toggle("hidden", tpsNum >= 18);
+    tpsPillEl.classList.toggle("warn", tpsNum < 18 && tpsNum >= 15);
+    tpsPillEl.classList.toggle("bad", tpsNum < 15);
+
+    const queued = Number(snapshot.tileStats?.queuedChunks ?? 0);
+    if (queued > 0) {
+      renderProgressTextEl.textContent = `Rendering ${queued.toLocaleString()} chunk${queued === 1 ? "" : "s"}…`;
+      renderProgressPillEl.classList.remove("hidden");
+    } else {
+      renderProgressPillEl.classList.add("hidden");
+    }
 
     const updated = snapshot.updatedAt ? new Date(snapshot.updatedAt).toLocaleTimeString() : "—";
     const tileRegions = snapshot.tileStats?.regions ?? 0;
-    const queued = snapshot.tileStats?.queuedChunks ?? 0;
-    const tileNote = tileRegions > 0
-      ? ` · ${tileRegions} tile${tileRegions === 1 ? "" : "s"}${queued > 0 ? ` (+${queued})` : ""}`
-      : queued > 0
-        ? ` · rendering ${queued} chunks`
-        : "";
+    const tileNote = tileRegions > 0 ? ` · ${tileRegions} tile${tileRegions === 1 ? "" : "s"}` : "";
     lastUpdatedEl.textContent = `Updated ${updated}${tileNote}`;
   }
 
@@ -763,6 +840,10 @@
     for (const p of snapshot.players || []) {
       counts.set(p.dimension, (counts.get(p.dimension) || 0) + 1);
     }
+
+    const sig = `${state.activeDimension}|${dims.map((d) => `${d}:${counts.get(d) || 0}`).join(",")}`;
+    if (sig === state.renderCache.dimTabs) return;
+    state.renderCache.dimTabs = sig;
 
     dimensionTabsEl.innerHTML = "";
     for (const dimId of dims) {
@@ -856,51 +937,77 @@
 
   function renderFeedPanel() {
     if (state.feedSubTab === "live") {
-      const items = (state.activity || []).filter((ev) => {
-        if (state.feedFilter === "chat") return ev.type === "chat";
-        if (state.feedFilter === "events") return ev.type !== "chat";
-        return true;
-      });
-      if (items.length === 0) {
-        activityListEl.innerHTML = `<div class="empty-state"><p><strong>No activity yet.</strong></p><p>Chat messages, joins, leaves, deaths, and advancements will stream here live.</p></div>`;
-        return;
-      }
-      activityListEl.innerHTML = "";
-      for (const ev of items) {
-        const card = document.createElement("div");
-        card.className = "feed-item";
-        const typeLabel = ev.type === "advancement" ? "Advancement" : (ev.type || "event");
-        const bodyHtml = ev.type === "chat"
-          ? `<span class="feed-player">${escapeHtml(ev.player || "Player")}:</span> ${escapeHtml(ev.message || "")}`
-          : (ev.type === "join" || ev.type === "leave")
-            ? `<span class="feed-player">${escapeHtml(ev.player || "Player")}</span> ${escapeHtml(ev.message || "")}`
-            : escapeHtml(ev.message || "");
-        const hasCoords = ev.dimension && Number.isFinite(ev.x) && Number.isFinite(ev.z);
-        card.innerHTML = `
-          <div class="feed-item-top">
-            <span class="feed-badge"><span class="feed-dot ${escapeHtml(ev.type || "event")}"></span>${escapeHtml(typeLabel)}</span>
-            <span class="feed-time">${formatRelativeTime(ev.timestamp)}</span>
-          </div>
-          <div class="feed-body">${bodyHtml}</div>
-          ${hasCoords ? `<button class="feed-coords-btn" type="button" title="Jump map to death location">${escapeHtml(getDimMeta(ev.dimension).short)} · ${Math.round(ev.x)}, ${Math.round(ev.y ?? 64)}, ${Math.round(ev.z)}</button>` : ""}
-        `;
-        if (hasCoords) {
-          card.querySelector(".feed-coords-btn").addEventListener("click", () => {
-            state.following = false;
-            setActiveDimension(ev.dimension);
-            state.camera.targetX = ev.x;
-            state.camera.targetZ = ev.z;
-            if (state.camera.targetZoom < 1.0) state.camera.targetZoom = 1.25;
-            sidebarEl.classList.remove("open");
-          });
-        }
-        activityListEl.appendChild(card);
-      }
+      renderActivityFeed();
       return;
     }
+    renderLeaderboards();
+  }
 
+  function renderActivityFeed() {
+    const items = (state.activity || []).filter((ev) => {
+      if (state.feedFilter === "chat") return ev.type === "chat";
+      if (state.feedFilter === "events") return ev.type !== "chat";
+      return true;
+    });
+
+    const sig = items.length === 0
+      ? `empty|${state.feedFilter}`
+      : `${state.feedFilter}|` + items.map((ev) =>
+          `${ev.id}|${ev.type}|${ev.player}|${ev.message}|${ev.dimension}|${ev.x}|${ev.y}|${ev.z}|${formatRelativeTime(ev.timestamp)}`
+        ).join(";");
+    if (sig === state.renderCache.activity) return;
+    state.renderCache.activity = sig;
+
+    const prevScroll = activityListEl.scrollTop;
+    if (items.length === 0) {
+      activityListEl.innerHTML = `<div class="empty-state"><p><strong>No activity yet.</strong></p><p>Chat messages, joins, leaves, deaths, and advancements will stream here live.</p></div>`;
+      return;
+    }
+    activityListEl.innerHTML = "";
+    for (const ev of items) {
+      const card = document.createElement("div");
+      card.className = "feed-item";
+      const typeLabel = ev.type === "advancement" ? "Advancement" : (ev.type || "event");
+      const bodyHtml = ev.type === "chat"
+        ? `<span class="feed-player">${escapeHtml(ev.player || "Player")}:</span> ${escapeHtml(ev.message || "")}`
+        : (ev.type === "join" || ev.type === "leave")
+          ? `<span class="feed-player">${escapeHtml(ev.player || "Player")}</span> ${escapeHtml(ev.message || "")}`
+          : escapeHtml(ev.message || "");
+      const hasCoords = ev.dimension && Number.isFinite(ev.x) && Number.isFinite(ev.z);
+      card.innerHTML = `
+        <div class="feed-item-top">
+          <span class="feed-badge"><span class="feed-dot ${escapeHtml(ev.type || "event")}"></span>${escapeHtml(typeLabel)}</span>
+          <span class="feed-time">${formatRelativeTime(ev.timestamp)}</span>
+        </div>
+        <div class="feed-body">${bodyHtml}</div>
+        ${hasCoords ? `<button class="feed-coords-btn" type="button" title="Jump map to death location">${escapeHtml(getDimMeta(ev.dimension).short)} · ${Math.round(ev.x)}, ${Math.round(ev.y ?? 64)}, ${Math.round(ev.z)}</button>` : ""}
+      `;
+      if (hasCoords) {
+        card.querySelector(".feed-coords-btn").addEventListener("click", () => {
+          state.following = false;
+          setActiveDimension(ev.dimension);
+          state.camera.targetX = ev.x;
+          state.camera.targetZ = ev.z;
+          if (state.camera.targetZoom < 1.0) state.camera.targetZoom = 1.25;
+          closeSidebarOnMobile();
+        });
+      }
+      activityListEl.appendChild(card);
+    }
+    activityListEl.scrollTop = prevScroll;
+  }
+
+  function renderLeaderboards() {
     const metric = state.leaderboardMetric || "playtime";
     const entries = state.leaderboards?.[metric] || [];
+
+    const sig = entries.length === 0
+      ? `empty|${metric}`
+      : `${metric}|` + entries.map((e) => `${e.name}|${e.value}|${e.online ? 1 : 0}`).join(";");
+    if (sig === state.renderCache.leaderboards) return;
+    state.renderCache.leaderboards = sig;
+
+    const prevScroll = leaderboardListEl.scrollTop;
     if (entries.length === 0) {
       leaderboardListEl.innerHTML = `<div class="empty-state"><p><strong>No stats recorded yet.</strong></p><p>Player playtime, distance traveled, and death totals appear here automatically.</p></div>`;
       return;
@@ -929,6 +1036,7 @@
       `;
       leaderboardListEl.appendChild(row);
     });
+    leaderboardListEl.scrollTop = prevScroll;
   }
 
   function updatePinEditControls() {
@@ -993,11 +1101,31 @@
       );
     });
 
+    // Current dimension first, then alphabetically by name
+    filtered.sort((a, b) => {
+      const aActive = a.dimension === state.activeDimension ? 0 : 1;
+      const bActive = b.dimension === state.activeDimension ? 0 : 1;
+      if (aActive !== bActive) return aActive - bActive;
+      return (a.name || "").localeCompare(b.name || "");
+    });
+
+    const editable = canEditPins();
+    const sig = pins.length === 0
+      ? `empty|${editable}`
+      : filtered.length === 0
+        ? `nomatch|${query}|${catFilter}`
+        : `${state.activeDimension}|${state.selectedPinId || ""}|` + filtered.map((pin) =>
+            `${pin.id}|${pin.name}|${pin.category}|${pin.dimension}|${Math.round(pin.x)},${Math.round(pin.y)},${Math.round(pin.z)}|${pin.note || ""}|${pin.color || ""}|${pin.locked ? 1 : 0}`
+          ).join(";");
+    if (sig === state.renderCache.pins) return;
+    state.renderCache.pins = sig;
+
+    const prevScroll = pinListEl.scrollTop;
     if (pins.length === 0) {
       pinListEl.innerHTML = `
         <div class="empty-state">
           <p><strong>No waypoint pins yet.</strong></p>
-          <p>${canEditPins() ? "Right-click anywhere on the map or click <strong>+ Add Pin</strong> to mark a base, portal, or farm." : "Pins added in-game with <code>/pin add</code> will appear here."}</p>
+          <p>${editable ? "Right-click anywhere on the map or click <strong>+ Add Pin</strong> to mark a base, portal, or farm." : "Pins added in-game with <code>/pin add</code> will appear here."}</p>
         </div>
       `;
       return;
@@ -1007,14 +1135,6 @@
       pinListEl.innerHTML = `<div class="empty-state"><p>No pins match the current filter.</p></div>`;
       return;
     }
-
-    // Current dimension first, then alphabetically by name
-    filtered.sort((a, b) => {
-      const aActive = a.dimension === state.activeDimension ? 0 : 1;
-      const bActive = b.dimension === state.activeDimension ? 0 : 1;
-      if (aActive !== bActive) return aActive - bActive;
-      return (a.name || "").localeCompare(b.name || "");
-    });
 
     pinListEl.innerHTML = "";
     for (const pin of filtered) {
@@ -1049,10 +1169,11 @@
       `;
       row.addEventListener("click", () => {
         focusPin(pin.id, true);
-        sidebarEl.classList.remove("open");
+        closeSidebarOnMobile();
       });
       pinListEl.appendChild(row);
     }
+    pinListEl.scrollTop = prevScroll;
   }
 
   // Sidebar Rendering
@@ -1063,6 +1184,27 @@
     const query = state.searchQuery.trim().toLowerCase();
     const filtered = players.filter((p) => !query || p.name.toLowerCase().includes(query));
 
+    // Sort active-dimension players first, then alphabetically
+    filtered.sort((a, b) => {
+      const aActive = a.dimension === state.activeDimension ? 0 : 1;
+      const bActive = b.dimension === state.activeDimension ? 0 : 1;
+      if (aActive !== bActive) return aActive - bActive;
+      return a.name.localeCompare(b.name);
+    });
+
+    const sig = players.length === 0
+      ? `empty|${state.demoMode}`
+      : filtered.length === 0
+        ? `nomatch|${query}`
+        : `${state.activeDimension}|${state.selectedUuid || ""}|` + filtered.map((p) => {
+            const avatar = getAvatarEntry(p.uuid, p.name);
+            const vb = formatVoiceBadge(p.voice);
+            return `${p.uuid}|${p.name}|${p.dimension}|${Math.round(p.x)},${Math.round(p.y)},${Math.round(p.z)}|${p.ping ?? 0}|${avatar.src}|${vb ? vb.cls + ":" + vb.text : ""}`;
+          }).join(";");
+    if (sig === state.renderCache.sidebar) return;
+    state.renderCache.sidebar = sig;
+
+    const prevScroll = playerListEl.scrollTop;
     if (players.length === 0) {
       playerListEl.innerHTML = `
         <div class="empty-state">
@@ -1080,14 +1222,6 @@
       playerListEl.innerHTML = `<div class="empty-state"><p>No players match "${escapeHtml(state.searchQuery)}".</p></div>`;
       return;
     }
-
-    // Sort active-dimension players first, then alphabetically
-    filtered.sort((a, b) => {
-      const aActive = a.dimension === state.activeDimension ? 0 : 1;
-      const bActive = b.dimension === state.activeDimension ? 0 : 1;
-      if (aActive !== bActive) return aActive - bActive;
-      return a.name.localeCompare(b.name);
-    });
 
     playerListEl.innerHTML = "";
     for (const p of filtered) {
@@ -1113,10 +1247,11 @@
       `;
       row.addEventListener("click", () => {
         focusPlayer(p.uuid, true);
-        sidebarEl.classList.remove("open");
+        closeSidebarOnMobile();
       });
       playerListEl.appendChild(row);
     }
+    playerListEl.scrollTop = prevScroll;
   }
 
   // Player & Pin Selection & Focus
@@ -1654,6 +1789,64 @@
     return a + diff * t;
   }
 
+  function getDraftingBedPattern(ink) {
+    let pat = bedPatternCache.get(ink);
+    if (pat) return pat;
+    const tile = document.createElement("canvas");
+    tile.width = 32;
+    tile.height = 32;
+    const tctx = tile.getContext("2d");
+    tctx.strokeStyle = ink;
+    tctx.lineWidth = 1;
+    // Subtle 45-degree cartographic drafting hatch
+    tctx.beginPath();
+    tctx.moveTo(0, 32);
+    tctx.lineTo(32, 0);
+    tctx.moveTo(-16, 16);
+    tctx.lineTo(16, -16);
+    tctx.moveTo(16, 48);
+    tctx.lineTo(48, 16);
+    tctx.stroke();
+    // Faint registration dot at tile intersections
+    tctx.fillStyle = ink;
+    tctx.fillRect(15, 15, 2, 2);
+    pat = ctx.createPattern(tile, "repeat");
+    if (pat) bedPatternCache.set(ink, pat);
+    return pat;
+  }
+
+  function drawDraftingBed(width, height, dimMeta) {
+    ctx.fillStyle = dimMeta.bg;
+    ctx.fillRect(0, 0, width, height);
+
+    const pat = getDraftingBedPattern(dimMeta.patternInk);
+    if (pat) {
+      // Lock pattern phase to world coordinates so it glides naturally on pan
+      const origin = worldToScreen(0, 0);
+      const ox = ((origin.x % 32) + 32) % 32;
+      const oy = ((origin.y % 32) + 32) % 32;
+      ctx.save();
+      ctx.translate(ox - 32, oy - 32);
+      ctx.fillStyle = pat;
+      ctx.fillRect(0, 0, width + 64, height + 64);
+      ctx.restore();
+    }
+
+    // Gentle cartographic vignette framing the drafting table
+    const glow = ctx.createRadialGradient(
+      width / 2,
+      height / 2,
+      Math.min(width, height) * 0.15,
+      width / 2,
+      height / 2,
+      Math.max(width, height) * 0.72
+    );
+    glow.addColorStop(0, "rgba(255,255,255,0.015)");
+    glow.addColorStop(1, "rgba(4,7,12,0.28)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, width, height);
+  }
+
   function renderFrame(now) {
     const dt = Math.min(0.1, (now - state.lastFrameTime) / 1000);
     state.lastFrameTime = now;
@@ -1694,21 +1887,17 @@
     ctx.scale(dpr, dpr);
 
     const dimMeta = getDimMeta(state.activeDimension);
-    ctx.fillStyle = dimMeta.bg;
-    ctx.fillRect(0, 0, width, height);
+    drawDraftingBed(width, height, dimMeta);
 
-    // Subtle radial ambient glow at center
-    const glow = ctx.createRadialGradient(width / 2, height / 2, 20, width / 2, height / 2, Math.max(width, height) * 0.65);
-    glow.addColorStop(0, "rgba(255,255,255,0.025)");
-    glow.addColorStop(1, "rgba(0,0,0,0.35)");
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, width, height);
-
-    if (state.showTerrain) {
-      drawTerrain(width, height);
-    }
+    // Draw coordinate grid UNDER terrain so uncharted bed feels structured without cutting over land
     if (state.showGrid) {
       drawGrid(width, height, dimMeta);
+    }
+    if (state.showTerrain) {
+      drawTerrain(width, height, dpr);
+    }
+    if (state.showGrid) {
+      drawGridLabels(width, height);
     }
     drawOriginAndSpawn(width, height, dimMeta);
     if (state.showPins) {
@@ -1755,7 +1944,49 @@
     cursorInspectSepEl.classList.remove("hidden");
   }
 
+  function isDemoChunkExplored(dimId, wx, wz) {
+    const cx = Math.floor(wx / 16);
+    const cz = Math.floor(wz / 16);
+    const chunkNoise = Math.sin(cx * 0.55 + cz * 0.31) * 2.4 + Math.cos(cx * 0.27 - cz * 0.63) * 1.9;
+    const dist = Math.hypot(cx, cz);
+
+    if (dimId === "minecraft:the_end") {
+      if (dist < 10.5 + chunkNoise * 0.5) return true;
+      // Bridge & platform south toward Enderman XP farm (0, 120 -> chunk 0, 7.5)
+      if (Math.abs(cx) <= 1 && cz >= 0 && cz <= 12) return true;
+      if (Math.hypot(cx - 14, cz + 10) < 4.5 + chunkNoise * 0.4) return true;
+      if (Math.hypot(cx + 15, cz - 9) < 4.2 + chunkNoise * 0.35) return true;
+      return false;
+    }
+
+    if (dimId === "minecraft:the_nether") {
+      if (dist < 8.5 + chunkNoise * 0.65) return true;
+      // Cardinal ice-boat highway corridors
+      if (Math.abs(cx) <= 1 && Math.abs(cz) <= 22) return true;
+      if (Math.abs(cz) <= 1 && Math.abs(cx) <= 22) return true;
+      // Explored pocket around NetherRunner (-35, 60 -> chunk -2, 3) & outpost
+      if (Math.hypot(cx + 10, cz - 11) < 4.4 + chunkNoise * 0.4) return true;
+      return false;
+    }
+
+    // Overworld: organic explored continent around spawn + arms to demo bases/farms + outposts
+    if (dist < 13.5 + chunkNoise * 1.1) return true;
+    // Corridor & pocket around Alex's Cliffside Base (145, -110 -> chunk 9, -7)
+    if (Math.hypot(cx - 11, cz + 8) < 5.2 + chunkNoise * 0.5) return true;
+    // Corridor & pocket around Iron Farm (-184, 128 -> chunk -12, 8)
+    if (Math.hypot(cx + 12, cz - 9) < 5.5 + chunkNoise * 0.5) return true;
+    // Pocket around KaiBuilder (210, 185 -> chunk 13, 11)
+    if (Math.hypot(cx - 14, cz - 12) < 5.8 + chunkNoise * 0.5) return true;
+    // Winding river/trail exploration arm to the northwest
+    const armDist = Math.abs(cz + cx * 0.65 + Math.sin(cx * 0.35) * 2.2);
+    if (cx < -6 && cx > -26 && armDist < 2.1) return true;
+    return false;
+  }
+
   function sampleDemoSurface(dimId, wx, wz) {
+    if (!isDemoChunkExplored(dimId, wx, wz)) {
+      return { y: null, biome: null };
+    }
     const n1 = Math.sin(wx * 0.008) * Math.cos(wz * 0.008);
     const n2 = Math.sin((wx + wz) * 0.019) * 0.45;
     const n3 = Math.cos((wx - wz * 1.3) * 0.041) * 0.2;
@@ -1944,6 +2175,11 @@
         const wx = rx * state.tileSize + px * scale;
         const idx = (py * size + px) * 4;
 
+        if (!isDemoChunkExplored(dimId, wx, wz)) {
+          data[idx + 3] = 0;
+          continue;
+        }
+
         const n1 = Math.sin(wx * 0.008) * Math.cos(wz * 0.008);
         const n2 = Math.sin((wx + wz) * 0.019) * 0.45;
         const n3 = Math.cos((wx - wz * 1.3) * 0.041) * 0.2;
@@ -2010,7 +2246,7 @@
     return c;
   }
 
-  function drawTerrain(width, height) {
+  function drawTerrain(width, height, dpr) {
     const dimTiles = state.data?.tiles?.[state.activeDimension];
     if (!dimTiles) return;
 
@@ -2023,25 +2259,71 @@
     const minRz = Math.floor(topLeft.z / tileSize);
     const maxRz = Math.floor(bottomRight.z / tileSize);
 
-    ctx.save();
-    ctx.imageSmoothingEnabled = state.camera.zoom < 1.5;
-
+    // Collect drawable tiles first so we avoid unnecessary offscreen clears
+    const drawList = [];
     for (let rz = minRz; rz <= maxRz; rz++) {
       for (let rx = minRx; rx <= maxRx; rx++) {
-        const key = `${rx},${rz}`;
-        const rev = dimTiles[key];
+        const rev = dimTiles[`${rx},${rz}`];
         if (rev === undefined) continue;
-
         const tileDrawable = getOrFetchTile(state.activeDimension, rx, rz, rev);
         if (!tileDrawable) continue;
-
-        const screenPos = worldToScreen(rx * tileSize, rz * tileSize);
-        const drawSize = tileSize * state.camera.zoom;
-        // Slight +0.5px overlap prevents hairline seams at fractional zoom levels
-        ctx.drawImage(tileDrawable, screenPos.x, screenPos.y, drawSize + 0.5, drawSize + 0.5);
+        drawList.push({ rx, rz, tileDrawable });
       }
     }
+    if (drawList.length === 0) return;
 
+    // Resize reusable offscreen buffers only when viewport changes
+    const cw = Math.max(1, Math.floor(width * dpr));
+    const ch = Math.max(1, Math.floor(height * dpr));
+    if (terrainCanvas.width !== cw || terrainCanvas.height !== ch) {
+      terrainCanvas.width = cw;
+      terrainCanvas.height = ch;
+    }
+    const hw = Math.max(1, Math.round(width / 8));
+    const hh = Math.max(1, Math.round(height / 8));
+    if (haloCanvas.width !== hw || haloCanvas.height !== hh) {
+      haloCanvas.width = hw;
+      haloCanvas.height = hh;
+    }
+
+    // 1. Composite all visible tiles onto single terrainCanvas (eliminates tile seam artifacts)
+    terrainCtx.save();
+    terrainCtx.setTransform(1, 0, 0, 1, 0, 0);
+    terrainCtx.clearRect(0, 0, cw, ch);
+    terrainCtx.scale(dpr, dpr);
+    terrainCtx.imageSmoothingEnabled = state.camera.zoom < 1.5;
+
+    const drawSize = tileSize * state.camera.zoom;
+    for (const item of drawList) {
+      const screenPos = worldToScreen(item.rx * tileSize, item.rz * tileSize);
+      terrainCtx.drawImage(item.tileDrawable, screenPos.x, screenPos.y, drawSize + 0.5, drawSize + 0.5);
+    }
+    terrainCtx.restore();
+
+    // 2. Downscale composite onto ~1/8-res haloCanvas for soft biome-tinted fog-of-war mist
+    haloCtx.clearRect(0, 0, hw, hh);
+    haloCtx.imageSmoothingEnabled = true;
+    haloCtx.drawImage(terrainCanvas, 0, 0, cw, ch, 0, 0, hw, hh);
+
+    // 3. Paint soft darkened halo BEHIND crisp terrain with uniform multi-directional bleed
+    const spread = Math.max(4, Math.min(13, 5 + state.camera.zoom * 3.2));
+    const haloAlpha = Math.max(0.22, Math.min(0.35, 0.36 - state.camera.zoom * 0.02));
+    const passAlpha = haloAlpha * 0.34;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.globalAlpha = passAlpha;
+    ctx.drawImage(haloCanvas, 0, 0, hw, hh, -spread, -spread, width, height);
+    ctx.drawImage(haloCanvas, 0, 0, hw, hh, spread, -spread, width, height);
+    ctx.drawImage(haloCanvas, 0, 0, hw, hh, -spread, spread, width, height);
+    ctx.drawImage(haloCanvas, 0, 0, hw, hh, spread, spread, width, height);
+    ctx.globalAlpha = haloAlpha * 0.45;
+    ctx.drawImage(haloCanvas, 0, 0, hw, hh, 0, 0, width, height);
+
+    // 4. Composite crisp full-resolution terrain directly on top
+    ctx.globalAlpha = 1;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(terrainCanvas, 0, 0, cw, ch, 0, 0, width, height);
     ctx.restore();
   }
 
@@ -2094,7 +2376,7 @@
     // Axis lines at X=0 and Z=0
     const origin = worldToScreen(0, 0);
     ctx.beginPath();
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
     ctx.lineWidth = 1.25;
     if (origin.x >= 0 && origin.x <= width) {
       ctx.moveTo(Math.round(origin.x) + 0.5, 0);
@@ -2105,24 +2387,45 @@
       ctx.lineTo(width, Math.round(origin.y) + 0.5);
     }
     ctx.stroke();
+  }
 
-    // Grid coordinate labels along top and left edges
-    ctx.font = '10.5px ui-monospace, Menlo, Consolas, monospace';
-    ctx.fillStyle = "rgba(148, 163, 184, 0.55)";
+  function drawGridLabels(width, height) {
+    const zoom = state.camera.zoom;
+    const major = pickGridStep(zoom);
+    const topLeft = screenToWorld(0, 0);
+    const bottomRight = screenToWorld(width, height);
+    const startMajorX = Math.floor(topLeft.x / major) * major;
+    const startMajorZ = Math.floor(topLeft.z / major) * major;
+
+    ctx.save();
+    ctx.font = '10px ui-monospace, Menlo, Consolas, monospace';
+    ctx.fillStyle = "rgba(203, 213, 225, 0.45)";
+    ctx.strokeStyle = "rgba(10, 14, 21, 0.72)";
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = "round";
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
+
+    const topClear = width <= 960 ? 104 : 64;
+    const rightClear = state.sidebarOpen && width > 960 ? width - 340 : width - 48;
+
     for (let wx = startMajorX; wx <= bottomRight.x; wx += major) {
       const sx = worldToScreen(wx, 0).x;
-      if (sx > 40 && sx < width - 40) {
-        ctx.fillText(String(wx), sx + 4, 6);
+      if (sx > 48 && sx < rightClear) {
+        const txt = String(wx);
+        ctx.strokeText(txt, sx + 4, topClear);
+        ctx.fillText(txt, sx + 4, topClear);
       }
     }
     for (let wz = startMajorZ; wz <= bottomRight.z; wz += major) {
       const sy = worldToScreen(0, wz).y;
-      if (sy > 26 && sy < height - 56) {
-        ctx.fillText(String(wz), 6, sy + 4);
+      if (sy > topClear + 18 && sy < height - 96) {
+        const txt = String(wz);
+        ctx.strokeText(txt, 8, sy + 4);
+        ctx.fillText(txt, 8, sy + 4);
       }
     }
+    ctx.restore();
   }
 
   function drawOriginAndSpawn(width, height, dimMeta) {
@@ -2529,32 +2832,33 @@
   }
 
   function drawCompass(width) {
-    const cx = width - 36;
-    const cy = 36;
+    const desktopSidebar = state.sidebarOpen && width > 960;
+    const cx = desktopSidebar ? width - 358 : width - 34;
+    const cy = width <= 960 ? 132 : 94;
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.fillStyle = "rgba(17, 22, 31, 0.75)";
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+    ctx.fillStyle = "rgba(13, 18, 27, 0.78)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.arc(0, 0, 18, 0, Math.PI * 2);
+    ctx.arc(0, 0, 17, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
     // North arrow
     ctx.fillStyle = "#ef4444";
     ctx.beginPath();
-    ctx.moveTo(0, -11);
-    ctx.lineTo(3.5, -2);
-    ctx.lineTo(-3.5, -2);
+    ctx.moveTo(0, -10);
+    ctx.lineTo(3.2, -2);
+    ctx.lineTo(-3.2, -2);
     ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = "rgba(255, 255, 255, 0.25)";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
     ctx.beginPath();
-    ctx.moveTo(0, 11);
-    ctx.lineTo(3.5, 2);
-    ctx.lineTo(-3.5, 2);
+    ctx.moveTo(0, 10);
+    ctx.lineTo(3.2, 2);
+    ctx.lineTo(-3.2, 2);
     ctx.closePath();
     ctx.fill();
 
@@ -2562,7 +2866,7 @@
     ctx.fillStyle = "#f8fafc";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("N", 0, -25);
+    ctx.fillText("N", 0, -23);
     ctx.restore();
   }
 
@@ -2646,7 +2950,7 @@
     }
   }
 
-  function fitAllPlayersInDimension() {
+  function fitOrCenterSpawn() {
     const players = Array.from(state.trackedPlayers.values()).filter(
       (p) => p.dimension === state.activeDimension
     );
@@ -2656,24 +2960,37 @@
       centerOnSpawn();
       return;
     }
+
+    let targetX, targetZ, targetZoom;
     if (players.length === 1) {
-      state.camera.targetX = players[0].renderX;
-      state.camera.targetZ = players[0].renderZ;
-      state.camera.targetZoom = 1.25;
+      targetX = players[0].renderX;
+      targetZ = players[0].renderZ;
+      targetZoom = 1.25;
+    } else {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const p of players) {
+        minX = Math.min(minX, p.renderX);
+        maxX = Math.max(maxX, p.renderX);
+        minZ = Math.min(minZ, p.renderZ);
+        maxZ = Math.max(maxZ, p.renderZ);
+      }
+      const spanX = Math.max(80, maxX - minX);
+      const spanZ = Math.max(80, maxZ - minZ);
+      targetX = (minX + maxX) / 2;
+      targetZ = (minZ + maxZ) / 2;
+      targetZoom = clampZoom(Math.min((state.viewW * 0.65) / spanX, (state.viewH * 0.65) / spanZ));
+    }
+
+    // If camera is already framed on the players, second click centers on spawn
+    const nearPos = Math.hypot(state.camera.targetX - targetX, state.camera.targetZ - targetZ) < 12;
+    const nearZoom = Math.abs(state.camera.targetZoom - targetZoom) / Math.max(0.01, targetZoom) < 0.08;
+    if (nearPos && nearZoom) {
+      centerOnSpawn();
       return;
     }
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (const p of players) {
-      minX = Math.min(minX, p.renderX);
-      maxX = Math.max(maxX, p.renderX);
-      minZ = Math.min(minZ, p.renderZ);
-      maxZ = Math.max(maxZ, p.renderZ);
-    }
-    const spanX = Math.max(80, maxX - minX);
-    const spanZ = Math.max(80, maxZ - minZ);
-    state.camera.targetX = (minX + maxX) / 2;
-    state.camera.targetZ = (minZ + maxZ) / 2;
-    state.camera.targetZoom = clampZoom(Math.min((state.viewW * 0.65) / spanX, (state.viewH * 0.65) / spanZ));
+    state.camera.targetX = targetX;
+    state.camera.targetZ = targetZ;
+    state.camera.targetZoom = targetZoom;
   }
 
   function centerOnSpawn() {
@@ -2711,6 +3028,9 @@
 
   canvas.addEventListener("pointerdown", (e) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (isEditableElement(document.activeElement)) {
+      document.activeElement.blur();
+    }
     canvas.setPointerCapture(e.pointerId);
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (activePointers.size === 1) {
@@ -2849,44 +3169,71 @@
     zoomAt(1 / 1.4, state.viewW / 2, state.viewH / 2);
   });
 
-  document.getElementById("fitAllBtn").addEventListener("click", fitAllPlayersInDimension);
-  document.getElementById("centerSpawnBtn").addEventListener("click", centerOnSpawn);
+  fitSpawnBtn.addEventListener("click", fitOrCenterSpawn);
 
-  const toggleTerrainBtn = document.getElementById("toggleTerrainBtn");
+  layersBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setLayersOpen(!state.layersOpen);
+  });
+
+  document.addEventListener("pointerdown", (e) => {
+    if (
+      state.layersOpen &&
+      !layersPopoverEl.contains(e.target) &&
+      !layersBtn.contains(e.target)
+    ) {
+      setLayersOpen(false);
+    }
+  });
+
   toggleTerrainBtn.addEventListener("click", () => {
     state.showTerrain = !state.showTerrain;
-    toggleTerrainBtn.classList.toggle("active", state.showTerrain);
+    syncLayerButton(toggleTerrainBtn, state.showTerrain);
   });
 
   toggleElevationBtn.addEventListener("click", () => {
     state.showElevation = !state.showElevation;
     if (state.showElevation && !state.showTerrain) {
       state.showTerrain = true;
-      toggleTerrainBtn.classList.add("active");
+      syncLayerButton(toggleTerrainBtn, true);
     }
-    toggleElevationBtn.classList.toggle("active", state.showElevation);
+    syncLayerButton(toggleElevationBtn, state.showElevation);
     elevationLegendEl.classList.toggle("hidden", !state.showElevation);
   });
 
-  const toggleTrailsBtn = document.getElementById("toggleTrailsBtn");
   toggleTrailsBtn.addEventListener("click", () => {
     state.showTrails = !state.showTrails;
-    toggleTrailsBtn.classList.toggle("active", state.showTrails);
+    syncLayerButton(toggleTrailsBtn, state.showTrails);
   });
 
-  const toggleGridBtn = document.getElementById("toggleGridBtn");
   toggleGridBtn.addEventListener("click", () => {
     state.showGrid = !state.showGrid;
-    toggleGridBtn.classList.toggle("active", state.showGrid);
+    syncLayerButton(toggleGridBtn, state.showGrid);
   });
 
   togglePinsBtn.addEventListener("click", () => {
     state.showPins = !state.showPins;
-    togglePinsBtn.classList.toggle("active", state.showPins);
+    syncLayerButton(togglePinsBtn, state.showPins);
   });
 
   addPinModeBtn.addEventListener("click", () => {
+    setLayersOpen(false);
     setAddPinMode(!state.addPinMode);
+  });
+
+  copyCoordsBtn.addEventListener("click", async () => {
+    const cmd = `/tp ${Math.round(state.cursor.x)} ~ ${Math.round(state.cursor.z)}`;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      coordsCopiedBadgeEl.classList.remove("hidden");
+      if (state.coordsCopiedTimer) clearTimeout(state.coordsCopiedTimer);
+      state.coordsCopiedTimer = setTimeout(() => {
+        coordsCopiedBadgeEl.classList.add("hidden");
+        state.coordsCopiedTimer = null;
+      }, 1400);
+    } catch {
+      window.prompt("Copy teleport command:", cmd);
+    }
   });
 
   tabPlayersBtn.addEventListener("click", () => setSidebarTab("players"));
@@ -2909,8 +3256,8 @@
     renderFeedPanel();
   });
 
-  document.getElementById("toggleSidebarBtn").addEventListener("click", () => {
-    sidebarEl.classList.toggle("open");
+  toggleSidebarBtn.addEventListener("click", () => {
+    setSidebarOpen(!state.sidebarOpen);
   });
 
   playerSearchEl.addEventListener("input", () => {
@@ -3045,22 +3392,50 @@
     }
   });
 
+  function isEditableElement(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+  }
+
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (state.modal.open) {
         closePinModal();
         return;
       }
+      if (state.layersOpen) {
+        setLayersOpen(false);
+        return;
+      }
       if (state.addPinMode) {
         setAddPinMode(false);
         return;
       }
-      clearSelection();
+      if (state.selectedUuid || state.selectedPinId) {
+        clearSelection();
+        return;
+      }
+      if (state.sidebarOpen && window.innerWidth <= 960) {
+        setSidebarOpen(false);
+      }
       return;
     }
-    const tag = document.activeElement?.tagName;
-    if (state.modal.open || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    if (e.key === "+" || e.key === "=") {
+    if (
+      state.modal.open ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey ||
+      isEditableElement(document.activeElement) ||
+      isEditableElement(e.target)
+    ) {
+      return;
+    }
+    if (e.key === "b" || e.key === "B" || e.code === "KeyB") {
+      if (e.repeat) return;
+      e.preventDefault();
+      setSidebarOpen(!state.sidebarOpen);
+    } else if (e.key === "+" || e.key === "=") {
       zoomAt(1.3, state.viewW / 2, state.viewH / 2);
     } else if (e.key === "-") {
       zoomAt(1 / 1.3, state.viewW / 2, state.viewH / 2);
@@ -3078,6 +3453,7 @@
   });
 
   // Boot
+  setSidebarOpen(state.sidebarOpen);
   resizeCanvas();
   renderPinCategoryChips();
   updatePinEditControls();
