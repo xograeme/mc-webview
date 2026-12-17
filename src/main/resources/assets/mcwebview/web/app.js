@@ -130,6 +130,7 @@
   const lastUpdatedEl = document.getElementById("lastUpdated");
   const demoToggleBtn = document.getElementById("demoToggleBtn");
   const mapLoadingOverlayEl = document.getElementById("mapLoadingOverlay");
+  const hudTopNoticesEl = document.getElementById("hudTopNotices");
   const bannerNoticeEl = document.getElementById("bannerNotice");
   const bannerTextEl = document.getElementById("bannerText");
   const bannerActionEl = document.getElementById("bannerAction");
@@ -138,11 +139,11 @@
   const toggleSidebarBtn = document.getElementById("toggleSidebarBtn");
 
   const copyCoordsBtn = document.getElementById("copyCoordsBtn");
+  const copyLinkBtn = document.getElementById("copyLinkBtn");
   const coordsCopiedBadgeEl = document.getElementById("coordsCopiedBadge");
   const cursorXEl = document.getElementById("cursorX");
   const cursorZEl = document.getElementById("cursorZ");
   const cursorChunkEl = document.getElementById("cursorChunk");
-  const cursorInspectSepEl = document.getElementById("cursorInspectSep");
   const cursorInspectEl = document.getElementById("cursorInspect");
   const elevationLegendEl = document.getElementById("elevationLegend");
   const portalHintEl = document.getElementById("portalHint");
@@ -168,6 +169,7 @@
   const cardVoiceBadgeEl = document.getElementById("cardVoiceBadge");
   const cardFollowBtn = document.getElementById("cardFollowBtn");
   const cardCopyTpBtn = document.getElementById("cardCopyTpBtn");
+  const cardCopyLinkBtn = document.getElementById("cardCopyLinkBtn");
   const cardCloseBtn = document.getElementById("cardCloseBtn");
 
   // Pin Card Elements
@@ -187,6 +189,7 @@
   const pinCardAuthorEl = document.getElementById("pinCardAuthor");
   const pinCardDistanceEl = document.getElementById("pinCardDistance");
   const pinCardCopyTpBtn = document.getElementById("pinCardCopyTpBtn");
+  const pinCardCopyLinkBtn = document.getElementById("pinCardCopyLinkBtn");
   const pinCardEditBtn = document.getElementById("pinCardEditBtn");
   const pinCardDeleteBtn = document.getElementById("pinCardDeleteBtn");
   const pinCardCloseBtn = document.getElementById("pinCardCloseBtn");
@@ -228,6 +231,13 @@
     sidebarOpen: window.innerWidth > 1080,
     layersOpen: false,
     coordsCopiedTimer: null,
+    linkCopiedTimer: null,
+    noticesOffset: 0,
+    pendingDeepLink: null,
+    hashSyncTimer: null,
+    lastHashKey: "",
+    lastSyncedHash: "",
+    lastHashFlushAt: 0,
     selectedUuid: null,
     selectedPinId: null,
     following: false,
@@ -669,11 +679,25 @@
     }
     updatePinEditControls();
 
-    // Initialize camera on world spawn on first load
-    if (!state.camera.initialized && snapshot.spawn) {
+    // Apply initial deep-link (wins over default spawn-center) or initialize on world spawn
+    const dims = getAvailableDimensions(snapshot);
+    if (state.pendingDeepLink) {
+      const dl = state.pendingDeepLink;
+      state.pendingDeepLink = null;
+      applyDeepLink(dl, true);
+      if (!dims.includes(state.activeDimension) && dims.length > 0) {
+        setActiveDimension(dims[0], true);
+      }
+    } else if (!state.camera.initialized && snapshot.spawn) {
       state.camera.x = state.camera.targetX = snapshot.spawn.x || 0;
       state.camera.z = state.camera.targetZ = snapshot.spawn.z || 0;
       state.camera.initialized = true;
+      state.lastHashKey = formatMapHash(
+        state.activeDimension,
+        state.camera.targetX,
+        state.camera.targetZ,
+        state.camera.targetZoom
+      );
     }
 
     // Sync tracked players & trails
@@ -725,9 +749,8 @@
     }
 
     // Ensure active dimension exists
-    const dims = getAvailableDimensions(snapshot);
     if (!dims.includes(state.activeDimension) && dims.length > 0) {
-      setActiveDimension(dims[0]);
+      setActiveDimension(dims[0], true);
     }
 
     renderHeader(snapshot);
@@ -819,6 +842,17 @@
     pollStatus();
   }
 
+  function updateNoticesOffset() {
+    const hasNotice =
+      !bannerNoticeEl.classList.contains("hidden") ||
+      !renderProgressPillEl.classList.contains("hidden");
+    const h = hasNotice ? Math.ceil(hudTopNoticesEl.getBoundingClientRect().height) + 8 : 0;
+    if (h !== state.noticesOffset) {
+      state.noticesOffset = h;
+      document.documentElement.style.setProperty("--hud-notices-h", `${h}px`);
+    }
+  }
+
   function showBanner(text, actionLabel, actionCb) {
     bannerTextEl.textContent = text;
     bannerNoticeEl.classList.remove("hidden");
@@ -829,10 +863,12 @@
     } else {
       bannerActionEl.classList.add("hidden");
     }
+    updateNoticesOffset();
   }
 
   function hideBanner() {
     bannerNoticeEl.classList.add("hidden");
+    updateNoticesOffset();
   }
 
   // Header & Tabs Rendering
@@ -872,6 +908,7 @@
     } else {
       renderProgressPillEl.classList.add("hidden");
     }
+    updateNoticesOffset();
 
     const updated = snapshot.updatedAt ? new Date(snapshot.updatedAt).toLocaleTimeString() : "—";
     const tileRegions = snapshot.tileStats?.regions ?? 0;
@@ -906,7 +943,7 @@
     }
   }
 
-  function setActiveDimension(dimId) {
+  function setActiveDimension(dimId, skipHashSync = false) {
     state.activeDimension = dimId;
     const known = dimId in DIMENSION_META ? dimId : "custom";
     document.body.setAttribute("data-dimension", known);
@@ -917,6 +954,9 @@
     }
     updatePortalHint();
     setCursorInspectDisplay(null, null);
+    if (!skipHashSync) {
+      scheduleHashSync();
+    }
   }
 
   function setSidebarTab(tab) {
@@ -1044,10 +1084,11 @@
       if (hasCoords) {
         card.querySelector(".feed-coords-btn").addEventListener("click", () => {
           state.following = false;
-          setActiveDimension(ev.dimension);
+          setActiveDimension(ev.dimension, true);
           state.camera.targetX = ev.x;
           state.camera.targetZ = ev.z;
           if (state.camera.targetZoom < 1.0) state.camera.targetZoom = 1.25;
+          scheduleHashSync();
           closeSidebarOnMobile();
         });
       }
@@ -1819,16 +1860,18 @@
 
   function updateScaleBar() {
     const niceSteps = [8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384];
+    const maxBarPx = state.viewW <= 640 ? 64 : 132;
+    const minBarPx = state.viewW <= 640 ? 34 : 48;
     let chosen = niceSteps[0];
     for (const step of niceSteps) {
       const px = step * state.camera.zoom;
-      if (px >= 56 && px <= 160) {
+      if (px >= minBarPx && px <= maxBarPx) {
         chosen = step;
         break;
       }
-      if (px < 56) chosen = step;
+      if (px < minBarPx) chosen = step;
     }
-    const widthPx = Math.max(44, Math.min(180, Math.round(chosen * state.camera.zoom)));
+    const widthPx = Math.max(minBarPx, Math.min(maxBarPx, Math.round(chosen * state.camera.zoom)));
     const label = `${chosen.toLocaleString()} blocks`;
     if (widthPx !== state.lastScaleWidth) {
       state.lastScaleWidth = widthPx;
@@ -1864,6 +1907,7 @@
       canvas.width = w;
       canvas.height = h;
     }
+    updateNoticesOffset();
   }
 
   function lerpAngleDeg(a, b, t) {
@@ -1963,6 +2007,7 @@
     state.camera.z += (state.camera.targetZ - state.camera.z) * camSmooth;
     state.camera.zoom += (state.camera.targetZoom - state.camera.zoom) * camSmooth;
 
+    scheduleHashSync();
     updateScaleBar();
 
     ctx.save();
@@ -2014,16 +2059,18 @@
     const biome = formatBiomeId(biomeRaw);
     const hasY = typeof y === "number" && Number.isFinite(y);
     if (!hasY && !biome) {
-      cursorInspectEl.classList.add("hidden");
-      cursorInspectSepEl.classList.add("hidden");
+      cursorInspectEl.textContent = "Uncharted";
+      cursorInspectEl.title = "";
+      cursorInspectEl.classList.add("muted");
       return;
     }
     const parts = [];
     if (hasY) parts.push(`Y ${Math.round(y)}`);
     if (biome) parts.push(biome);
-    cursorInspectEl.textContent = parts.join(" · ");
-    cursorInspectEl.classList.remove("hidden");
-    cursorInspectSepEl.classList.remove("hidden");
+    const label = parts.join(" · ");
+    cursorInspectEl.textContent = label;
+    cursorInspectEl.title = label;
+    cursorInspectEl.classList.remove("muted");
   }
 
   function isDemoChunkExplored(dimId, wx, wz) {
@@ -2423,13 +2470,13 @@
       ctx.strokeStyle = dimMeta.gridMinor;
       ctx.lineWidth = 1;
       const startX = Math.floor(topLeft.x / minor) * minor;
-      for (let wx = startX; wx <= bottomRight.x; wx += minor) {
+      for (let wx = startX, n = 0; wx <= bottomRight.x && n < 512; wx += minor, n++) {
         const sx = Math.round(worldToScreen(wx, 0).x) + 0.5;
         ctx.moveTo(sx, 0);
         ctx.lineTo(sx, height);
       }
       const startZ = Math.floor(topLeft.z / minor) * minor;
-      for (let wz = startZ; wz <= bottomRight.z; wz += minor) {
+      for (let wz = startZ, n = 0; wz <= bottomRight.z && n < 512; wz += minor, n++) {
         const sy = Math.round(worldToScreen(0, wz).y) + 0.5;
         ctx.moveTo(0, sy);
         ctx.lineTo(width, sy);
@@ -2442,13 +2489,13 @@
     ctx.strokeStyle = dimMeta.gridMajor;
     ctx.lineWidth = 1;
     const startMajorX = Math.floor(topLeft.x / major) * major;
-    for (let wx = startMajorX; wx <= bottomRight.x; wx += major) {
+    for (let wx = startMajorX, n = 0; wx <= bottomRight.x && n < 512; wx += major, n++) {
       const sx = Math.round(worldToScreen(wx, 0).x) + 0.5;
       ctx.moveTo(sx, 0);
       ctx.lineTo(sx, height);
     }
     const startMajorZ = Math.floor(topLeft.z / major) * major;
-    for (let wz = startMajorZ; wz <= bottomRight.z; wz += major) {
+    for (let wz = startMajorZ, n = 0; wz <= bottomRight.z && n < 512; wz += major, n++) {
       const sy = Math.round(worldToScreen(0, wz).y) + 0.5;
       ctx.moveTo(0, sy);
       ctx.lineTo(width, sy);
@@ -2488,10 +2535,10 @@
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
 
-    const topClear = width <= 960 ? 104 : 64;
+    const topClear = (width <= 960 ? 116 : 64) + state.noticesOffset;
     const rightClear = state.sidebarOpen && width > 960 ? width - 340 : width - 48;
 
-    for (let wx = startMajorX; wx <= bottomRight.x; wx += major) {
+    for (let wx = startMajorX, n = 0; wx <= bottomRight.x && n < 512; wx += major, n++) {
       const sx = worldToScreen(wx, 0).x;
       if (sx > 48 && sx < rightClear) {
         const txt = String(wx);
@@ -2499,7 +2546,7 @@
         ctx.fillText(txt, sx + 4, topClear);
       }
     }
-    for (let wz = startMajorZ; wz <= bottomRight.z; wz += major) {
+    for (let wz = startMajorZ, n = 0; wz <= bottomRight.z && n < 512; wz += major, n++) {
       const sy = worldToScreen(0, wz).y;
       if (sy > topClear + 18 && sy < height - 96) {
         const txt = String(wz);
@@ -2914,9 +2961,12 @@
   }
 
   function drawCompass(width) {
+    if (state.sidebarOpen && width <= 960) return;
     const desktopSidebar = state.sidebarOpen && width > 960;
     const cx = desktopSidebar ? width - 358 : width - 34;
-    const cy = width <= 960 ? 132 : 94;
+    const baseCy = width <= 960 ? 150 : 94;
+    const noticeShift = width <= 960 || (desktopSidebar && width <= 1280) ? state.noticesOffset : 0;
+    const cy = baseCy + noticeShift;
     ctx.save();
     ctx.translate(cx, cy);
     ctx.fillStyle = "rgba(13, 18, 27, 0.78)";
@@ -3017,9 +3067,213 @@
     return closest;
   }
 
-  // Camera Actions
+  // Camera Actions & Shareable Map Deep-Links
+  const DIM_HASH_ALIASES = {
+    overworld: "minecraft:overworld",
+    nether: "minecraft:the_nether",
+    the_nether: "minecraft:the_nether",
+    end: "minecraft:the_end",
+    the_end: "minecraft:the_end",
+  };
+
+  const MAX_WORLD_COORD = 30000000;
+
+  function clampCoord(v) {
+    return Math.max(-MAX_WORLD_COORD, Math.min(MAX_WORLD_COORD, v));
+  }
+
   function clampZoom(z) {
     return Math.max(0.015, Math.min(8, z));
+  }
+
+  function parseMapHash(hashStr) {
+    if (typeof hashStr !== "string") return null;
+    const stripped = hashStr.replace(/^#\/?/, "").replace(/\/+$/, "").trim();
+    if (!stripped) return null;
+    const parts = stripped.split("/");
+    if (parts.length !== 3 && parts.length !== 4) return null;
+
+    let rawDim;
+    try {
+      rawDim = decodeURIComponent(parts[0]).trim();
+    } catch {
+      return null;
+    }
+    if (!rawDim) return null;
+
+    const dimension = DIM_HASH_ALIASES[rawDim.toLowerCase()] || rawDim;
+    if (!/^[a-z0-9_.-]+(?::[a-z0-9_.-]+)?$/i.test(dimension)) return null;
+
+    if (parts[1] === "" || parts[2] === "") return null;
+    const rawX = Number(parts[1]);
+    const rawZ = Number(parts[2]);
+    if (!Number.isFinite(rawX) || !Number.isFinite(rawZ)) return null;
+    const x = clampCoord(rawX);
+    const z = clampCoord(rawZ);
+
+    let zoom = null;
+    if (parts.length === 4) {
+      if (parts[3] === "") return null;
+      const zNum = Number(parts[3]);
+      if (!Number.isFinite(zNum)) return null;
+      zoom = clampZoom(zNum);
+    }
+    return { dimension, x, z, zoom };
+  }
+
+  function formatMapHash(dim, x, z, zoom) {
+    const safeDim = typeof dim === "string" && dim.trim() ? dim.trim() : "minecraft:overworld";
+    const rx = Number.isFinite(x) ? (Math.round(x) || 0) : 0;
+    const rz = Number.isFinite(z) ? (Math.round(z) || 0) : 0;
+    const clamped = clampZoom(Number.isFinite(zoom) ? zoom : 1);
+    const decimals = clamped < 0.1 ? 3 : 2;
+    const rzoom = Number(clamped.toFixed(decimals));
+    return `#${safeDim}/${rx}/${rz}/${rzoom}`;
+  }
+
+  function buildMapUrl(dim, x, z, zoom) {
+    const hash = formatMapHash(dim, x, z, zoom);
+    try {
+      const url = new URL(window.location.href);
+      url.hash = hash;
+      return url.toString();
+    } catch {
+      return window.location.href.split("#")[0] + hash;
+    }
+  }
+
+  function flushHashSync() {
+    if (state.hashSyncTimer) {
+      clearTimeout(state.hashSyncTimer);
+      state.hashSyncTimer = null;
+    }
+    if (!state.camera.initialized || state.pendingDeepLink) return;
+    const nextHash = formatMapHash(
+      state.activeDimension,
+      state.camera.targetX,
+      state.camera.targetZ,
+      state.camera.targetZoom
+    );
+    state.lastHashKey = nextHash;
+    state.lastHashFlushAt = performance.now();
+    if (nextHash === state.lastSyncedHash && window.location.hash === nextHash) return;
+    try {
+      history.replaceState(null, "", nextHash);
+      state.lastSyncedHash = nextHash;
+    } catch {
+      // Ignore restricted history environments (e.g. sandboxed iframe)
+    }
+  }
+
+  function scheduleHashSync() {
+    if (!state.camera.initialized || state.pendingDeepLink) return;
+    const nextKey = formatMapHash(
+      state.activeDimension,
+      state.camera.targetX,
+      state.camera.targetZ,
+      state.camera.targetZoom
+    );
+    if (nextKey === state.lastHashKey) return;
+    state.lastHashKey = nextKey;
+    if (state.hashSyncTimer) {
+      clearTimeout(state.hashSyncTimer);
+      state.hashSyncTimer = null;
+    }
+    if (state.following && performance.now() - state.lastHashFlushAt >= 1000) {
+      flushHashSync();
+      return;
+    }
+    state.hashSyncTimer = setTimeout(flushHashSync, 300);
+  }
+
+  function applyDeepLink(dl, immediate = false) {
+    if (!dl) return false;
+    state.following = false;
+    if (!state.data || getAvailableDimensions(state.data).includes(dl.dimension) || dl.dimension in DIMENSION_META) {
+      setActiveDimension(dl.dimension, true);
+    }
+    state.camera.targetX = dl.x;
+    state.camera.targetZ = dl.z;
+    if (dl.zoom !== null) {
+      state.camera.targetZoom = dl.zoom;
+    }
+    if (immediate) {
+      state.camera.x = dl.x;
+      state.camera.z = dl.z;
+      if (dl.zoom !== null) {
+        state.camera.zoom = dl.zoom;
+      }
+    }
+    state.camera.initialized = true;
+    updateSelectedPlayerCard();
+    const normalized = formatMapHash(
+      state.activeDimension,
+      state.camera.targetX,
+      state.camera.targetZ,
+      state.camera.targetZoom
+    );
+    state.lastHashKey = normalized;
+    state.lastSyncedHash = normalized;
+    state.lastHashFlushAt = performance.now();
+    try {
+      history.replaceState(null, "", normalized);
+    } catch {
+      // Ignore restricted history environments
+    }
+    return true;
+  }
+
+  function fallbackCopyExecCommand(text) {
+    if (typeof document.execCommand !== "function") return false;
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.left = "-9999px";
+    ta.style.opacity = "0";
+    const prevFocus = document.activeElement;
+    document.body.appendChild(ta);
+    let ok = false;
+    try {
+      if (typeof ta.focus === "function") ta.focus({ preventScroll: true });
+      if (typeof ta.select === "function") ta.select();
+      if (typeof ta.setSelectionRange === "function") ta.setSelectionRange(0, text.length);
+      ok = Boolean(document.execCommand("copy"));
+    } catch {
+      ok = false;
+    } finally {
+      if (ta.parentNode && typeof ta.parentNode.removeChild === "function") {
+        ta.parentNode.removeChild(ta);
+      } else if (typeof ta.remove === "function") {
+        ta.remove();
+      }
+      if (prevFocus && prevFocus !== ta && typeof prevFocus.focus === "function") {
+        try {
+          prevFocus.focus({ preventScroll: true });
+        } catch {
+          // Ignore focus restore errors
+        }
+      }
+    }
+    return ok;
+  }
+
+  async function copyTextWithFeedback(text, promptLabel, onSuccess) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        if (onSuccess) onSuccess();
+        return;
+      }
+    } catch {
+      // Fall through to execCommand fallback
+    }
+    if (fallbackCopyExecCommand(text)) {
+      if (onSuccess) onSuccess();
+      return;
+    }
+    window.prompt(promptLabel, text);
   }
 
   function zoomAt(factor, screenX, screenY) {
@@ -3089,10 +3343,14 @@
   // Pointer & Wheel Interactions
   let isDragging = false;
   let dragMoved = false;
+  let downPtrX = 0;
+  let downPtrY = 0;
   let lastPtrX = 0;
   let lastPtrY = 0;
   let activePointers = new Map();
   let lastPinchDist = null;
+  let lastPinchMidX = null;
+  let lastPinchMidY = null;
 
   canvas.addEventListener("contextmenu", (e) => {
     e.preventDefault();
@@ -3118,13 +3376,25 @@
     if (activePointers.size === 1) {
       isDragging = true;
       dragMoved = false;
-      lastPtrX = e.clientX;
-      lastPtrY = e.clientY;
+      downPtrX = lastPtrX = e.clientX;
+      downPtrY = lastPtrY = e.clientY;
       canvas.classList.add("dragging");
     } else if (activePointers.size === 2) {
       isDragging = false;
+      dragMoved = true;
+      canvas.classList.remove("dragging");
+      const rect = canvas.getBoundingClientRect();
       const pts = Array.from(activePointers.values());
       lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      lastPinchMidX = (pts[0].x + pts[1].x) / 2 - rect.left;
+      lastPinchMidY = (pts[0].y + pts[1].y) / 2 - rect.top;
+    } else if (activePointers.size > 2) {
+      isDragging = false;
+      dragMoved = true;
+      canvas.classList.remove("dragging");
+      lastPinchDist = null;
+      lastPinchMidX = null;
+      lastPinchMidY = null;
     }
   });
 
@@ -3151,29 +3421,42 @@
     if (activePointers.size === 2) {
       const pts = Array.from(activePointers.values());
       const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-      if (lastPinchDist && dist > 0) {
-        const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
-        const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
-        zoomAt(dist / lastPinchDist, midX, midY);
+      const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+      const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+      if (lastPinchDist && lastPinchDist > 4 && dist > 4 && lastPinchMidX !== null) {
+        if (state.following) {
+          state.following = false;
+          updateSelectedPlayerCard();
+        }
+        const worldAtPrevMid = screenToWorld(lastPinchMidX, lastPinchMidY);
+        const nextZoom = clampZoom(state.camera.zoom * (dist / lastPinchDist));
+        state.camera.zoom = state.camera.targetZoom = nextZoom;
+        state.camera.x = state.camera.targetX = worldAtPrevMid.x - (midX - state.viewW / 2) / nextZoom;
+        state.camera.z = state.camera.targetZ = worldAtPrevMid.z - (midY - state.viewH / 2) / nextZoom;
       }
       lastPinchDist = dist;
+      lastPinchMidX = midX;
+      lastPinchMidY = midY;
       return;
     }
 
     if (isDragging) {
       const dx = e.clientX - lastPtrX;
       const dy = e.clientY - lastPtrY;
-      if (Math.hypot(dx, dy) > 2) {
+      const tapSlop = e.pointerType === "touch" ? 8 : 3;
+      if (!dragMoved && Math.hypot(e.clientX - downPtrX, e.clientY - downPtrY) > tapSlop) {
         dragMoved = true;
+      }
+      if (dragMoved) {
         if (state.following) {
           state.following = false;
           updateSelectedPlayerCard();
         }
+        state.camera.targetX -= dx / state.camera.zoom;
+        state.camera.targetZ -= dy / state.camera.zoom;
+        state.camera.x = state.camera.targetX;
+        state.camera.z = state.camera.targetZ;
       }
-      state.camera.targetX -= dx / state.camera.zoom;
-      state.camera.targetZ -= dy / state.camera.zoom;
-      state.camera.x = state.camera.targetX;
-      state.camera.z = state.camera.targetZ;
       lastPtrX = e.clientX;
       lastPtrY = e.clientY;
     } else {
@@ -3193,7 +3476,7 @@
 
   function endPointer(e) {
     const rect = canvas.getBoundingClientRect();
-    if (isDragging && !dragMoved && activePointers.size === 1) {
+    if (e.type === "pointerup" && isDragging && !dragMoved && activePointers.size === 1) {
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
       if (state.addPinMode) {
@@ -3221,8 +3504,26 @@
       }
     }
     activePointers.delete(e.pointerId);
-    if (activePointers.size < 2) lastPinchDist = null;
-    if (activePointers.size === 0) {
+    if (activePointers.size === 2) {
+      // Re-seed pinch anchor on 3-finger -> 2-finger transition so zoom/camera never jumps
+      const pts = Array.from(activePointers.values());
+      lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      lastPinchMidX = (pts[0].x + pts[1].x) / 2 - rect.left;
+      lastPinchMidY = (pts[0].y + pts[1].y) / 2 - rect.top;
+    } else if (activePointers.size < 2) {
+      lastPinchDist = null;
+      lastPinchMidX = null;
+      lastPinchMidY = null;
+    }
+    if (activePointers.size === 1) {
+      // Seamless 2-finger -> 1-finger handoff with zero camera jump
+      const [remaining] = activePointers.values();
+      lastPtrX = remaining.x;
+      lastPtrY = remaining.y;
+      isDragging = true;
+      dragMoved = true;
+      canvas.classList.add("dragging");
+    } else if (activePointers.size === 0) {
       isDragging = false;
       canvas.classList.remove("dragging");
     }
@@ -3281,6 +3582,7 @@
     }
     syncLayerButton(toggleElevationBtn, state.showElevation);
     elevationLegendEl.classList.toggle("hidden", !state.showElevation);
+    document.body.classList.toggle("elevation-active", state.showElevation);
   });
 
   toggleTrailsBtn.addEventListener("click", () => {
@@ -3303,19 +3605,36 @@
     setAddPinMode(!state.addPinMode);
   });
 
-  copyCoordsBtn.addEventListener("click", async () => {
+  copyCoordsBtn.addEventListener("click", () => {
     const cmd = `/tp ${Math.round(state.cursor.x)} ~ ${Math.round(state.cursor.z)}`;
-    try {
-      await navigator.clipboard.writeText(cmd);
+    copyTextWithFeedback(cmd, "Copy teleport command:", () => {
       coordsCopiedBadgeEl.classList.remove("hidden");
       if (state.coordsCopiedTimer) clearTimeout(state.coordsCopiedTimer);
       state.coordsCopiedTimer = setTimeout(() => {
         coordsCopiedBadgeEl.classList.add("hidden");
         state.coordsCopiedTimer = null;
       }, 1400);
-    } catch {
-      window.prompt("Copy teleport command:", cmd);
-    }
+    });
+  });
+
+  copyLinkBtn.addEventListener("click", () => {
+    const url = buildMapUrl(
+      state.activeDimension,
+      state.camera.targetX,
+      state.camera.targetZ,
+      state.camera.targetZoom
+    );
+    const labelEl = copyLinkBtn.querySelector(".dock-link-label");
+    copyTextWithFeedback(url, "Copy shareable map link:", () => {
+      copyLinkBtn.classList.add("copied");
+      if (labelEl) labelEl.textContent = "Copied";
+      if (state.linkCopiedTimer) clearTimeout(state.linkCopiedTimer);
+      state.linkCopiedTimer = setTimeout(() => {
+        copyLinkBtn.classList.remove("copied");
+        if (labelEl) labelEl.textContent = "Link";
+        state.linkCopiedTimer = null;
+      }, 1400);
+    });
   });
 
   tabPlayersBtn.addEventListener("click", () => setSidebarTab("players"));
@@ -3369,19 +3688,28 @@
   cardCloseBtn.addEventListener("click", clearSelection);
   pinCardCloseBtn.addEventListener("click", clearSelection);
 
-  pinCardCopyTpBtn.addEventListener("click", async () => {
+  pinCardCopyTpBtn.addEventListener("click", () => {
     const pin = state.pins.find((p) => p.id === state.selectedPinId);
     if (!pin) return;
     const cmd = `/tp @s ${Math.round(pin.x)} ${Math.round(pin.y)} ${Math.round(pin.z)}`;
-    try {
-      await navigator.clipboard.writeText(cmd);
+    copyTextWithFeedback(cmd, "Copy teleport command:", () => {
       pinCardCopyTpBtn.textContent = "Copied!";
       setTimeout(() => {
         pinCardCopyTpBtn.textContent = "Copy /tp";
       }, 1400);
-    } catch {
-      window.prompt("Copy teleport command:", cmd);
-    }
+    });
+  });
+
+  pinCardCopyLinkBtn.addEventListener("click", () => {
+    const pin = state.pins.find((p) => p.id === state.selectedPinId);
+    if (!pin) return;
+    const url = buildMapUrl(pin.dimension, pin.x, pin.z, 1.5);
+    copyTextWithFeedback(url, "Copy waypoint map link:", () => {
+      pinCardCopyLinkBtn.textContent = "Copied!";
+      setTimeout(() => {
+        pinCardCopyLinkBtn.textContent = "Copy Link";
+      }, 1400);
+    });
   });
 
   pinCardPortalJumpBtn.addEventListener("click", () => {
@@ -3459,19 +3787,28 @@
     updateSelectedPlayerCard();
   });
 
-  cardCopyTpBtn.addEventListener("click", async () => {
+  cardCopyTpBtn.addEventListener("click", () => {
     const p = state.trackedPlayers.get(state.selectedUuid);
     if (!p) return;
     const cmd = `/tp @s ${Math.round(p.x)} ${Math.round(p.y)} ${Math.round(p.z)}`;
-    try {
-      await navigator.clipboard.writeText(cmd);
+    copyTextWithFeedback(cmd, "Copy teleport command:", () => {
       cardCopyTpBtn.textContent = "Copied!";
       setTimeout(() => {
         cardCopyTpBtn.textContent = "Copy /tp";
       }, 1400);
-    } catch {
-      window.prompt("Copy teleport command:", cmd);
-    }
+    });
+  });
+
+  cardCopyLinkBtn.addEventListener("click", () => {
+    const p = state.trackedPlayers.get(state.selectedUuid);
+    if (!p) return;
+    const url = buildMapUrl(p.dimension, p.x, p.z, 2);
+    copyTextWithFeedback(url, "Copy player map link:", () => {
+      cardCopyLinkBtn.textContent = "Copied!";
+      setTimeout(() => {
+        cardCopyLinkBtn.textContent = "Copy Link";
+      }, 1400);
+    });
   });
 
   function isEditableElement(el) {
@@ -3486,6 +3823,10 @@
         closePinModal();
         return;
       }
+      if (state.sidebarOpen && window.innerWidth <= 960) {
+        setSidebarOpen(false);
+        return;
+      }
       if (state.layersOpen) {
         setLayersOpen(false);
         return;
@@ -3497,9 +3838,6 @@
       if (state.selectedUuid || state.selectedPinId) {
         clearSelection();
         return;
-      }
-      if (state.sidebarOpen && window.innerWidth <= 960) {
-        setSidebarOpen(false);
       }
       return;
     }
@@ -3528,13 +3866,32 @@
     new ResizeObserver(resizeCanvas).observe(canvas);
   }
   window.addEventListener("resize", resizeCanvas);
+  window.addEventListener("hashchange", () => {
+    if (window.location.hash === state.lastSyncedHash) return;
+    const dl = parseMapHash(window.location.hash);
+    if (!dl) return;
+    state.pendingDeepLink = null;
+    applyDeepLink(dl, false);
+  });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       pollStatus();
     }
   });
 
-  // Boot
+  // Boot (parse initial URL hash deep-link before first poll so it wins over spawn-center)
+  state.pendingDeepLink = parseMapHash(window.location.hash);
+  if (state.pendingDeepLink) {
+    const dl = state.pendingDeepLink;
+    state.activeDimension = dl.dimension;
+    document.body.setAttribute("data-dimension", dl.dimension in DIMENSION_META ? dl.dimension : "custom");
+    state.camera.x = state.camera.targetX = dl.x;
+    state.camera.z = state.camera.targetZ = dl.z;
+    if (dl.zoom !== null) {
+      state.camera.zoom = state.camera.targetZoom = dl.zoom;
+    }
+    state.camera.initialized = true;
+  }
   setSidebarOpen(state.sidebarOpen);
   resizeCanvas();
   renderPinCategoryChips();

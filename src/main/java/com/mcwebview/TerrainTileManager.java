@@ -1058,6 +1058,11 @@ public final class TerrainTileManager {
             byte[] pngBytes = baos.toByteArray();
 
             Path file = getRegionFilePath(region.key);
+            Path elevFile = getElevationFilePath(region.key);
+            Path metaFile = getMetaFilePath(region.key);
+            if (file == null || elevFile == null || metaFile == null) {
+                return;
+            }
             Files.createDirectories(file.getParent());
             Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
             Files.write(tmp, pngBytes);
@@ -1069,7 +1074,6 @@ public final class TerrainTileManager {
             ImageIO.write(region.elevationImage, "PNG", elevBaos);
             byte[] elevPngBytes = elevBaos.toByteArray();
 
-            Path elevFile = getElevationFilePath(region.key);
             Path elevTmp = elevFile.resolveSibling(elevFile.getFileName() + ".tmp");
             Files.write(elevTmp, elevPngBytes);
             Files.move(elevTmp, elevFile, StandardCopyOption.REPLACE_EXISTING);
@@ -1093,7 +1097,7 @@ public final class TerrainTileManager {
                 }
                 localBiomes[i] = lIdx;
             }
-            writeInspectMeta(getMetaFilePath(region.key), region.heights, localBiomes, localPalette);
+            writeInspectMeta(metaFile, region.heights, localBiomes, localPalette);
             inspectMetaCache.remove(region.key);
 
             long rev = System.currentTimeMillis();
@@ -1115,7 +1119,7 @@ public final class TerrainTileManager {
             }
         }
         Path file = getRegionFilePath(key);
-        if (!Files.exists(file)) {
+        if (file == null || !Files.exists(file)) {
             return null;
         }
         try {
@@ -1136,7 +1140,7 @@ public final class TerrainTileManager {
             }
         }
         Path file = getElevationFilePath(key);
-        if (!Files.exists(file)) {
+        if (file == null || !Files.exists(file)) {
             return null;
         }
         try {
@@ -1198,7 +1202,7 @@ public final class TerrainTileManager {
             return cached;
         }
         Path file = getRegionFilePath(key);
-        if (!Files.exists(file)) {
+        if (file == null || !Files.exists(file)) {
             return null;
         }
         try {
@@ -1221,7 +1225,7 @@ public final class TerrainTileManager {
             return cached;
         }
         Path file = getElevationFilePath(key);
-        if (!Files.exists(file)) {
+        if (file == null || !Files.exists(file)) {
             return null;
         }
         try {
@@ -1329,7 +1333,7 @@ public final class TerrainTileManager {
             return null;
         }
         Path file = getMetaFilePath(key);
-        if (!Files.exists(file)) {
+        if (file == null || !Files.exists(file)) {
             return null;
         }
         try {
@@ -1357,21 +1361,33 @@ public final class TerrainTileManager {
     }
 
     private Path getRegionFilePath(RegionKey key) {
-        return tilesRootDir
-            .resolve(sanitizeDimId(key.dimId))
-            .resolve("r." + key.rx + "." + key.rz + ".png");
+        return resolveSafeTilePath(key.dimId, "r." + key.rx + "." + key.rz + ".png");
     }
 
     private Path getElevationFilePath(RegionKey key) {
-        return tilesRootDir
-            .resolve(sanitizeDimId(key.dimId))
-            .resolve("e." + key.rx + "." + key.rz + ".png");
+        return resolveSafeTilePath(key.dimId, "e." + key.rx + "." + key.rz + ".png");
     }
 
     private Path getMetaFilePath(RegionKey key) {
-        return tilesRootDir
-            .resolve(sanitizeDimId(key.dimId))
-            .resolve("m." + key.rx + "." + key.rz + ".dat");
+        return resolveSafeTilePath(key.dimId, "m." + key.rx + "." + key.rz + ".dat");
+    }
+
+    private Path resolveSafeTilePath(String dimId, String fileName) {
+        Path root = this.tilesRootDir;
+        if (root == null || dimId == null || dimId.isBlank()) {
+            return null;
+        }
+        String trimmed = dimId.trim();
+        if (".".equals(trimmed) || "..".equals(trimmed)) {
+            return null;
+        }
+        String safeDim = sanitizeDimId(trimmed);
+        if (safeDim.isEmpty() || ".".equals(safeDim) || "..".equals(safeDim)) {
+            return null;
+        }
+        Path normRoot = root.toAbsolutePath().normalize();
+        Path resolved = normRoot.resolve(safeDim).resolve(fileName).normalize();
+        return resolved.startsWith(normRoot) ? resolved : null;
     }
 
     private short internBiome(String biomeId) {
@@ -1419,7 +1435,14 @@ public final class TerrainTileManager {
     }
 
     public static String sanitizeDimId(String dimId) {
-        return dimId.replace(':', '_').replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (dimId == null || dimId.isBlank()) {
+            return "_";
+        }
+        String sanitized = dimId.replace(':', '_').replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (".".equals(sanitized) || "..".equals(sanitized) || sanitized.contains("..")) {
+            sanitized = sanitized.replace('.', '_');
+        }
+        return sanitized;
     }
 
     private static String unsanitizeDimId(String folder) {

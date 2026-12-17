@@ -70,6 +70,8 @@
     hoveredChunk: null,
     demoQueued: 0,
     demoRendered: 384,
+    failedAvatars: new Set(),
+    lastPlayersSig: "",
   };
 
   function loadToken() {
@@ -115,14 +117,20 @@
     return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
   }
 
-  function getAdminAvatarSrc(player) {
-    const name = player?.name || "Unknown";
-    if (state.demoMode) return makeFallbackAvatar(name);
+  function buildAdminAvatarUrl(player) {
+    if (state.demoMode) return "";
     const params = [];
     if (player?.uuid) params.push("uuid=" + encodeURIComponent(player.uuid));
     if (player?.name) params.push("name=" + encodeURIComponent(player.name));
     if (player?.avatarRev) params.push("v=" + encodeURIComponent(player.avatarRev));
-    return params.length > 0 ? "/api/avatar?" + params.join("&") : makeFallbackAvatar(name);
+    return params.length > 0 ? "/api/avatar?" + params.join("&") : "";
+  }
+
+  function getAdminAvatarSrc(player) {
+    const name = player?.name || "Unknown";
+    const url = buildAdminAvatarUrl(player);
+    if (!url || state.failedAvatars.has(url)) return makeFallbackAvatar(name);
+    return url;
   }
 
   function formatDimName(dimId) {
@@ -608,9 +616,20 @@
   function renderPlayersTable(players) {
     adminPlayerCountEl.textContent = `${players.length} online`;
     if (players.length === 0) {
+      if (state.lastPlayersSig === "empty") return;
+      state.lastPlayersSig = "empty";
       adminPlayersBodyEl.innerHTML = '<tr><td colspan="8" class="meta-subtle">No players online.</td></tr>';
       return;
     }
+
+    const sig = players.map((p) => {
+      const hands = [p.mainHand, p.offHand].filter(Boolean).join(",");
+      const armor = Array.isArray(p.armor) ? p.armor.filter(Boolean).join(",") : "";
+      const avatarSrc = getAdminAvatarSrc(p);
+      return `${p.uuid || ""}|${p.name || ""}|${avatarSrc}|${p.dimension || ""}|${Math.round(p.x ?? 0)},${Math.round(p.y ?? 0)},${Math.round(p.z ?? 0)}|${Number(p.health ?? 0).toFixed(1)}/${Number(p.maxHealth ?? 20).toFixed(0)}|${p.food ?? 0}|${p.xpLevel ?? 0}|${p.gamemode || ""}|${p.ping ?? 0}|${hands}|${armor}`;
+    }).join(";");
+    if (sig === state.lastPlayersSig) return;
+    state.lastPlayersSig = sig;
 
     adminPlayersBodyEl.innerHTML = players.map((p, idx) => {
       const hands = [p.mainHand, p.offHand].filter(Boolean);
@@ -621,13 +640,14 @@
       const armorHtml = armorList.length
         ? armorList.map((item) => `<span class="gear-pill">${escapeHtml(item)}</span>`).join("")
         : '<span class="meta-subtle">None</span>';
+      const avatarUrl = buildAdminAvatarUrl(p);
       const avatarSrc = getAdminAvatarSrc(p);
 
       return `
         <tr>
           <td>
             <div class="admin-player-cell">
-              <img class="admin-player-avatar" data-player-idx="${idx}" src="${avatarSrc}" alt="" width="24" height="24">
+              <img class="admin-player-avatar" data-player-idx="${idx}" data-avatar-url="${escapeHtml(avatarUrl)}" src="${avatarSrc}" alt="" width="24" height="24">
               <strong>${escapeHtml(p.name || "Unknown")}</strong>
             </div>
           </td>
@@ -644,9 +664,11 @@
 
     adminPlayersBodyEl.querySelectorAll(".admin-player-avatar").forEach((imgEl) => {
       const idx = Number(imgEl.getAttribute("data-player-idx"));
+      const failedUrl = imgEl.getAttribute("data-avatar-url");
       const fallback = makeFallbackAvatar(players[idx]?.name || "?");
       imgEl.onerror = () => {
         imgEl.onerror = null;
+        if (failedUrl) state.failedAvatars.add(failedUrl);
         imgEl.src = fallback;
       };
     });
@@ -673,6 +695,8 @@
 
   function toggleDemo(force) {
     state.demoMode = typeof force === "boolean" ? force : !state.demoMode;
+    state.failedAvatars.clear();
+    state.lastPlayersSig = "";
     if (state.demoMode) {
       pollAdmin();
     } else if (state.token) {
@@ -687,6 +711,8 @@
 
   logoutBtn.addEventListener("click", () => {
     state.token = "";
+    state.failedAvatars.clear();
+    state.lastPlayersSig = "";
     saveToken("");
     tokenInputEl.value = "";
     showGate("");

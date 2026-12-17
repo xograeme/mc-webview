@@ -13,6 +13,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -35,6 +37,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -50,7 +53,7 @@ public final class PlayerAvatarManager {
 
     public static final int AVATAR_SIZE = 64;
     private static final int FACE_SIZE = 8;
-    private static final int PIXEL_SCALE = AVATAR_SIZE / FACE_SIZE;
+    private static final int MAX_SKIN_DIMENSION = 2048;
     private static final int MAX_MEMORY_ENTRIES = 256;
     private static final int MAX_NEGATIVE_ENTRIES = 512;
     private static final int MAX_SKIN_BYTES = 512 * 1024;
@@ -62,6 +65,7 @@ public final class PlayerAvatarManager {
     private record AvatarEntry(byte[] png, String skinUrl, String hash) {}
 
     private final Object cacheLock = new Object();
+    private final Object diskWriteLock = new Object();
     private final Map<String, AvatarEntry> memoryCache = new LinkedHashMap<>(64, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, AvatarEntry> eldest) {
@@ -393,22 +397,34 @@ public final class PlayerAvatarManager {
         if (file == null || pngBytes == null || pngBytes.length == 0) {
             return false;
         }
-        try {
-            Path parent = file.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-            Path tmp = file.resolveSibling(file.getFileName().toString() + ".tmp");
-            Files.write(tmp, pngBytes);
+        synchronized (diskWriteLock) {
+            Path tmp = null;
             try {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+                Path parent = file.getParent();
+                if (parent != null) {
+                    Files.createDirectories(parent);
+                }
+                tmp = Files.createTempFile(parent, file.getFileName().toString() + ".", ".tmp");
+                Files.write(tmp, pngBytes);
+                try {
+                    Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+                }
+                tmp = null;
+                return true;
+            } catch (IOException e) {
+                LOGGER.warn("Failed writing cached avatar {}: {}", file, e.getMessage());
+                return false;
+            } finally {
+                if (tmp != null) {
+                    try {
+                        Files.deleteIfExists(tmp);
+                    } catch (IOException ignored) {
+                        // best-effort cleanup
+                    }
+                }
             }
-            return true;
-        } catch (IOException e) {
-            LOGGER.warn("Failed writing cached avatar {}: {}", file, e.getMessage());
-            return false;
         }
     }
 
@@ -632,36 +648,66 @@ public final class PlayerAvatarManager {
         if (rawSkinPng == null || rawSkinPng.length == 0) {
             return null;
         }
-        try {
-            BufferedImage skin = ImageIO.read(new ByteArrayInputStream(rawSkinPng));
-            return renderHeadPng(skin);
+        try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(rawSkinPng))) {
+            if (iis == null) {
+                return null;
+            }
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
+            if (!readers.hasNext()) {
+                return null;
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(iis, true, true);
+                int w = reader.getWidth(0);
+                int h = reader.getHeight(0);
+                if (w < 64 || h < 32 || w > MAX_SKIN_DIMENSION || h > MAX_SKIN_DIMENSION) {
+                    return null;
+                }
+                BufferedImage skin = reader.read(0);
+                return renderHeadPng(skin);
+            } finally {
+                reader.dispose();
+            }
         } catch (Exception e) {
             return null;
         }
     }
 
     /**
-     * Composites the 8x8 face (8,8)-(16,16) and 8x8 hat overlay (40,8)-(48,16)
+     * Composites the face (8*scale,8*scale) and hat overlay (40*scale,8*scale)
      * onto a crisp nearest-neighbor 64x64 ARGB PNG without Graphics2D (headless safe).
+     * Supports standard 64x32/64x64 skins as well as HD integer-scaled skins (128x128, 256x256, etc.).
      */
     public static byte[] renderHeadPng(BufferedImage skin) {
-        if (skin == null || skin.getWidth() < 64 || skin.getHeight() < 32) {
+        if (skin == null
+            || skin.getWidth() < 64
+            || skin.getHeight() < 32
+            || skin.getWidth() > MAX_SKIN_DIMENSION
+            || skin.getHeight() > MAX_SKIN_DIMENSION) {
             return null;
         }
-        boolean legacySkin = skin.getHeight() < 64;
-        boolean applyHat = !legacySkin || !isSolidBlackHat(skin);
+        int scale = Math.max(1, Math.min(skin.getWidth() / 64, skin.getHeight() / 32));
+        int faceSize = FACE_SIZE * scale;
+        int faceX = 8 * scale;
+        int faceY = 8 * scale;
+        int hatX = 40 * scale;
+        boolean legacySkin = skin.getHeight() < 64 * scale;
+        boolean applyHat = !legacySkin || !isSolidBlackHat(skin, hatX, faceY, faceSize);
 
         BufferedImage out = new BufferedImage(AVATAR_SIZE, AVATAR_SIZE, BufferedImage.TYPE_INT_ARGB);
-        for (int y = 0; y < FACE_SIZE; y++) {
-            for (int x = 0; x < FACE_SIZE; x++) {
-                int faceRgb = skin.getRGB(8 + x, 8 + y);
+        for (int oy = 0; oy < AVATAR_SIZE; oy++) {
+            int sy = (oy * faceSize) / AVATAR_SIZE;
+            for (int ox = 0; ox < AVATAR_SIZE; ox++) {
+                int sx = (ox * faceSize) / AVATAR_SIZE;
+                int faceRgb = skin.getRGB(faceX + sx, faceY + sy);
                 int baseR = (faceRgb >>> 16) & 0xFF;
                 int baseG = (faceRgb >>> 8) & 0xFF;
                 int baseB = faceRgb & 0xFF;
 
                 int finalArgb;
                 if (applyHat) {
-                    int hatArgb = skin.getRGB(40 + x, 8 + y);
+                    int hatArgb = skin.getRGB(hatX + sx, faceY + sy);
                     int ha = (hatArgb >>> 24) & 0xFF;
                     if (ha == 0) {
                         finalArgb = 0xFF000000 | (baseR << 16) | (baseG << 8) | baseB;
@@ -681,13 +727,7 @@ public final class PlayerAvatarManager {
                     finalArgb = 0xFF000000 | (baseR << 16) | (baseG << 8) | baseB;
                 }
 
-                int destX = x * PIXEL_SCALE;
-                int destY = y * PIXEL_SCALE;
-                for (int dy = 0; dy < PIXEL_SCALE; dy++) {
-                    for (int dx = 0; dx < PIXEL_SCALE; dx++) {
-                        out.setRGB(destX + dx, destY + dy, finalArgb);
-                    }
-                }
+                out.setRGB(ox, oy, finalArgb);
             }
         }
 
@@ -700,10 +740,10 @@ public final class PlayerAvatarManager {
         }
     }
 
-    private static boolean isSolidBlackHat(BufferedImage skin) {
-        for (int y = 0; y < FACE_SIZE; y++) {
-            for (int x = 0; x < FACE_SIZE; x++) {
-                if (skin.getRGB(40 + x, 8 + y) != 0xFF000000) {
+    private static boolean isSolidBlackHat(BufferedImage skin, int hatX, int hatY, int size) {
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                if (skin.getRGB(hatX + x, hatY + y) != 0xFF000000) {
                     return false;
                 }
             }

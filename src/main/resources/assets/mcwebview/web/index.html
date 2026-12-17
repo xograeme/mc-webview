@@ -60,7 +60,7 @@
         </div>
       </header>
 
-      <div class="hud-top-notices">
+      <div id="hudTopNotices" class="hud-top-notices">
         <div id="bannerNotice" class="banner-notice hidden" role="status">
           <span id="bannerText"></span>
           <button id="bannerAction" class="banner-btn hidden" type="button"></button>
@@ -115,9 +115,10 @@
           </div>
         </div>
 
-        <div class="card-actions">
+        <div class="card-actions player-card-actions">
           <button id="cardFollowBtn" class="action-btn primary" type="button">Following</button>
           <button id="cardCopyTpBtn" class="action-btn" type="button">Copy /tp</button>
+          <button id="cardCopyLinkBtn" class="action-btn" type="button">Copy Link</button>
         </div>
       </aside>
 
@@ -171,6 +172,7 @@
 
         <div class="card-actions pin-card-actions">
           <button id="pinCardCopyTpBtn" class="action-btn primary" type="button">Copy /tp</button>
+          <button id="pinCardCopyLinkBtn" class="action-btn" type="button">Copy Link</button>
           <button id="pinCardEditBtn" class="action-btn" type="button">Edit</button>
           <button id="pinCardDeleteBtn" class="action-btn danger" type="button">Delete</button>
         </div>
@@ -190,19 +192,29 @@
 
         <div id="coordDock" class="coord-dock">
           <div class="coord-dock-primary">
-            <button id="copyCoordsBtn" class="dock-coords-btn" type="button" title="Click to copy /tp command">
-              <span class="readout-pair"><span class="axis-tag">X</span><span id="cursorX" class="coord-val">0</span></span>
-              <span class="readout-pair"><span class="axis-tag">Z</span><span id="cursorZ" class="coord-val">0</span></span>
-              <svg class="copy-coords-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="9" y="9" width="13" height="13" rx="2"></rect>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+            <div class="coord-dock-coords-group">
+              <button id="copyCoordsBtn" class="dock-coords-btn" type="button" title="Click to copy /tp command">
+                <span class="readout-pair"><span class="axis-tag">X</span><span id="cursorX" class="coord-val">0</span></span>
+                <span class="readout-pair"><span class="axis-tag">Z</span><span id="cursorZ" class="coord-val">0</span></span>
+                <svg class="copy-coords-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span id="coordsCopiedBadge" class="copied-badge hidden">Copied /tp</span>
+              </button>
+              <span class="readout-sep" aria-hidden="true">·</span>
+              <span id="cursorChunk" class="readout-chunk">Chunk 0, 0</span>
+            </div>
+            <button id="copyLinkBtn" class="dock-link-btn" type="button" title="Copy shareable map link" aria-label="Copy shareable map link">
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
               </svg>
-              <span id="coordsCopiedBadge" class="copied-badge hidden">Copied /tp</span>
+              <span class="dock-link-label">Link</span>
             </button>
-            <span class="readout-sep" aria-hidden="true">·</span>
-            <span id="cursorChunk" class="readout-chunk">Chunk 0, 0</span>
-            <span id="cursorInspectSep" class="readout-sep hidden" aria-hidden="true">·</span>
-            <span id="cursorInspect" class="readout-inspect hidden"></span>
+          </div>
+          <div class="coord-dock-inspect">
+            <span id="cursorInspect" class="readout-inspect muted">Uncharted</span>
           </div>
           <div class="coord-dock-secondary">
             <span id="portalHint" class="portal-hint"></span>
@@ -214,7 +226,7 @@
         </div>
       </div>
 
-      <div class="hud-bottom-right" role="toolbar" aria-label="Map controls">
+      <div id="mapControls" class="hud-bottom-right" role="toolbar" aria-label="Map controls">
         <div class="layers-control-wrap">
           <button id="layersBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="layersPopover" title="Toggle map layers">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
