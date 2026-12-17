@@ -98,11 +98,14 @@ public final class McWebViewMod implements ModInitializer {
             if (config.enableActivityFeed) {
                 activityTracker.recordJoin(player);
             }
+            boolean inManager = server.getPlayerManager() != null
+                && server.getPlayerManager().getPlayer(player.getUuid()) != null;
+            int onlineCount = computePostEventPlayerCount(server.getCurrentPlayerCount(), inManager, true);
             discordBridge.sendJoinLeave(
                 player.getName().getString(),
                 player.getUuidAsString(),
                 true,
-                server.getCurrentPlayerCount(),
+                onlineCount,
                 server.getMaxPlayerCount()
             );
         });
@@ -112,11 +115,15 @@ public final class McWebViewMod implements ModInitializer {
             if (config.enableActivityFeed) {
                 activityTracker.recordLeave(player);
             }
+            // DISCONNECT can fire on Netty IO thread before PlayerManager.remove; avoid unsynchronized map read off-thread.
+            boolean inManager = !server.isOnThread()
+                || (server.getPlayerManager() != null && server.getPlayerManager().getPlayer(player.getUuid()) != null);
+            int onlineCount = computePostEventPlayerCount(server.getCurrentPlayerCount(), inManager, false);
             discordBridge.sendJoinLeave(
                 player.getName().getString(),
                 player.getUuidAsString(),
                 false,
-                Math.max(0, server.getCurrentPlayerCount() - 1),
+                onlineCount,
                 server.getMaxPlayerCount()
             );
         });
@@ -455,6 +462,13 @@ public final class McWebViewMod implements ModInitializer {
             true
         );
         return 1;
+    }
+
+    static int computePostEventPlayerCount(int currentCount, boolean playerInManager, boolean joined) {
+        if (joined) {
+            return Math.max(1, currentCount + (playerInManager ? 0 : 1));
+        }
+        return Math.max(0, currentCount - (playerInManager ? 1 : 0));
     }
 
     private String resolveServerName(net.minecraft.server.MinecraftServer server) {

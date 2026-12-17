@@ -61,7 +61,7 @@ public final class PlayerAvatarManager {
     private static final int MAX_SKIN_BYTES = 512 * 1024;
     private static final int MAX_PROFILE_BYTES = 64 * 1024;
     private static final long NEGATIVE_CACHE_MS = 5L * 60L * 1000L;
-    private static final String USER_AGENT = "MC-WebView/1.7.3";
+    private static final String USER_AGENT = "MC-WebView/1.7.4";
     private static final String SESSION_PROFILE_URL = "https://sessionserver.mojang.com/session/minecraft/profile/";
 
     private record AvatarEntry(byte[] png, String skinUrl, String hash) {}

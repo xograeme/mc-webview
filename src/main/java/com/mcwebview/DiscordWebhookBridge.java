@@ -36,7 +36,7 @@ public final class DiscordWebhookBridge {
     private static final long MIN_INTERVAL_MS = 1200L;
     private static final long MAX_RETRY_AFTER_MS = 10_000L;
     private static final long AVATAR_FETCH_TIMEOUT_MS = 2000L;
-    private static final String USER_AGENT = "MC-WebView/1.7.3";
+    private static final String USER_AGENT = "MC-WebView/1.7.4";
     private static final String AVATAR_FILENAME = "avatar.png";
     private static final String ATTACHMENT_AVATAR_URL = "attachment://" + AVATAR_FILENAME;
 
@@ -730,9 +730,9 @@ public final class DiscordWebhookBridge {
 
         // Prefer username over offline-mode v3 UUID on external CDN so real skins resolve on offline servers.
         if (canonicalUuid != null && (canonicalUuid.charAt(14) != '3' || validName == null)) {
-            return "https://minotar.net/helm/" + canonicalUuid.replace("-", "") + "/64.png";
+            return "https://vzge.me/face/128/" + canonicalUuid.replace("-", "") + ".png";
         }
-        return "https://minotar.net/helm/" + URLEncoder.encode(validName, StandardCharsets.UTF_8) + "/64.png";
+        return "https://vzge.me/face/128/" + URLEncoder.encode(validName, StandardCharsets.UTF_8) + ".png";
     }
 
     static boolean isPublicHttpsUrl(String rawUrl) {
