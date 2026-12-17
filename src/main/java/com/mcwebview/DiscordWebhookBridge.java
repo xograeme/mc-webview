@@ -7,6 +7,7 @@ import com.google.gson.JsonObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayOutputStream;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -19,6 +20,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -33,6 +35,24 @@ public final class DiscordWebhookBridge {
     private static final int MAX_QUEUE_CAPACITY = 64;
     private static final long MIN_INTERVAL_MS = 1200L;
     private static final long MAX_RETRY_AFTER_MS = 10_000L;
+    private static final long AVATAR_FETCH_TIMEOUT_MS = 2000L;
+    private static final String USER_AGENT = "MC-WebView/1.7.3";
+    private static final String AVATAR_FILENAME = "avatar.png";
+    private static final String ATTACHMENT_AVATAR_URL = "attachment://" + AVATAR_FILENAME;
+
+    @FunctionalInterface
+    private interface PayloadBuilder {
+        String build(WebViewConfig cfg, String resolvedUuid, String skinHash, boolean useAttachment);
+    }
+
+    private record WebhookJob(
+        WebViewConfig config,
+        String playerUuid,
+        String playerName,
+        boolean attachAvatar,
+        boolean warmPublicHash,
+        PayloadBuilder builder
+    ) {}
 
     private static final List<String> ALLOWED_PREFIXES = List.of(
         "https://discord.com/api/webhooks/",
@@ -42,7 +62,7 @@ public final class DiscordWebhookBridge {
     );
 
     private final boolean allowLocalTestUrl;
-    private final LinkedBlockingQueue<String> queue = new LinkedBlockingQueue<>(MAX_QUEUE_CAPACITY);
+    private final LinkedBlockingQueue<WebhookJob> queue = new LinkedBlockingQueue<>(MAX_QUEUE_CAPACITY);
     private final HttpClient httpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5))
         .build();
@@ -131,7 +151,8 @@ public final class DiscordWebhookBridge {
         }
         String title = started ? "Server Online" : "Server Stopping";
         String desc = cleanText(serverName, 80) + (started ? " is now online." : " is shutting down.");
-        enqueuePayload(buildEmbedPayload(title, desc, started ? 0x22C55E : 0x64748B, null, sanitizePublicBaseUrl(cfg.publicUrl, false)));
+        String payload = buildEmbedPayload(title, desc, started ? 0x22C55E : 0x64748B, null, sanitizePublicBaseUrl(cfg.publicUrl, false));
+        enqueueJob(new WebhookJob(cfg, null, null, false, false, (c, u, h, a) -> payload));
     }
 
     public void sendChat(String playerName, String uuid, String message) {
@@ -139,11 +160,17 @@ public final class DiscordWebhookBridge {
         if (cfg == null || !cfg.discordSendChat || !isConfigured()) {
             return;
         }
-        String resolvedUuid = resolveEffectiveUuid(uuid, playerName);
-        String payload = buildChatPayload(cfg, playerName, resolvedUuid, message, resolveSkinHash(resolvedUuid));
-        if (payload != null) {
-            enqueuePayload(payload);
+        if (cleanText(playerName, 48).isEmpty() || cleanText(message, 500).isEmpty()) {
+            return;
         }
+        enqueueJob(new WebhookJob(
+            cfg,
+            uuid,
+            playerName,
+            false,
+            true,
+            (c, u, h, a) -> buildChatPayload(c, playerName, u, message, h)
+        ));
     }
 
     public void sendJoinLeave(String playerName, String uuid, boolean joined, int onlineCount, int maxPlayers) {
@@ -151,8 +178,14 @@ public final class DiscordWebhookBridge {
         if (cfg == null || !cfg.discordSendJoinLeave || !isConfigured()) {
             return;
         }
-        String resolvedUuid = resolveEffectiveUuid(uuid, playerName);
-        enqueuePayload(buildJoinLeavePayload(cfg, playerName, resolvedUuid, joined, onlineCount, maxPlayers, resolveSkinHash(resolvedUuid)));
+        enqueueJob(new WebhookJob(
+            cfg,
+            uuid,
+            playerName,
+            true,
+            true,
+            (c, u, h, a) -> buildJoinLeavePayload(c, playerName, u, joined, onlineCount, maxPlayers, h, a)
+        ));
     }
 
     public void sendDeath(String playerName, String uuid, String deathMessage, String dimension, int x, int y, int z) {
@@ -160,8 +193,14 @@ public final class DiscordWebhookBridge {
         if (cfg == null || !cfg.discordSendDeaths || !isConfigured()) {
             return;
         }
-        String resolvedUuid = resolveEffectiveUuid(uuid, playerName);
-        enqueuePayload(buildDeathPayload(cfg, playerName, resolvedUuid, deathMessage, dimension, x, y, z, resolveSkinHash(resolvedUuid)));
+        enqueueJob(new WebhookJob(
+            cfg,
+            uuid,
+            playerName,
+            true,
+            true,
+            (c, u, h, a) -> buildDeathPayload(c, playerName, u, deathMessage, dimension, x, y, z, h, a)
+        ));
     }
 
     public void sendAdvancement(String message) {
@@ -173,11 +212,17 @@ public final class DiscordWebhookBridge {
         if (cfg == null || !cfg.discordSendAdvancements || !isConfigured()) {
             return;
         }
-        String resolvedUuid = resolveEffectiveUuid(uuid, playerName);
-        String payload = buildAdvancementPayload(cfg, playerName, resolvedUuid, message, resolveSkinHash(resolvedUuid));
-        if (payload != null) {
-            enqueuePayload(payload);
+        if (cleanText(message, 256).isEmpty()) {
+            return;
         }
+        enqueueJob(new WebhookJob(
+            cfg,
+            uuid,
+            playerName,
+            true,
+            true,
+            (c, u, h, a) -> buildAdvancementPayload(c, playerName, u, message, h, a)
+        ));
     }
 
     public void sendPinCreated(PinStore.Pin pin) {
@@ -189,8 +234,14 @@ public final class DiscordWebhookBridge {
         if (cfg == null || !cfg.discordSendPins || pin == null || !isConfigured()) {
             return;
         }
-        String resolvedUuid = resolveEffectiveUuid(creatorUuid, pin.createdBy());
-        enqueuePayload(buildPinCreatedPayload(cfg, pin, resolvedUuid, resolveSkinHash(resolvedUuid)));
+        enqueueJob(new WebhookJob(
+            cfg,
+            creatorUuid,
+            pin.createdBy(),
+            true,
+            true,
+            (c, u, h, a) -> buildPinCreatedPayload(c, pin, u, h, a)
+        ));
     }
 
     public boolean sendTestMessage(String serverName) {
@@ -200,7 +251,8 @@ public final class DiscordWebhookBridge {
         WebViewConfig cfg = this.config;
         String desc = "Discord webhook connected for **" + cleanText(serverName, 80) + "**.";
         String validUrl = cfg != null ? sanitizePublicBaseUrl(cfg.publicUrl, false) : null;
-        return enqueuePayload(buildEmbedPayload("MC WebView Test", desc, 0x38BDF8, null, validUrl));
+        String payload = buildEmbedPayload("MC WebView Test", desc, 0x38BDF8, null, validUrl);
+        return enqueueJob(new WebhookJob(cfg, null, null, false, false, (c, u, h, a) -> payload));
     }
 
     static String buildChatPayload(WebViewConfig cfg, String playerName, String uuid, String message, String skinHash) {
@@ -228,10 +280,24 @@ public final class DiscordWebhookBridge {
         int maxPlayers,
         String skinHash
     ) {
+        return buildJoinLeavePayload(cfg, playerName, uuid, joined, onlineCount, maxPlayers, skinHash, false);
+    }
+
+    static String buildJoinLeavePayload(
+        WebViewConfig cfg,
+        String playerName,
+        String uuid,
+        boolean joined,
+        int onlineCount,
+        int maxPlayers,
+        String skinHash,
+        boolean useAttachment
+    ) {
         String cleanName = cleanText(playerName, 48);
         String desc = "**" + cleanName + "** " + (joined ? "joined" : "left") + " the server (" + onlineCount + "/" + maxPlayers + " online)";
-        String avatar = resolveAvatarUrl(cfg, uuid, cleanName, skinHash);
-        return buildEmbedPayload(null, desc, joined ? 0x22C55E : 0x64748B, null, null, null, cleanName, avatar);
+        String publicAvatar = resolveAvatarUrl(cfg, uuid, cleanName, skinHash);
+        String embedAvatar = useAttachment ? ATTACHMENT_AVATAR_URL : publicAvatar;
+        return buildEmbedPayload(null, desc, joined ? 0x22C55E : 0x64748B, embedAvatar, null, null, cleanName, embedAvatar, publicAvatar);
     }
 
     static String buildDeathPayload(
@@ -245,6 +311,21 @@ public final class DiscordWebhookBridge {
         int z,
         String skinHash
     ) {
+        return buildDeathPayload(cfg, playerName, uuid, deathMessage, dimension, x, y, z, skinHash, false);
+    }
+
+    static String buildDeathPayload(
+        WebViewConfig cfg,
+        String playerName,
+        String uuid,
+        String deathMessage,
+        String dimension,
+        int x,
+        int y,
+        int z,
+        String skinHash,
+        boolean useAttachment
+    ) {
         String cleanName = cleanText(playerName, 48);
         String cleanMsg = cleanText(deathMessage, 256);
         String deepLink = buildMapDeepLink(cfg, dimension, x, z, 1.5);
@@ -252,22 +333,45 @@ public final class DiscordWebhookBridge {
             ? (cleanMsg.isEmpty() ? "[View on Map](" + deepLink + ")" : cleanMsg + "\n[View on Map](" + deepLink + ")")
             : cleanMsg;
         String footer = formatDimension(dimension) + " · " + x + ", " + y + ", " + z;
-        String avatar = resolveAvatarUrl(cfg, uuid, cleanName, skinHash);
-        return buildEmbedPayload("Player Death", desc, 0xEF4444, null, deepLink, footer, cleanName, avatar);
+        String publicAvatar = resolveAvatarUrl(cfg, uuid, cleanName, skinHash);
+        String embedAvatar = useAttachment ? ATTACHMENT_AVATAR_URL : publicAvatar;
+        return buildEmbedPayload("Player Death", desc, 0xEF4444, embedAvatar, deepLink, footer, cleanName, embedAvatar, publicAvatar);
     }
 
     static String buildAdvancementPayload(WebViewConfig cfg, String playerName, String uuid, String message, String skinHash) {
+        return buildAdvancementPayload(cfg, playerName, uuid, message, skinHash, false);
+    }
+
+    static String buildAdvancementPayload(
+        WebViewConfig cfg,
+        String playerName,
+        String uuid,
+        String message,
+        String skinHash,
+        boolean useAttachment
+    ) {
         String cleanMsg = cleanText(message, 256);
         if (cleanMsg.isEmpty()) {
             return null;
         }
         String cleanName = cleanText(playerName, 48);
-        String avatar = resolveAvatarUrl(cfg, uuid, cleanName, skinHash);
+        String publicAvatar = resolveAvatarUrl(cfg, uuid, cleanName, skinHash);
+        String embedAvatar = useAttachment ? ATTACHMENT_AVATAR_URL : publicAvatar;
         String authorName = !cleanName.isEmpty() ? cleanName : null;
-        return buildEmbedPayload("Advancement", cleanMsg, 0xF59E0B, null, null, null, authorName, avatar);
+        return buildEmbedPayload("Advancement", cleanMsg, 0xF59E0B, embedAvatar, null, null, authorName, embedAvatar, publicAvatar);
     }
 
     static String buildPinCreatedPayload(WebViewConfig cfg, PinStore.Pin pin, String creatorUuid, String skinHash) {
+        return buildPinCreatedPayload(cfg, pin, creatorUuid, skinHash, false);
+    }
+
+    static String buildPinCreatedPayload(
+        WebViewConfig cfg,
+        PinStore.Pin pin,
+        String creatorUuid,
+        String skinHash,
+        boolean useAttachment
+    ) {
         StringBuilder desc = new StringBuilder();
         desc.append("**").append(cleanText(pin.name(), 48)).append("** (`").append(pin.category()).append("`)\n");
         desc.append(formatDimension(pin.dimension())).append(" · `").append(pin.x()).append(", ").append(pin.y()).append(", ").append(pin.z()).append("`");
@@ -276,21 +380,22 @@ public final class DiscordWebhookBridge {
         }
         int color = parseHexColor(pin.color(), 0x38BDF8);
         String cleanCreator = cleanText(pin.createdBy(), 32);
-        String avatar = resolveAvatarUrl(cfg, creatorUuid, cleanCreator, skinHash);
-        String authorName = avatar != null && !cleanCreator.isEmpty() ? cleanCreator : null;
+        String publicAvatar = resolveAvatarUrl(cfg, creatorUuid, cleanCreator, skinHash);
+        String embedAvatar = useAttachment ? ATTACHMENT_AVATAR_URL : publicAvatar;
+        String authorName = embedAvatar != null && !cleanCreator.isEmpty() ? cleanCreator : null;
         String deepLink = buildMapDeepLink(cfg, pin.dimension(), pin.x(), pin.z(), 1.5);
         if (deepLink != null) {
             desc.append("\n[View on Map](").append(deepLink).append(")");
         }
-        return buildEmbedPayload("New Waypoint Pin", desc.toString(), color, null, deepLink, "Created by " + cleanCreator, authorName, avatar);
+        return buildEmbedPayload("New Waypoint Pin", desc.toString(), color, embedAvatar, deepLink, "Created by " + cleanCreator, authorName, embedAvatar, publicAvatar);
     }
 
     static String buildEmbedPayload(String title, String description, int color, String thumbnailUrl, String url) {
-        return buildEmbedPayload(title, description, color, thumbnailUrl, url, null, null, null);
+        return buildEmbedPayload(title, description, color, thumbnailUrl, url, null, null, null, null);
     }
 
     static String buildEmbedPayload(String title, String description, int color, String thumbnailUrl, String url, String footerText) {
-        return buildEmbedPayload(title, description, color, thumbnailUrl, url, footerText, null, null);
+        return buildEmbedPayload(title, description, color, thumbnailUrl, url, footerText, null, null, null);
     }
 
     static String buildEmbedPayload(
@@ -303,7 +408,24 @@ public final class DiscordWebhookBridge {
         String authorName,
         String authorIconUrl
     ) {
+        return buildEmbedPayload(title, description, color, thumbnailUrl, url, footerText, authorName, authorIconUrl, null);
+    }
+
+    static String buildEmbedPayload(
+        String title,
+        String description,
+        int color,
+        String thumbnailUrl,
+        String url,
+        String footerText,
+        String authorName,
+        String authorIconUrl,
+        String topAvatarUrl
+    ) {
         JsonObject root = basePayload();
+        if (topAvatarUrl != null && !topAvatarUrl.isBlank()) {
+            root.addProperty("avatar_url", topAvatarUrl);
+        }
         JsonObject embed = new JsonObject();
         if (authorName != null && !authorName.isBlank()) {
             JsonObject author = new JsonObject();
@@ -348,13 +470,13 @@ public final class DiscordWebhookBridge {
         return root;
     }
 
-    private boolean enqueuePayload(String json) {
+    private boolean enqueueJob(WebhookJob job) {
         if (!running || !isConfigured()) {
             return false;
         }
-        if (!queue.offer(json)) {
+        if (!queue.offer(job)) {
             queue.poll();
-            return queue.offer(json);
+            return queue.offer(job);
         }
         return true;
     }
@@ -362,11 +484,11 @@ public final class DiscordWebhookBridge {
     private void runWorkerLoop() {
         while (running) {
             try {
-                String payload = queue.poll(500, TimeUnit.MILLISECONDS);
-                if (payload == null) {
+                WebhookJob job = queue.poll(500, TimeUnit.MILLISECONDS);
+                if (job == null) {
                     continue;
                 }
-                postToDiscord(payload);
+                dispatchJob(job);
                 Thread.sleep(MIN_INTERVAL_MS);
             } catch (InterruptedException e) {
                 if (!running) {
@@ -379,18 +501,59 @@ public final class DiscordWebhookBridge {
         }
     }
 
-    private void postToDiscord(String payload) throws InterruptedException {
-        WebViewConfig cfg = this.config;
-        if (cfg == null || !isValidWebhookUrl(cfg.discordWebhookUrl, allowLocalTestUrl)) {
+    private void dispatchJob(WebhookJob job) throws InterruptedException {
+        WebViewConfig activeCfg = this.config;
+        WebViewConfig payloadCfg = job.config() != null ? job.config() : activeCfg;
+        if (activeCfg == null || !isValidWebhookUrl(activeCfg.discordWebhookUrl, allowLocalTestUrl)) {
             return;
         }
+
+        String cleanedName = cleanText(job.playerName(), 48);
+        String validName = isValidMcUsername(cleanedName) ? cleanedName : null;
+        String resolvedUuid = resolveEffectiveUuid(job.playerUuid(), validName);
+        byte[] avatarPng = null;
+        PlayerAvatarManager mgr = this.avatarManager;
+        if (mgr != null && (resolvedUuid != null || validName != null)) {
+            if (job.attachAvatar()) {
+                byte[] candidate = mgr.getOrFetchAvatarPng(resolvedUuid, validName, AVATAR_FETCH_TIMEOUT_MS);
+                if (isPngBytes(candidate)) {
+                    avatarPng = candidate;
+                }
+            } else if (job.warmPublicHash() && payloadCfg != null && isPublicHttpsUrl(payloadCfg.publicUrl)) {
+                mgr.getOrFetchAvatarPng(resolvedUuid, validName, AVATAR_FETCH_TIMEOUT_MS);
+            }
+        }
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException();
+        }
+
+        String skinHash = resolveSkinHash(resolvedUuid);
+        String payload = job.builder().build(payloadCfg, resolvedUuid, skinHash, avatarPng != null);
+        if (payload == null || payload.isBlank()) {
+            return;
+        }
+        postToDiscord(activeCfg.discordWebhookUrl.trim(), payload, avatarPng);
+    }
+
+    private void postToDiscord(String webhookUrl, String payload, byte[] avatarPng) throws InterruptedException {
         try {
+            String contentType;
+            byte[] body;
+            if (avatarPng != null) {
+                String boundary = "----MCWebViewBoundary" + UUID.randomUUID().toString().replace("-", "");
+                contentType = "multipart/form-data; boundary=" + boundary;
+                body = buildMultipartBody(boundary, payload, AVATAR_FILENAME, avatarPng);
+            } else {
+                contentType = "application/json";
+                body = payload.getBytes(StandardCharsets.UTF_8);
+            }
+
             HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(cfg.discordWebhookUrl.trim()))
+                .uri(URI.create(webhookUrl))
                 .timeout(Duration.ofSeconds(8))
-                .header("Content-Type", "application/json")
-                .header("User-Agent", "MC-WebView/1.7.2")
-                .POST(HttpRequest.BodyPublishers.ofString(payload))
+                .header("Content-Type", contentType)
+                .header("User-Agent", USER_AGENT)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body))
                 .build();
 
             HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
@@ -406,6 +569,32 @@ public final class DiscordWebhookBridge {
         } catch (Exception e) {
             LOGGER.warn("Failed sending Discord webhook: {}", e.getMessage());
         }
+    }
+
+    static byte[] buildMultipartBody(String boundary, String payloadJson, String filename, byte[] pngBytes) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(payloadJson.length() + pngBytes.length + 256);
+        String part1Header = "--" + boundary + "\r\n"
+            + "Content-Disposition: form-data; name=\"payload_json\"\r\n"
+            + "Content-Type: application/json; charset=UTF-8\r\n\r\n";
+        String part2Header = "\r\n--" + boundary + "\r\n"
+            + "Content-Disposition: form-data; name=\"files[0]\"; filename=\"" + filename + "\"\r\n"
+            + "Content-Type: image/png\r\n\r\n";
+        String closing = "\r\n--" + boundary + "--\r\n";
+        out.writeBytes(part1Header.getBytes(StandardCharsets.UTF_8));
+        out.writeBytes(payloadJson.getBytes(StandardCharsets.UTF_8));
+        out.writeBytes(part2Header.getBytes(StandardCharsets.UTF_8));
+        out.writeBytes(pngBytes);
+        out.writeBytes(closing.getBytes(StandardCharsets.UTF_8));
+        return out.toByteArray();
+    }
+
+    private static boolean isPngBytes(byte[] bytes) {
+        return bytes != null
+            && bytes.length >= 8
+            && bytes[0] == (byte) 0x89
+            && bytes[1] == 0x50
+            && bytes[2] == 0x4E
+            && bytes[3] == 0x47;
     }
 
     private static long parseRetryAfterMs(HttpResponse<String> res) {
@@ -424,8 +613,12 @@ public final class DiscordWebhookBridge {
         if (normalized != null) {
             return normalized;
         }
+        String cleanedName = cleanText(playerName, 48);
+        if (!isValidMcUsername(cleanedName)) {
+            return null;
+        }
         PlayerAvatarManager mgr = this.avatarManager;
-        return mgr != null ? mgr.resolveUuidByName(playerName) : null;
+        return mgr != null ? mgr.resolveUuidByName(cleanedName) : null;
     }
 
     private String resolveSkinHash(String canonicalUuid) {
@@ -535,10 +728,11 @@ public final class DiscordWebhookBridge {
             }
         }
 
-        if (canonicalUuid != null) {
-            return "https://mc-heads.net/avatar/" + canonicalUuid.replace("-", "") + "/64";
+        // Prefer username over offline-mode v3 UUID on external CDN so real skins resolve on offline servers.
+        if (canonicalUuid != null && (canonicalUuid.charAt(14) != '3' || validName == null)) {
+            return "https://minotar.net/helm/" + canonicalUuid.replace("-", "") + "/64.png";
         }
-        return "https://mc-heads.net/avatar/" + URLEncoder.encode(validName, StandardCharsets.UTF_8) + "/64";
+        return "https://minotar.net/helm/" + URLEncoder.encode(validName, StandardCharsets.UTF_8) + "/64.png";
     }
 
     static boolean isPublicHttpsUrl(String rawUrl) {

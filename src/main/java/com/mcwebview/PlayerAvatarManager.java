@@ -43,9 +43,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class PlayerAvatarManager {
@@ -59,7 +61,7 @@ public final class PlayerAvatarManager {
     private static final int MAX_SKIN_BYTES = 512 * 1024;
     private static final int MAX_PROFILE_BYTES = 64 * 1024;
     private static final long NEGATIVE_CACHE_MS = 5L * 60L * 1000L;
-    private static final String USER_AGENT = "MC-WebView/1.7.1";
+    private static final String USER_AGENT = "MC-WebView/1.7.3";
     private static final String SESSION_PROFILE_URL = "https://sessionserver.mojang.com/session/minecraft/profile/";
 
     private record AvatarEntry(byte[] png, String skinUrl, String hash) {}
@@ -78,6 +80,7 @@ public final class PlayerAvatarManager {
     private final ConcurrentHashMap<String, String> avatarHashByUuid = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> negativeCacheUntil = new ConcurrentHashMap<>();
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, CompletableFuture<byte[]>> inFlightByUuid = new ConcurrentHashMap<>();
 
     private final HttpClient httpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(4))
@@ -126,6 +129,10 @@ public final class PlayerAvatarManager {
         avatarHashByUuid.clear();
         negativeCacheUntil.clear();
         inFlight.clear();
+        for (CompletableFuture<byte[]> future : inFlightByUuid.values()) {
+            future.complete(null);
+        }
+        inFlightByUuid.clear();
         avatarDir = null;
     }
 
@@ -179,106 +186,175 @@ public final class PlayerAvatarManager {
      * Non-blocking HTTP endpoint lookup: checks memory -> disk -> triggers async Mojang fetch on miss.
      */
     public byte[] getAvatarPng(String uuidParam, String nameParam) {
+        String uuid = resolveUuidParam(uuidParam, nameParam);
+        if (uuid == null) {
+            return null;
+        }
+        byte[] cached = getCachedAvatarPng(uuid);
+        if (cached != null) {
+            return cached;
+        }
+        scheduleSessionFetch(uuid);
+        return null;
+    }
+
+    /**
+     * Off-thread lookup for background workers (e.g. Discord webhook daemon — never call on the MC server thread):
+     * returns cached PNG immediately, or awaits an in-flight/triggered fetch up to timeoutMs.
+     */
+    public byte[] getOrFetchAvatarPng(String uuidParam, String nameParam, long timeoutMs) {
+        String uuid = resolveUuidParam(uuidParam, nameParam);
+        if (uuid == null) {
+            return null;
+        }
+        byte[] cached = getCachedAvatarPng(uuid);
+        CompletableFuture<byte[]> pending = inFlightByUuid.get(uuid);
+        if (cached != null && pending == null) {
+            return cached;
+        }
+        if (pending == null) {
+            pending = scheduleSessionFetch(uuid);
+        }
+        if (pending != null && timeoutMs > 0L) {
+            try {
+                byte[] fetched = pending.get(timeoutMs, TimeUnit.MILLISECONDS);
+                if (fetched != null && fetched.length > 0) {
+                    return fetched;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return cached;
+            } catch (Exception ignored) {
+                // timeout or fetch failure — fall back to cached bytes if available
+            }
+        }
+        return cached != null ? cached : getCachedAvatarPng(uuid);
+    }
+
+    private String resolveUuidParam(String uuidParam, String nameParam) {
         String uuid = normalizeUuid(uuidParam);
         if (uuid == null && nameParam != null && !nameParam.isBlank()) {
             uuid = resolveUuidByName(nameParam);
         }
-        if (uuid == null) {
-            return null;
-        }
+        return uuid;
+    }
 
+    private byte[] getCachedAvatarPng(String uuid) {
         synchronized (cacheLock) {
             AvatarEntry entry = memoryCache.get(uuid);
             if (entry != null) {
                 return entry.png();
             }
         }
-
         byte[] fromDisk = readAvatarFromDisk(uuid);
         if (fromDisk != null) {
             String hash = shortSha256(fromDisk);
             putMemoryCache(uuid, fromDisk, knownSkinUrlByUuid.get(uuid), hash);
             return fromDisk;
         }
-
-        scheduleSessionFetch(uuid);
         return null;
     }
 
-    private void scheduleSkinFetch(String uuid, String skinUrl) {
+    private CompletableFuture<byte[]> scheduleSkinFetch(String uuid, String skinUrl) {
         ExecutorService exec = this.executor;
         if (exec == null || exec.isShutdown()) {
-            return;
+            return null;
         }
         String taskKey = uuid + "|" + skinUrl;
-        if (isNegativelyCached(taskKey) || !inFlight.add(taskKey)) {
-            return;
+        if (isNegativelyCached(taskKey)) {
+            return null;
         }
+        if (!inFlight.add(taskKey)) {
+            return inFlightByUuid.get(uuid);
+        }
+        CompletableFuture<byte[]> future = new CompletableFuture<>();
+        inFlightByUuid.put(uuid, future);
         try {
             exec.execute(() -> {
+                byte[] rendered = null;
                 try {
-                    fetchAndStoreSkin(uuid, skinUrl, taskKey);
+                    rendered = fetchAndStoreSkin(uuid, skinUrl, taskKey);
                 } finally {
                     inFlight.remove(taskKey);
+                    inFlightByUuid.remove(uuid, future);
+                    future.complete(rendered);
                 }
             });
+            return future;
         } catch (Exception ignored) {
             inFlight.remove(taskKey);
+            inFlightByUuid.remove(uuid, future);
+            future.complete(null);
+            return null;
         }
     }
 
-    private void scheduleSessionFetch(String uuid) {
+    private CompletableFuture<byte[]> scheduleSessionFetch(String uuid) {
         ExecutorService exec = this.executor;
         if (exec == null || exec.isShutdown()) {
-            return;
+            return null;
         }
         String taskKey = "session|" + uuid;
-        if (isNegativelyCached(taskKey) || !inFlight.add(taskKey)) {
-            return;
+        if (isNegativelyCached(taskKey)) {
+            return null;
         }
+        if (!inFlight.add(taskKey)) {
+            return inFlightByUuid.get(uuid);
+        }
+        CompletableFuture<byte[]> future = new CompletableFuture<>();
+        inFlightByUuid.put(uuid, future);
         try {
             exec.execute(() -> {
+                byte[] rendered = null;
                 try {
                     String skinUrl = fetchSkinUrlFromMojangSession(uuid);
                     if (skinUrl == null) {
                         markNegative(taskKey);
-                        return;
+                    } else {
+                        rendered = fetchAndStoreSkin(uuid, skinUrl, taskKey);
                     }
-                    fetchAndStoreSkin(uuid, skinUrl, taskKey);
                 } finally {
                     inFlight.remove(taskKey);
+                    inFlightByUuid.remove(uuid, future);
+                    future.complete(rendered);
                 }
             });
+            return future;
         } catch (Exception ignored) {
             inFlight.remove(taskKey);
+            inFlightByUuid.remove(uuid, future);
+            future.complete(null);
+            return null;
         }
     }
 
-    private void fetchAndStoreSkin(String uuid, String skinUrl, String taskKey) {
+    private byte[] fetchAndStoreSkin(String uuid, String skinUrl, String taskKey) {
         if (!isSafeSkinUrl(skinUrl)) {
             LOGGER.warn("Rejected unsafe skin URL for player {}", uuid);
             markNegative(taskKey);
-            return;
+            return null;
         }
         try {
             byte[] rawSkin = downloadBounded(skinUrl, MAX_SKIN_BYTES);
             if (rawSkin == null) {
                 markNegative(taskKey);
-                return;
+                return null;
             }
             byte[] rendered = renderHeadPng(rawSkin);
             if (rendered == null) {
                 markNegative(taskKey);
-                return;
+                return null;
             }
             String hash = shortSha256(rendered);
             knownSkinUrlByUuid.put(uuid, skinUrl);
             putMemoryCache(uuid, rendered, skinUrl, hash);
             writeAvatarToDisk(uuid, rendered);
             negativeCacheUntil.remove(taskKey);
+            return rendered;
         } catch (Exception e) {
             LOGGER.debug("Failed fetching avatar for {}: {}", uuid, e.getMessage());
             markNegative(taskKey);
+            return null;
         }
     }
 
