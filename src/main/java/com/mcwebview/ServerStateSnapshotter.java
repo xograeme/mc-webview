@@ -21,7 +21,7 @@ public final class ServerStateSnapshotter {
     private static final Pattern FORMATTING_CODES = Pattern.compile("§[0-9a-fk-orA-FK-OR]");
 
     private final AtomicReference<byte[]> latestJsonBytes = new AtomicReference<>(
-        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"voiceChatAvailable\":false,\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0},\"pins\":[],\"pinsEnabled\":true,\"activityEnabled\":true,\"activity\":[],\"leaderboards\":{\"playtime\":[],\"distance\":[],\"deaths\":[]},\"updatedAt\":0}".getBytes(StandardCharsets.UTF_8)
+        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"voiceChatAvailable\":false,\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0,\"renderTotal\":0,\"renderDone\":0},\"pins\":[],\"pinsEnabled\":true,\"activityEnabled\":true,\"activity\":[],\"leaderboards\":{\"playtime\":[],\"distance\":[],\"deaths\":[]},\"updatedAt\":0}".getBytes(StandardCharsets.UTF_8)
     );
 
     public void capture(MinecraftServer server, WebViewConfig config, TerrainTileManager tileManager) {
@@ -158,6 +158,8 @@ public final class ServerStateSnapshotter {
             JsonObject tileStats = new JsonObject();
             tileStats.addProperty("regions", tileManager.getTotalTileCount());
             tileStats.addProperty("queuedChunks", tileManager.getQueuedChunkCount());
+            tileStats.addProperty("renderTotal", tileManager.getRenderBatchTotal());
+            tileStats.addProperty("renderDone", tileManager.getRenderBatchDone());
             tileStats.addProperty("tileSize", TerrainTileManager.TILE_SIZE);
             root.add("tileStats", tileStats);
         } else {
@@ -165,6 +167,8 @@ public final class ServerStateSnapshotter {
             JsonObject tileStats = new JsonObject();
             tileStats.addProperty("regions", 0);
             tileStats.addProperty("queuedChunks", 0);
+            tileStats.addProperty("renderTotal", 0);
+            tileStats.addProperty("renderDone", 0);
             tileStats.addProperty("tileSize", TerrainTileManager.TILE_SIZE);
             root.add("tileStats", tileStats);
         }

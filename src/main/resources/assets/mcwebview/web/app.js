@@ -3,6 +3,7 @@
 
   const POLL_INTERVAL_MS = 1000;
   const TRAIL_MAX_POINTS = 45;
+  const DEATH_MARKER_TTL_MS = 60 * 60 * 1000;
   const AUTHOR_STORAGE_KEY = "mcwebview_author";
 
   const PIN_CATEGORIES = [
@@ -195,6 +196,21 @@
   const pinCardCloseBtn = document.getElementById("pinCardCloseBtn");
   const pinCardErrorEl = document.getElementById("pinCardError");
 
+  // Death Card Elements
+  const deathCardEl = document.getElementById("deathCard");
+  const deathCardAvatarEl = document.getElementById("deathCardAvatar");
+  const deathCardPlayerEl = document.getElementById("deathCardPlayer");
+  const deathCardDimensionEl = document.getElementById("deathCardDimension");
+  const deathCardXEl = document.getElementById("deathCardX");
+  const deathCardYEl = document.getElementById("deathCardY");
+  const deathCardZEl = document.getElementById("deathCardZ");
+  const deathCardMessageEl = document.getElementById("deathCardMessage");
+  const deathCardTimeEl = document.getElementById("deathCardTime");
+  const deathCardDistanceEl = document.getElementById("deathCardDistance");
+  const deathCardCopyTpBtn = document.getElementById("deathCardCopyTpBtn");
+  const deathCardCopyLinkBtn = document.getElementById("deathCardCopyLinkBtn");
+  const deathCardCloseBtn = document.getElementById("deathCardCloseBtn");
+
   // Pin Modal Elements
   const pinModalBackdropEl = document.getElementById("pinModalBackdrop");
   const pinModalTitleEl = document.getElementById("pinModalTitle");
@@ -220,6 +236,7 @@
   const toggleGridBtn = document.getElementById("toggleGridBtn");
   const toggleTrailsBtn = document.getElementById("toggleTrailsBtn");
   const togglePinsBtn = document.getElementById("togglePinsBtn");
+  const toggleDeathsBtn = document.getElementById("toggleDeathsBtn");
   const addPinModeBtn = document.getElementById("addPinModeBtn");
   const fitSpawnBtn = document.getElementById("fitSpawnBtn");
 
@@ -240,12 +257,15 @@
     lastHashFlushAt: 0,
     selectedUuid: null,
     selectedPinId: null,
+    selectedDeathId: null,
+    hoveredDeathId: null,
     following: false,
     showTerrain: true,
     showElevation: false,
     showGrid: true,
     showTrails: true,
     showPins: true,
+    showDeaths: true,
     addPinMode: false,
     inspectTimer: null,
     inspectSeq: 0,
@@ -569,6 +589,7 @@
       pinsEnabled: true,
       activityEnabled: true,
       activity: [
+        { id: 6, type: "death", player: "Steve", uuid: "00000000-0000-0000-0000-000000000002", message: "Steve fell from a high place", dimension: "minecraft:overworld", x: -48, y: 74, z: 96, timestamp: Date.now() - 240000 },
         { id: 5, type: "chat", player: "Alex", uuid: "00000000-0000-0000-0000-000000000001", message: "Just finished the ice highway to the End portal!", timestamp: Date.now() - 18000 },
         { id: 4, type: "advancement", player: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", message: "EnderScout has made the advancement [Free the End]", timestamp: Date.now() - 95000 },
         { id: 3, type: "death", player: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", message: "NetherRunner tried to swim in lava", dimension: "minecraft:the_nether", x: -35, y: 31, z: 60, timestamp: Date.now() - 210000 },
@@ -762,6 +783,7 @@
     }
     updateSelectedPlayerCard();
     updateSelectedPinCard();
+    updateSelectedDeathCard();
   }
 
   function getAvailableDimensions(snapshot) {
@@ -902,8 +924,15 @@
     tpsPillEl.classList.toggle("bad", tpsNum < 15);
 
     const queued = Number(snapshot.tileStats?.queuedChunks ?? 0);
+    const renderTotal = Number(snapshot.tileStats?.renderTotal ?? 0);
+    const renderDone = Math.min(renderTotal, Math.max(0, Number(snapshot.tileStats?.renderDone ?? 0)));
     if (queued > 0) {
-      renderProgressTextEl.textContent = `Rendering ${queued.toLocaleString()} chunk${queued === 1 ? "" : "s"}…`;
+      if (renderTotal > 0) {
+        const pct = Math.min(100, Math.round((renderDone / renderTotal) * 100));
+        renderProgressTextEl.textContent = `Rendering ${renderDone.toLocaleString()} / ${renderTotal.toLocaleString()} (${pct}%)…`;
+      } else {
+        renderProgressTextEl.textContent = `Rendering ${queued.toLocaleString()} chunk${queued === 1 ? "" : "s"}…`;
+      }
       renderProgressPillEl.classList.remove("hidden");
     } else {
       renderProgressPillEl.classList.add("hidden");
@@ -1083,12 +1112,21 @@
       }
       if (hasCoords) {
         card.querySelector(".feed-coords-btn").addEventListener("click", () => {
-          state.following = false;
-          setActiveDimension(ev.dimension, true);
-          state.camera.targetX = ev.x;
-          state.camera.targetZ = ev.z;
-          if (state.camera.targetZoom < 1.0) state.camera.targetZoom = 1.25;
-          scheduleHashSync();
+          const isRecentDeath =
+            ev.type === "death" &&
+            state.showDeaths &&
+            typeof ev.timestamp === "number" &&
+            Date.now() - ev.timestamp <= DEATH_MARKER_TTL_MS;
+          if (isRecentDeath) {
+            focusDeath(ev.id, true);
+          } else {
+            state.following = false;
+            setActiveDimension(ev.dimension, true);
+            state.camera.targetX = ev.x;
+            state.camera.targetZ = ev.z;
+            if (state.camera.targetZoom < 1.0) state.camera.targetZoom = 1.25;
+            scheduleHashSync();
+          }
           closeSidebarOnMobile();
         });
       }
@@ -1378,8 +1416,10 @@
     const tracked = state.trackedPlayers.get(uuid);
     if (!tracked) return;
     state.selectedPinId = null;
+    state.selectedDeathId = null;
     resetDeleteConfirm();
     pinCardEl.classList.add("hidden");
+    deathCardEl.classList.add("hidden");
     state.selectedUuid = uuid;
     state.following = follow;
     if (tracked.dimension !== state.activeDimension) {
@@ -1401,8 +1441,10 @@
     const pin = state.pins.find((p) => p.id === pinId);
     if (!pin) return;
     state.selectedUuid = null;
+    state.selectedDeathId = null;
     state.following = false;
     playerCardEl.classList.add("hidden");
+    deathCardEl.classList.add("hidden");
     state.selectedPinId = pin.id;
     resetDeleteConfirm();
     pinCardErrorEl.classList.add("hidden");
@@ -1427,14 +1469,128 @@
   function clearSelection() {
     state.selectedUuid = null;
     state.selectedPinId = null;
+    state.selectedDeathId = null;
     state.following = false;
     resetDeleteConfirm();
     playerCardEl.classList.add("hidden");
     pinCardEl.classList.add("hidden");
+    deathCardEl.classList.add("hidden");
     if (state.data) {
       renderSidebar(state.data);
       renderPinsSidebar();
     }
+  }
+
+  function getVisibleDimensionDeaths(dimId = state.activeDimension) {
+    const now = Date.now();
+    const out = [];
+    for (const ev of state.activity || []) {
+      if (
+        ev &&
+        ev.type === "death" &&
+        ev.dimension === dimId &&
+        typeof ev.x === "number" &&
+        Number.isFinite(ev.x) &&
+        typeof ev.z === "number" &&
+        Number.isFinite(ev.z) &&
+        typeof ev.timestamp === "number" &&
+        now - ev.timestamp <= DEATH_MARKER_TTL_MS
+      ) {
+        out.push(ev);
+        if (out.length >= 20) break;
+      }
+    }
+    return out;
+  }
+
+  function focusDeath(deathId, centerCamera = true) {
+    const now = Date.now();
+    const death = (state.activity || []).find(
+      (ev) =>
+        ev &&
+        ev.id === deathId &&
+        ev.type === "death" &&
+        typeof ev.x === "number" &&
+        Number.isFinite(ev.x) &&
+        typeof ev.z === "number" &&
+        Number.isFinite(ev.z) &&
+        typeof ev.timestamp === "number" &&
+        now - ev.timestamp <= DEATH_MARKER_TTL_MS
+    );
+    if (!death) return;
+    state.selectedUuid = null;
+    state.selectedPinId = null;
+    state.following = false;
+    resetDeleteConfirm();
+    playerCardEl.classList.add("hidden");
+    pinCardEl.classList.add("hidden");
+    state.selectedDeathId = death.id;
+    if (death.dimension && death.dimension !== state.activeDimension) {
+      setActiveDimension(death.dimension);
+    }
+    if (centerCamera) {
+      state.camera.targetX = death.x;
+      state.camera.targetZ = death.z;
+      if (state.camera.targetZoom < 0.8) {
+        state.camera.targetZoom = 1.25;
+      }
+    }
+    updateSelectedDeathCard();
+    if (state.data) {
+      renderSidebar(state.data);
+      renderPinsSidebar();
+    }
+  }
+
+  function updateSelectedDeathCard() {
+    if (!state.selectedDeathId) {
+      deathCardEl.classList.add("hidden");
+      return;
+    }
+    const now = Date.now();
+    const death = (state.activity || []).find(
+      (ev) =>
+        ev &&
+        ev.id === state.selectedDeathId &&
+        ev.type === "death" &&
+        typeof ev.timestamp === "number" &&
+        now - ev.timestamp <= DEATH_MARKER_TTL_MS
+    );
+    if (!death) {
+      state.selectedDeathId = null;
+      deathCardEl.classList.add("hidden");
+      return;
+    }
+
+    const dimMeta = getDimMeta(death.dimension || "minecraft:overworld");
+    const playerName = death.player || "Player";
+    const avatar = getAvatarEntry(death.uuid, playerName);
+
+    deathCardEl.classList.remove("hidden");
+    deathCardAvatarEl.onerror = () => {
+      deathCardAvatarEl.onerror = null;
+      deathCardAvatarEl.src = avatar.fallbackSrc;
+    };
+    deathCardAvatarEl.src = avatar.src;
+    deathCardPlayerEl.textContent = playerName;
+    deathCardDimensionEl.textContent = dimMeta.label;
+    deathCardDimensionEl.style.color = dimMeta.color;
+
+    deathCardXEl.textContent = String(Math.round(death.x ?? 0));
+    deathCardYEl.textContent = String(Math.round(death.y ?? 64));
+    deathCardZEl.textContent = String(Math.round(death.z ?? 0));
+
+    if (death.message && death.message.trim()) {
+      deathCardMessageEl.textContent = death.message;
+      deathCardMessageEl.classList.remove("hidden");
+    } else {
+      deathCardMessageEl.classList.add("hidden");
+    }
+
+    deathCardTimeEl.textContent = formatRelativeTime(death.timestamp);
+    const spawn = death.dimension === "minecraft:overworld" && state.data?.spawn ? state.data.spawn : { x: 0, z: 0 };
+    const dist = Math.round(Math.hypot((death.x || 0) - spawn.x, (death.z || 0) - spawn.z));
+    deathCardDistanceEl.textContent = `${dist.toLocaleString()} blocks`;
   }
 
   function resetDeleteConfirm() {
@@ -2029,6 +2185,9 @@
     drawOriginAndSpawn(width, height, dimMeta);
     if (state.showPins) {
       drawPins(width, height);
+    }
+    if (state.showDeaths) {
+      drawDeaths(width, height);
     }
     drawPlayers(width, height, dimMeta);
     drawCompass(width);
@@ -2960,6 +3119,90 @@
     }
   }
 
+  function drawDeaths(width, height) {
+    const dimDeaths = getVisibleDimensionDeaths();
+    if (dimDeaths.length === 0) return;
+
+    dimDeaths.sort((a, b) => (a.id === state.selectedDeathId ? 1 : b.id === state.selectedDeathId ? -1 : 0));
+
+    for (const d of dimDeaths) {
+      const pos = worldToScreen(d.x, d.z);
+      if (pos.x < -80 || pos.x > width + 80 || pos.y < -80 || pos.y > height + 80) {
+        continue;
+      }
+
+      const isSelected = d.id === state.selectedDeathId;
+      const isHovered = d.id === state.hoveredDeathId;
+      const r = isSelected ? 12.5 : isHovered ? 11.5 : 10;
+
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+
+      if (isSelected) {
+        ctx.strokeStyle = "rgba(239, 68, 68, 0.78)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 4.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.save();
+      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 2;
+      ctx.fillStyle = "rgba(28, 12, 16, 0.92)";
+      ctx.strokeStyle = isSelected ? "#ffffff" : "#ef4444";
+      ctx.lineWidth = isSelected ? 2 : 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // Minimal skull vector glyph
+      ctx.fillStyle = "#fca5a5";
+      ctx.beginPath();
+      ctx.arc(0, -1, r * 0.48, Math.PI, 0, false);
+      ctx.lineTo(r * 0.48, r * 0.22);
+      ctx.lineTo(r * 0.26, r * 0.22);
+      ctx.lineTo(r * 0.26, r * 0.48);
+      ctx.lineTo(-r * 0.26, r * 0.48);
+      ctx.lineTo(-r * 0.26, r * 0.22);
+      ctx.lineTo(-r * 0.48, r * 0.22);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "rgba(28, 12, 16, 0.95)";
+      ctx.beginPath();
+      ctx.arc(-r * 0.19, -0.5, r * 0.13, 0, Math.PI * 2);
+      ctx.arc(r * 0.19, -0.5, r * 0.13, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (isSelected || isHovered || state.camera.zoom >= 0.45) {
+        const ago = formatRelativeTime(d.timestamp);
+        const label = `${d.player || "Player"} · ${ago}`;
+        ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const textW = ctx.measureText(label).width;
+        const pillW = textW + 12;
+        const pillH = 17;
+        const pillY = r + 5;
+        ctx.fillStyle = isSelected ? "rgba(42, 14, 18, 0.94)" : "rgba(15, 10, 14, 0.84)";
+        ctx.strokeStyle = isSelected ? "#ef4444" : "rgba(239, 68, 68, 0.45)";
+        ctx.lineWidth = 1;
+        roundRectPath(ctx, -pillW / 2, pillY, pillW, pillH, 4.5);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#fecaca";
+        ctx.fillText(label, 0, pillY + pillH / 2 + 0.5);
+      }
+
+      ctx.restore();
+    }
+  }
+
   function drawCompass(width) {
     if (state.sidebarOpen && width <= 960) return;
     const desktopSidebar = state.sidebarOpen && width > 960;
@@ -3062,6 +3305,21 @@
       if (d < bestDist) {
         bestDist = d;
         closest = pin;
+      }
+    }
+    return closest;
+  }
+
+  function hitTestDeath(sx, sy) {
+    if (!state.showDeaths) return null;
+    let closest = null;
+    let bestDist = 18;
+    for (const d of getVisibleDimensionDeaths()) {
+      const pos = worldToScreen(d.x, d.z);
+      const dist = Math.hypot(pos.x - sx, pos.y - sy);
+      if (dist < bestDist) {
+        bestDist = dist;
+        closest = d;
       }
     }
     return closest;
@@ -3463,13 +3721,16 @@
       if (state.addPinMode) {
         state.hoveredUuid = null;
         state.hoveredPinId = null;
+        state.hoveredDeathId = null;
         canvas.classList.remove("pointer");
       } else {
         const hitPlayer = hitTestPlayer(sx, sy);
-        const hitPin = hitPlayer ? null : hitTestPin(sx, sy);
+        const hitDeath = hitPlayer ? null : hitTestDeath(sx, sy);
+        const hitPin = (hitPlayer || hitDeath) ? null : hitTestPin(sx, sy);
         state.hoveredUuid = hitPlayer ? hitPlayer.uuid : null;
+        state.hoveredDeathId = hitDeath ? hitDeath.id : null;
         state.hoveredPinId = hitPin ? hitPin.id : null;
-        canvas.classList.toggle("pointer", Boolean(hitPlayer || hitPin));
+        canvas.classList.toggle("pointer", Boolean(hitPlayer || hitDeath || hitPin));
       }
     }
   });
@@ -3494,11 +3755,16 @@
         if (hitPlayer) {
           focusPlayer(hitPlayer.uuid, true);
         } else {
-          const hitPin = hitTestPin(sx, sy);
-          if (hitPin) {
-            focusPin(hitPin.id, false);
+          const hitDeath = hitTestDeath(sx, sy);
+          if (hitDeath) {
+            focusDeath(hitDeath.id, false);
           } else {
-            clearSelection();
+            const hitPin = hitTestPin(sx, sy);
+            if (hitPin) {
+              focusPin(hitPin.id, false);
+            } else {
+              clearSelection();
+            }
           }
         }
       }
@@ -3600,6 +3866,15 @@
     syncLayerButton(togglePinsBtn, state.showPins);
   });
 
+  toggleDeathsBtn.addEventListener("click", () => {
+    state.showDeaths = !state.showDeaths;
+    syncLayerButton(toggleDeathsBtn, state.showDeaths);
+    if (!state.showDeaths && state.selectedDeathId) {
+      state.selectedDeathId = null;
+      updateSelectedDeathCard();
+    }
+  });
+
   addPinModeBtn.addEventListener("click", () => {
     setLayersOpen(false);
     setAddPinMode(!state.addPinMode);
@@ -3687,6 +3962,31 @@
 
   cardCloseBtn.addEventListener("click", clearSelection);
   pinCardCloseBtn.addEventListener("click", clearSelection);
+  deathCardCloseBtn.addEventListener("click", clearSelection);
+
+  deathCardCopyTpBtn.addEventListener("click", () => {
+    const death = (state.activity || []).find((ev) => ev && ev.id === state.selectedDeathId);
+    if (!death || !Number.isFinite(death.x) || !Number.isFinite(death.z)) return;
+    const cmd = `/tp @s ${Math.round(death.x)} ${Math.round(death.y ?? 64)} ${Math.round(death.z)}`;
+    copyTextWithFeedback(cmd, "Copy teleport command:", () => {
+      deathCardCopyTpBtn.textContent = "Copied!";
+      setTimeout(() => {
+        deathCardCopyTpBtn.textContent = "Copy /tp";
+      }, 1400);
+    });
+  });
+
+  deathCardCopyLinkBtn.addEventListener("click", () => {
+    const death = (state.activity || []).find((ev) => ev && ev.id === state.selectedDeathId);
+    if (!death || !Number.isFinite(death.x) || !Number.isFinite(death.z)) return;
+    const url = buildMapUrl(death.dimension || state.activeDimension, death.x, death.z, 2);
+    copyTextWithFeedback(url, "Copy death location link:", () => {
+      deathCardCopyLinkBtn.textContent = "Copied!";
+      setTimeout(() => {
+        deathCardCopyLinkBtn.textContent = "Copy Link";
+      }, 1400);
+    });
+  });
 
   pinCardCopyTpBtn.addEventListener("click", () => {
     const pin = state.pins.find((p) => p.id === state.selectedPinId);
@@ -3835,7 +4135,7 @@
         setAddPinMode(false);
         return;
       }
-      if (state.selectedUuid || state.selectedPinId) {
+      if (state.selectedUuid || state.selectedPinId || state.selectedDeathId) {
         clearSelection();
         return;
       }

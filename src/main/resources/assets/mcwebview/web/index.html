@@ -179,6 +179,48 @@
         <div id="pinCardError" class="inline-error hidden"></div>
       </aside>
 
+      <aside id="deathCard" class="pin-card death-card hidden" aria-label="Death marker details">
+        <div class="card-header">
+          <div class="card-player-meta">
+            <img id="deathCardAvatar" class="card-avatar" src="" alt="" width="38" height="38">
+            <div class="pin-card-title-wrap">
+              <div class="card-name-row">
+                <strong id="deathCardPlayer">Player</strong>
+              </div>
+              <div class="pin-card-meta-row">
+                <span class="pin-cat-badge death-badge">Death</span>
+                <span id="deathCardDimension" class="card-dim">Overworld</span>
+              </div>
+            </div>
+          </div>
+          <button id="deathCardCloseBtn" class="card-close" type="button" aria-label="Close death details">&times;</button>
+        </div>
+
+        <div class="card-coords">
+          <div class="coord-box"><span class="coord-axis">X</span><span id="deathCardX" class="coord-num">0</span></div>
+          <div class="coord-box"><span class="coord-axis">Y</span><span id="deathCardY" class="coord-num">64</span></div>
+          <div class="coord-box"><span class="coord-axis">Z</span><span id="deathCardZ" class="coord-num">0</span></div>
+        </div>
+
+        <p id="deathCardMessage" class="pin-card-note hidden"></p>
+
+        <div class="card-stats">
+          <div class="card-stat-row">
+            <span class="stat-label">Occurred</span>
+            <span id="deathCardTime" class="stat-val">—</span>
+          </div>
+          <div class="card-stat-row">
+            <span class="stat-label">Distance from spawn</span>
+            <span id="deathCardDistance" class="stat-val">0 blocks</span>
+          </div>
+        </div>
+
+        <div class="card-actions pin-card-actions">
+          <button id="deathCardCopyTpBtn" class="action-btn primary" type="button">Copy /tp</button>
+          <button id="deathCardCopyLinkBtn" class="action-btn" type="button">Copy Link</button>
+        </div>
+      </aside>
+
       <div class="hud-bottom-left">
         <div id="elevationLegend" class="elevation-legend hidden" aria-label="Elevation height scale">
           <div class="elevation-legend-bar"></div>
@@ -291,6 +333,18 @@
                   <circle cx="12" cy="10" r="3"></circle>
                 </svg>
                 <span>Pins</span>
+              </span>
+              <span class="layer-switch" aria-hidden="true"></span>
+            </button>
+            <button id="toggleDeathsBtn" class="layer-item active" type="button" role="menuitemcheckbox" aria-checked="true">
+              <span class="layer-item-left">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="10" r="7"></circle>
+                  <path d="M9 17v3h6v-3"></path>
+                  <circle cx="9.5" cy="10" r="1.2" fill="currentColor"></circle>
+                  <circle cx="14.5" cy="10" r="1.2" fill="currentColor"></circle>
+                </svg>
+                <span>Deaths</span>
               </span>
               <span class="layer-switch" aria-hidden="true"></span>
             </button>

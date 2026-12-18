@@ -607,9 +607,19 @@
 
   function renderTerrainStats(render) {
     const enabled = render.enabled !== false;
+    const queued = Number(render.queuedChunks ?? 0);
+    const renderTotal = Number(render.renderTotal ?? 0);
+    const renderDone = Math.min(renderTotal, Math.max(0, Number(render.renderDone ?? 0)));
     renderEnabledBadgeEl.textContent = enabled ? "Enabled" : "Disabled";
     statRegionsEl.textContent = Number(render.regions ?? 0).toLocaleString();
-    statQueuedEl.textContent = Number(render.queuedChunks ?? 0).toLocaleString();
+    if (queued > 0 && renderTotal > 0) {
+      const pct = Math.min(100, Math.round((renderDone / renderTotal) * 100));
+      statQueuedEl.textContent = `${queued.toLocaleString()} (${pct}%)`;
+      statQueuedEl.title = `${renderDone.toLocaleString()} / ${renderTotal.toLocaleString()} chunks rendered`;
+    } else {
+      statQueuedEl.textContent = queued.toLocaleString();
+      statQueuedEl.title = "";
+    }
     statRenderedEl.textContent = Number(render.renderedTotal ?? 0).toLocaleString();
   }
 

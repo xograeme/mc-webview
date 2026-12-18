@@ -194,6 +194,8 @@ public final class TerrainTileManager {
     private final ConcurrentHashMap<String, ConcurrentHashMap<String, Long>> tileRevisions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> folderToDimId = new ConcurrentHashMap<>();
     private final AtomicInteger chunksRenderedTotal = new AtomicInteger(0);
+    private final AtomicInteger renderBatchTotal = new AtomicInteger(0);
+    private final AtomicInteger renderBatchDone = new AtomicInteger(0);
     private final List<String> biomePalette = new CopyOnWriteArrayList<>();
     private final ConcurrentHashMap<String, Short> biomeToIdx = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<RegionKey, RegionBuffer> inspectRegions = new ConcurrentHashMap<>();
@@ -262,6 +264,8 @@ public final class TerrainTileManager {
         this.chunkQueue.clear();
         this.queuedChunkKeys.clear();
         this.inFlightLoads.clear();
+        this.renderBatchTotal.set(0);
+        this.renderBatchDone.set(0);
 
         for (ServerWorld world : server.getWorlds()) {
             String dimId = world.getRegistryKey().getValue().toString();
@@ -291,6 +295,8 @@ public final class TerrainTileManager {
         this.chunkQueue.clear();
         this.queuedChunkKeys.clear();
         this.inFlightLoads.clear();
+        this.renderBatchTotal.set(0);
+        this.renderBatchDone.set(0);
         if (worker != null) {
             worker.submit(() -> {
                 flushAllDirtyRegions();
@@ -368,6 +374,9 @@ public final class TerrainTileManager {
                 }
             }
         }
+        if (added > 0) {
+            renderBatchTotal.addAndGet(added);
+        }
         return added;
     }
 
@@ -411,6 +420,9 @@ public final class TerrainTileManager {
             if (enqueueChunk(dimId, chunk[0], chunk[1], true)) {
                 added++;
             }
+        }
+        if (added > 0) {
+            renderBatchTotal.addAndGet(added);
         }
         return added;
     }
@@ -474,6 +486,8 @@ public final class TerrainTileManager {
         chunkQueue.clear();
         queuedChunkKeys.clear();
         inFlightLoads.clear();
+        renderBatchTotal.set(0);
+        renderBatchDone.set(0);
         return count;
     }
 
@@ -528,6 +542,7 @@ public final class TerrainTileManager {
                         continue;
                     }
                     it.remove();
+                    renderBatchDone.incrementAndGet();
                     OptionalChunk<Chunk> opt;
                     try {
                         opt = pending.future().getNow(null);
@@ -551,6 +566,9 @@ public final class TerrainTileManager {
                 if (world == null) {
                     chunkQueue.poll();
                     queuedChunkKeys.remove(next.dimId + "|" + next.cx + "|" + next.cz);
+                    if (next.loadExistingFromDisk) {
+                        renderBatchDone.incrementAndGet();
+                    }
                     continue;
                 }
 
@@ -572,12 +590,19 @@ public final class TerrainTileManager {
                         submitSampledChunk(world, chunk, config);
                         processed++;
                     }
+                    if (job.loadExistingFromDisk) {
+                        renderBatchDone.incrementAndGet();
+                    }
                 } else if (job.loadExistingFromDisk) {
                     // Load already-generated chunk asynchronously on C2ME/IO worker without blocking server tick
                     CompletableFuture<OptionalChunk<Chunk>> fut =
                         world.getChunkManager().getChunkFutureSyncOnMainThread(job.cx, job.cz, ChunkStatus.FULL, true);
                     inFlightLoads.add(new InFlightChunk(world, job.cx, job.cz, fut));
                 }
+            }
+            if (chunkQueue.isEmpty() && inFlightLoads.isEmpty() && renderBatchTotal.get() > 0) {
+                renderBatchTotal.set(0);
+                renderBatchDone.set(0);
             }
         }
 
@@ -1354,6 +1379,15 @@ public final class TerrainTileManager {
 
     public int getQueuedChunkCount() {
         return chunkQueue.size() + inFlightLoads.size();
+    }
+
+    public int getRenderBatchTotal() {
+        return renderBatchTotal.get();
+    }
+
+    public int getRenderBatchDone() {
+        int total = renderBatchTotal.get();
+        return Math.max(0, Math.min(total, renderBatchDone.get()));
     }
 
     public int getChunksRenderedTotal() {

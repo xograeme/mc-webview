@@ -149,6 +149,8 @@ public final class ServerOpsTracker {
         render.addProperty("enabled", config != null && config.enableTerrain);
         render.addProperty("regions", tileManager != null ? tileManager.getTotalTileCount() : 0);
         render.addProperty("queuedChunks", tileManager != null ? tileManager.getQueuedChunkCount() : 0);
+        render.addProperty("renderTotal", tileManager != null ? tileManager.getRenderBatchTotal() : 0);
+        render.addProperty("renderDone", tileManager != null ? tileManager.getRenderBatchDone() : 0);
         render.addProperty("renderedTotal", tileManager != null ? tileManager.getChunksRenderedTotal() : 0);
         root.add("render", render);
         root.addProperty("discordConfigured", config != null && DiscordWebhookBridge.isValidWebhookUrl(config.discordWebhookUrl));
