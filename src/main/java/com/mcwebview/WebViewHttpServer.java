@@ -155,6 +155,7 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/admin/experiments", this::handleApiAdminExperiments);
         httpServer.createContext("/api/admin/history", this::handleApiAdminHistory);
         httpServer.createContext("/api/admin/incidents", this::handleApiAdminIncidents);
+        httpServer.createContext("/api/admin/chunk-activity", this::handleApiAdminChunkActivity);
         httpServer.createContext("/api/admin/render", this::handleApiAdminRender);
         httpServer.createContext("/api/admin/discord/test", this::handleApiAdminDiscordTest);
         httpServer.createContext("/", this::handleStatic);
@@ -176,6 +177,7 @@ public final class WebViewHttpServer {
 
     public synchronized void stop() {
         if (opsTracker != null) opsTracker.incidents.configure(false, 0, 0);
+        if (opsTracker != null) opsTracker.chunkActivity.configure(false);
         if (history != null) history.close();
         if (server != null) {
             server.stop(0);
@@ -449,11 +451,39 @@ public final class WebViewHttpServer {
             boolean enabled = server != null && experiments != null
                 && experiments.snapshot().enabled().contains("incidentCapture");
             opsTracker.incidents.configure(enabled, activeConfig.incidentThresholdMs, activeConfig.incidentSustainSeconds);
+            opsTracker.chunkActivity.configure(server != null && experiments != null
+                && experiments.snapshot().enabled().contains("chunkActivity"));
         }
         if (server != null && experiments != null && experiments.snapshot().enabled().contains("extendedHistory")) {
             history.enable(opsTracker);
         } else {
             history.close();
+        }
+    }
+
+    private void handleApiAdminChunkActivity(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            if ("OPTIONS".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!requireAdmin(exchange)) return;
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (opsTracker == null || experiments == null ||
+                !experiments.snapshot().enabled().contains("chunkActivity")) {
+                sendJsonError(exchange, 403, "Chunk activity is disabled");
+                return;
+            }
+            String dimension = parseQuery(exchange.getRequestURI().getRawQuery()).get("dim");
+            if (dimension == null || dimension.isBlank() || Identifier.tryParse(dimension) == null) {
+                sendJsonError(exchange, 400, "Expected a dimension identifier");
+                return;
+            }
+            sendJson(exchange, 200, GSON.toJson(opsTracker.chunkActivity.snapshot(dimension, System.nanoTime())));
         }
     }
 

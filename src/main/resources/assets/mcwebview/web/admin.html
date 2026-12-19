@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v1.8.4</span>
+          <span class="version-badge">v1.8.5</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -160,6 +160,10 @@
         <article class="ops-card">
           <div class="ops-card-head">
             <h2 class="ops-card-title">Loaded-Chunk Heatmap</h2>
+            <select id="chunkView" class="ops-select hidden" aria-label="Heatmap view">
+              <option value="loaded">Loaded chunks</option>
+              <option value="activity">Recent activity</option>
+            </select>
             <select id="chunkDimSelect" class="ops-select" aria-label="Loaded chunk dimension"></select>
           </div>
           <div class="chunk-canvas-wrap">
@@ -168,6 +172,18 @@
           <div class="chunk-hud">
             <span id="chunkHoverInfo">Hover a chunk to inspect coordinates</span>
             <span id="chunkDimCount">0 loaded</span>
+          </div>
+          <div id="activityDetails" class="hidden">
+            <div class="activity-legend">
+              <span><i style="--swatch:#38bdf8"></i>Loads</span>
+              <span><i style="--swatch:#fb923c"></i>Unloads</span>
+              <span><i style="--swatch:#a78bfa"></i>Loads and unloads</span>
+              <span><i style="--swatch:#f9a8d4"></i>Repeated cycling</span>
+            </div>
+            <p id="activityStatus" role="status"></p>
+            <label for="activitySelect">Inspect an active area</label>
+            <select id="activitySelect" class="ops-select"></select>
+            <p id="activitySelection"></p>
           </div>
         </article>
 
@@ -249,6 +265,19 @@
       </section>
       <section class="ops-split hidden" data-views="experiments">
         <div class="experiment-list">
+        <article class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Chunk activity overlay</h2>
+            <button id="chunkActivityToggle" class="ops-switch" type="button" role="switch" aria-label="Chunk activity overlay" aria-checked="false" disabled>Off</button>
+          </div>
+          <p>See which chunks recently loaded, unloaded, or did both repeatedly. Open Performance and choose Recent activity in the heatmap.</p>
+          <dl class="ops-details">
+            <dt>Retention</dt><dd>Five minutes in memory · Up to 32,768 events</dd>
+            <dt>Dependencies</dt><dd>No other experiments</dd>
+            <dt>Restart</dt><dd>None</dd>
+          </dl>
+          <button type="button" class="action-btn" data-view="performance">View performance</button>
+        </article>
         <article class="ops-card">
           <div class="ops-card-head">
             <h2 class="ops-card-title">Incident capture</h2>

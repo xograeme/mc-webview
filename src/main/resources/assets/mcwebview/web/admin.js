@@ -332,7 +332,122 @@
   const el = id => document.getElementById(id);
   const nav = dashboardEl.querySelectorAll(".ops-nav button");
   const demoExperiments = { enabled: [], changes: [], revision: 0 };
-  const experimentNames = { tickBudget: "Tick budget", extendedHistory: "Extended history", incidentCapture: "Incident capture" };
+  const experimentNames = {
+    tickBudget: "Tick budget", extendedHistory: "Extended history",
+    incidentCapture: "Incident capture", chunkActivity: "Chunk activity overlay",
+  };
+  const chunkView = el("chunkView");
+  const activitySelect = el("activitySelect");
+  let activityRequest, activityData, activityKey, activitySelection;
+  let activityGroups = new Map();
+  let activitySize = 1;
+
+  function clearActivity() {
+    activityRequest?.abort();
+    activityRequest = activityData = activityKey = activitySelection = null;
+    activityGroups.clear();
+    activitySelect.replaceChildren();
+    el("activityStatus").textContent = "";
+    el("activitySelection").textContent = "";
+  }
+
+  function demoActivity(dimension) {
+    const shift = dimension === "minecraft:overworld" ? 0 : 7;
+    const cells = Array.from({length: 34}, (_, i) => ({
+      x: i - 16 + shift, z: Math.round(Math.sin(i / 4) * 7) + shift,
+      loads: i < 17 ? 1 + (i % 5 === 0 ? 2 : 0) : 0, unloads: i > 15 || i % 5 === 0 ? 2 : 0,
+    }));
+    return { windowSeconds: 300, limited: false, cells };
+  }
+
+  async function refreshActivity() {
+    if (chunkView.value !== "activity" || activityRequest) return;
+    const dimension = state.selectedChunkDim;
+    if (state.demoMode) {
+      activityData = demoActivity(dimension);
+      return;
+    }
+    const request = new AbortController();
+    activityRequest = request;
+    if (!activityData) el("activityStatus").textContent = "Loading recent activity…";
+    try {
+      const response = await adminFetch("/api/admin/chunk-activity?dim=" + encodeURIComponent(dimension), {signal: request.signal});
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (request.signal.aborted) return;
+      activityData = data;
+      if (state.view === "performance") renderChunkHeatmap();
+    } catch {
+      if (!request.signal.aborted) el("activityStatus").textContent = "Could not refresh chunk activity. Retrying…";
+    } finally {
+      if (activityRequest === request) activityRequest = null;
+    }
+  }
+
+  function drawActivity(ctx, bounds) {
+    const { minX, minZ, cell, offsetX, offsetY } = bounds;
+    const size = 2 ** Math.max(0, Math.ceil(Math.log2(4 / cell)));
+    if (activityKey?.data !== activityData || activitySize !== size) {
+      activityKey = {data: activityData};
+      activitySize = size;
+      activityGroups = new Map();
+      for (const point of activityData.cells) {
+        const x = Math.floor(point.x / size) * size;
+        const z = Math.floor(point.z / size) * size;
+        const key = `${x},${z}`;
+        const group = activityGroups.get(key) || {x, z, loads: 0, unloads: 0, repeated: 0, count: 0};
+        group.loads += point.loads;
+        group.unloads += point.unloads;
+        group.repeated += Number(point.loads >= 2 && point.unloads >= 2);
+        group.count++;
+        activityGroups.set(key, group);
+      }
+      renderActivitySummary();
+    }
+    for (const [key, group] of activityGroups) {
+      const x = offsetX + (group.x - minX) * cell;
+      const z = offsetY + (group.z - minZ) * cell;
+      const width = size * cell;
+      ctx.fillStyle = group.repeated ? "#f9a8d4" : group.loads && group.unloads ? "#a78bfa" : group.loads ? "#38bdf8" : "#fb923c";
+      ctx.fillRect(x, z, width - 1, width - 1);
+      if (activitySelection === key) {
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x - 1, z - 1, width + 1, width + 1);
+      }
+    }
+  }
+
+  function renderActivitySummary() {
+    const groups = [...activityGroups.entries()];
+    const count = activityData.cells.length;
+    el("activityStatus").textContent =
+      `${count.toLocaleString()} active chunks · Last ${activityData.windowSeconds / 60} minutes · Activity counts${activityData.limited ? " · Capture limit reached, counts may be incomplete" : ""}`;
+    const options = groups.slice(0, 50);
+    const selected = activityGroups.get(activitySelection);
+    if (selected && !options.some(([key]) => key === activitySelection)) options.push([activitySelection, selected]);
+    activitySelect.replaceChildren(new Option(count ? "Select an area" : "No activity yet", ""), ...options.map(([key, g]) =>
+      new Option(`Chunk ${g.x}, ${g.z} · ${g.loads + g.unloads} events`, key)));
+    activitySelect.disabled = !count;
+    activitySelect.value = selected ? activitySelection : "";
+    const dimension = formatDimName(state.selectedChunkDim);
+    const end = activitySize - 1;
+    el("activitySelection").textContent = selected
+      ? `${dimension} · Chunk ${selected.x}, ${selected.z}${end ? ` to ${selected.x + end}, ${selected.z + end}` : ""} · ${selected.loads} loads · ${selected.unloads} unloads · ${selected.repeated} repeatedly cycling · Last ${activityData.windowSeconds / 60} minutes`
+      : count ? "Click the heatmap or choose an area to see its counts." : "";
+  }
+
+  chunkView.addEventListener("change", () => {
+    clearActivity();
+    el("activityDetails").classList.toggle("hidden", chunkView.value !== "activity");
+    refreshActivity();
+    renderChunkHeatmap();
+  });
+  activitySelect.addEventListener("change", () => {
+    activitySelection = activitySelect.value;
+    renderActivitySummary();
+    renderChunkHeatmap();
+  });
   let incidentRequest = null;
   let incidentData = null;
   const incidentSelect = el("incidentSelect");
@@ -440,6 +555,17 @@
 
   function renderExperiments() {
     const settings = state.experiments;
+    const chunkActivity = settings?.enabled.includes("chunkActivity") ?? false;
+    const chunkToggle = el("chunkActivityToggle");
+    chunkToggle.disabled = !settings || state.saving;
+    chunkToggle.setAttribute("aria-checked", String(chunkActivity));
+    chunkToggle.textContent = !settings ? "Unavailable" : chunkActivity ? "On" : "Off";
+    chunkView.classList.toggle("hidden", !chunkActivity);
+    if (!chunkActivity && chunkView.value === "activity") {
+      chunkView.value = "loaded";
+      clearActivity();
+    }
+    el("activityDetails").classList.toggle("hidden", !chunkActivity || chunkView.value !== "activity");
     const capture = settings?.enabled.includes("incidentCapture") ?? false;
     const incidentToggle = el("incidentToggle");
     incidentToggle.disabled = !settings || state.saving;
@@ -528,9 +654,12 @@
   el("budgetToggle").addEventListener("click", () => changeExperiment("tickBudget", !state.experiments.enabled.includes("tickBudget")));
   el("historyToggle").addEventListener("click", () => changeExperiment("extendedHistory", !state.experiments.enabled.includes("extendedHistory")));
   el("incidentToggle").addEventListener("click", () => changeExperiment("incidentCapture", !state.experiments.enabled.includes("incidentCapture")));
+  el("chunkActivityToggle").addEventListener("click", () => changeExperiment("chunkActivity", !state.experiments.enabled.includes("chunkActivity")));
   el("disableExperiments").addEventListener("click", () => changeExperiment("all", false));
 
   function resetSession() {
+    clearActivity();
+    chunkView.value = "loaded";
     resetIncidents();
     resetHistory();
     state.session++;
@@ -627,6 +756,7 @@
     else if (["overview", "performance"].includes(state.view)) renderMetricCards(state.metrics);
     syncDimensionSelects(state.metrics);
     if (state.view === "performance") {
+      refreshActivity();
       renderChunkHeatmap();
       if (state.experiments?.enabled.includes("incidentCapture")) refreshIncidents();
     }
@@ -894,6 +1024,7 @@
     }
     if (!dimKeys.includes(state.selectedChunkDim)) {
       state.selectedChunkDim = dimKeys[0];
+      clearActivity();
     }
 
     const rebuildSelect = (sel, currentVal) => {
@@ -917,6 +1048,7 @@
 
   function renderChunkHeatmap() {
     const chunks = state.metrics?.loadedChunks?.[state.selectedChunkDim] || [];
+    const activity = chunkView.value === "activity" ? activityData : null;
     chunkDimCountEl.textContent = `${chunks.length.toLocaleString()} loaded`;
 
     const c = chunkCanvas.getContext("2d");
@@ -934,7 +1066,7 @@
     c.fillStyle = "#070a0f";
     c.fillRect(0, 0, w, h);
 
-    if (chunks.length === 0) {
+    if (chunks.length === 0 && !activity?.cells.length) {
       state.chunkBounds = null;
       c.fillStyle = "#64748b";
       c.font = '12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -942,6 +1074,11 @@
       c.textBaseline = "middle";
       c.fillText("No loaded chunks tracked in this dimension", w / 2, h / 2);
       c.restore();
+      if (activity) {
+        activityKey = null;
+        activityGroups.clear();
+        renderActivitySummary();
+      }
       return;
     }
 
@@ -954,6 +1091,12 @@
       if (cz < minZ) minZ = cz;
       if (cz > maxZ) maxZ = cz;
     }
+    for (const point of activity?.cells || []) {
+      minX = Math.min(minX, point.x);
+      maxX = Math.max(maxX, point.x);
+      minZ = Math.min(minZ, point.z);
+      maxZ = Math.max(maxZ, point.z);
+    }
 
     const pad = 2;
     minX -= pad;
@@ -962,7 +1105,8 @@
     maxZ += pad;
     const spanX = Math.max(1, maxX - minX + 1);
     const spanZ = Math.max(1, maxZ - minZ + 1);
-    const cell = Math.max(2, Math.min((w - 20) / spanX, (h - 20) / spanZ));
+    const fit = Math.min((w - 20) / spanX, (h - 20) / spanZ);
+    const cell = activity ? fit : Math.max(2, fit);
     const offsetX = (w - spanX * cell) / 2;
     const offsetY = (h - spanZ * cell) / 2;
     state.chunkBounds = { minX, minZ, cell, offsetX, offsetY };
@@ -992,12 +1136,14 @@
         : "#22c55e";
 
     const gap = cell >= 5 ? 1 : 0;
-    c.fillStyle = accent;
+    c.fillStyle = activity ? "#223244" : accent;
     for (const pair of chunks) {
       const px = offsetX + (pair[0] - minX) * cell;
       const py = offsetY + (pair[1] - minZ) * cell;
-      c.fillRect(px, py, Math.max(1.5, cell - gap), Math.max(1.5, cell - gap));
+      const width = activity ? Math.max(0.65, cell - gap) : Math.max(1.5, cell - gap);
+      c.fillRect(px, py, width, width);
     }
+    if (activity) drawActivity(c, state.chunkBounds);
 
     if (state.hoveredChunk) {
       const hx = offsetX + (state.hoveredChunk.cx - minX) * cell;
@@ -1138,20 +1284,39 @@
 
   chunkDimSelectEl.addEventListener("change", () => {
     state.selectedChunkDim = chunkDimSelectEl.value;
+    clearActivity();
+    refreshActivity();
     state.hoveredChunk = null;
     chunkHoverInfoEl.textContent = "Hover a chunk to inspect coordinates";
     renderChunkHeatmap();
   });
 
-  chunkCanvas.addEventListener("pointermove", (e) => {
-    if (!state.chunkBounds) return;
+  function chunkUnderPointer(e) {
+    if (!state.chunkBounds) return null;
     const rect = chunkCanvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const { minX, minZ, cell, offsetX, offsetY } = state.chunkBounds;
     const cx = Math.floor((sx - offsetX) / cell + minX);
     const cz = Math.floor((sy - offsetY) / cell + minZ);
-    state.hoveredChunk = { cx, cz };
+    return { cx, cz };
+  }
+
+  chunkCanvas.addEventListener("click", e => {
+    const point = chunkUnderPointer(e);
+    if (!point || !activityData || chunkView.value !== "activity") return;
+    const key = `${Math.floor(point.cx / activitySize) * activitySize},${Math.floor(point.cz / activitySize) * activitySize}`;
+    activitySelection = activityGroups.has(key) ? key : null;
+    renderActivitySummary();
+    renderChunkHeatmap();
+  });
+
+  chunkCanvas.addEventListener("pointermove", (e) => {
+    const point = chunkUnderPointer(e);
+    if (!point) return;
+    const { cx, cz } = point;
+    if (state.hoveredChunk?.cx === cx && state.hoveredChunk?.cz === cz) return;
+    state.hoveredChunk = point;
     chunkHoverInfoEl.textContent = `Chunk ${cx}, ${cz} · Block ${cx * 16}, ${cz * 16}`;
     renderChunkHeatmap();
   });

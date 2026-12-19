@@ -43,6 +43,7 @@ public final class ServerOpsTracker {
 
     private TerrainTileManager terrain;
     final IncidentCapture incidents = new IncidentCapture();
+    final ChunkActivity chunkActivity = new ChunkActivity();
 
     public void setTerrainManager(TerrainTileManager terrain) {
         this.terrain = terrain;
@@ -117,9 +118,11 @@ public final class ServerOpsTracker {
             return;
         }
         String dimId = world.getRegistryKey().getValue().toString();
-        loadedChunksByDim
+        ChunkPos pos = chunk.getPos();
+        boolean added = loadedChunksByDim
             .computeIfAbsent(dimId, k -> ConcurrentHashMap.newKeySet())
-            .add(chunk.getPos().toLong());
+            .add(pos.toLong());
+        if (added) chunkActivity.record(dimId, pos.x, pos.z, true);
     }
 
     public void onChunkUnload(ServerWorld world, WorldChunk chunk) {
@@ -128,9 +131,8 @@ public final class ServerOpsTracker {
         }
         String dimId = world.getRegistryKey().getValue().toString();
         Set<Long> set = loadedChunksByDim.get(dimId);
-        if (set != null) {
-            set.remove(chunk.getPos().toLong());
-        }
+        ChunkPos pos = chunk.getPos();
+        if (set != null && set.remove(pos.toLong())) chunkActivity.record(dimId, pos.x, pos.z, false);
     }
 
     public JsonObject getMetricsJson(TerrainTileManager tileManager, WebViewConfig config) {
