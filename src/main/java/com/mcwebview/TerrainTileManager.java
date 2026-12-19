@@ -255,10 +255,13 @@ public final class TerrainTileManager {
     private long lastFlushTime = 0L;
     private final BlockPos.Mutable mutablePos = new BlockPos.Mutable();
     private final List<InFlightChunk> inFlightLoads = Collections.synchronizedList(new ArrayList<>());
+    final AdaptiveRendering adaptiveRendering = new AdaptiveRendering();
+    final RenderPause renderPause = new RenderPause();
 
     public synchronized void start(MinecraftServer server) {
         stop();
         this.tilesRootDir = server.getSavePath(WorldSavePath.ROOT).resolve("mcwebview-tiles");
+        renderPause.load(tilesRootDir.resolve("render-paused"));
         this.tileRevisions.clear();
         this.folderToDimId.clear();
         this.pngCache.clear();
@@ -495,6 +498,11 @@ public final class TerrainTileManager {
         return count;
     }
 
+    int pauseRendering() throws IOException {
+        renderPause.set(true);
+        return clearQueue();
+    }
+
     /**
      * Deletes cached tile/elevation/meta files for one dimension and clears matching in-memory caches.
      */
@@ -579,7 +587,7 @@ public final class TerrainTileManager {
     }
 
     private boolean enqueueChunk(String dimId, int cx, int cz, boolean loadExistingFromDisk) {
-        if (queuedChunkKeys.size() >= MAX_QUEUE_SIZE) {
+        if (renderPause.paused() || queuedChunkKeys.size() >= MAX_QUEUE_SIZE) {
             return false;
         }
         String key = dimId + "|" + cx + "|" + cz;
@@ -599,9 +607,13 @@ public final class TerrainTileManager {
             return;
         }
 
+        int limit = adaptiveRendering.tick(System.nanoTime(), server.getAverageNanosPerTick() / 1_000_000.0,
+            config.maxChunksPerTick);
+        if (renderPause.paused()) limit = 0;
+
         // Periodically refresh small 2-chunk area around online players so builds appear live
         playerRefreshCounter++;
-        if (playerRefreshCounter >= config.playerAreaRefreshTicks) {
+        if (limit > 0 && playerRefreshCounter >= config.playerAreaRefreshTicks) {
             playerRefreshCounter = 0;
             for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
                 ServerWorld world = player.getEntityWorld();
@@ -617,13 +629,13 @@ public final class TerrainTileManager {
             }
         }
 
-        if (!inFlightLoads.isEmpty() || !chunkQueue.isEmpty()) {
+        if (limit > 0 && (!inFlightLoads.isEmpty() || !chunkQueue.isEmpty())) {
             long startNanos = System.nanoTime();
             int processed = 0;
 
             synchronized (inFlightLoads) {
                 Iterator<InFlightChunk> it = inFlightLoads.iterator();
-                while (it.hasNext() && processed < config.maxChunksPerTick && (System.nanoTime() - startNanos) < MAX_TICK_BUDGET_NANOS) {
+                while (it.hasNext() && processed < limit && (System.nanoTime() - startNanos) < MAX_TICK_BUDGET_NANOS) {
                     InFlightChunk pending = it.next();
                     if (!pending.future().isDone()) {
                         continue;
@@ -643,7 +655,7 @@ public final class TerrainTileManager {
                 }
             }
 
-            while (processed < config.maxChunksPerTick && (System.nanoTime() - startNanos) < MAX_TICK_BUDGET_NANOS) {
+            while (processed < limit && (System.nanoTime() - startNanos) < MAX_TICK_BUDGET_NANOS) {
                 ChunkJob next = chunkQueue.peek();
                 if (next == null) {
                     break;
@@ -660,7 +672,7 @@ public final class TerrainTileManager {
                 }
 
                 boolean loaded = world.getChunkManager().isChunkLoaded(next.cx, next.cz);
-                if (!loaded && next.loadExistingFromDisk && inFlightLoads.size() >= config.maxChunksPerTick) {
+                if (!loaded && next.loadExistingFromDisk && inFlightLoads.size() >= limit) {
                     // Keep async disk loads strictly bounded per tick so we never overwhelm C2ME/IO
                     break;
                 }

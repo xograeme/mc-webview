@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v1.8.5</span>
+          <span class="version-badge">v1.8.6</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -194,6 +194,11 @@
             <h2 class="ops-card-title">Terrain Render Controls</h2>
             <span id="renderEnabledBadge" class="version-badge">Enabled</span>
           </div>
+          <p id="manualRenderPause" class="hidden">Paused by an operator. Start a render to resume. The pause survives restarts.</p>
+          <div id="adaptiveStatus" class="adaptive-status hidden">
+            <div><strong id="adaptiveMode"></strong><span id="adaptiveReason"></span></div>
+            <div><strong id="adaptiveLimit"></strong><span id="adaptiveSuggested"></span></div>
+          </div>
           <form id="renderForm" class="ops-form" novalidate>
             <div class="form-field">
               <label for="renderDimSelect">Dimension</label>
@@ -265,6 +270,19 @@
       </section>
       <section class="ops-split hidden" data-views="experiments">
         <div class="experiment-list">
+        <article class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Adaptive rendering</h2>
+            <button id="adaptiveToggle" class="ops-switch" type="button" role="switch" aria-label="Adaptive rendering" aria-checked="false" disabled>Off</button>
+          </div>
+          <p>Observe how Minecraft tick times would affect the map’s render budget. Automatic throttling applies that budget to existing render work.</p>
+          <div class="ops-card-head">
+            <strong>Automatic throttling</strong>
+            <button id="adaptiveAutoToggle" class="ops-switch" type="button" role="switch" aria-label="Automatic throttling" aria-checked="false" disabled>Off</button>
+          </div>
+          <p id="adaptiveDependency">Enable Adaptive rendering to use automatic throttling.</p>
+          <button type="button" class="action-btn" data-view="rendering">View rendering</button>
+        </article>
         <article class="ops-card">
           <div class="ops-card-head">
             <h2 class="ops-card-title">Chunk activity overlay</h2>

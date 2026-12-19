@@ -13,7 +13,8 @@ import java.util.Set;
 /** Server-wide settings. Only registered names and timestamps enter the change log. */
 final class OpsExperiments {
     private static final Gson GSON = new Gson();
-    private static final Set<String> REGISTERED = Set.of("tickBudget", "extendedHistory", "incidentCapture", "chunkActivity");
+    private static final Set<String> REGISTERED = Set.of("tickBudget", "extendedHistory", "incidentCapture", "chunkActivity",
+        "adaptiveRendering", "adaptiveRenderingAutomatic");
     private static final int LIMIT = 20;
     record Change(long ts, String id, boolean enabled) {}
     record Snapshot(Set<String> enabled, List<Change> changes, long revision) {}
@@ -44,7 +45,12 @@ final class OpsExperiments {
         if (!all && !REGISTERED.contains(id)) throw new IllegalArgumentException("Unknown experiment");
         var active = new HashSet<>(current.enabled());
         var changes = new ArrayList<>(current.changes());
-        for (String key : all ? REGISTERED : Set.of(id)) {
+        if (enabled && "adaptiveRenderingAutomatic".equals(id) && !active.contains("adaptiveRendering")) {
+            throw new IllegalArgumentException("Enable Adaptive rendering before Automatic throttling");
+        }
+        Set<String> affected = all ? REGISTERED
+            : !enabled && "adaptiveRendering".equals(id) ? Set.of(id, "adaptiveRenderingAutomatic") : Set.of(id);
+        for (String key : affected) {
             if (enabled ? active.add(key) : active.remove(key)) {
                 changes.add(0, new Change(System.currentTimeMillis(), key, enabled));
             }

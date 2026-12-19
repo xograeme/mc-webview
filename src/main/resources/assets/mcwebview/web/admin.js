@@ -74,6 +74,7 @@
     chunkBounds: null,
     hoveredChunk: null,
     demoQueued: 0,
+    demoPaused: false,
     demoRendered: 384,
     failedAvatars: new Set(),
     lastPlayersSig: "",
@@ -335,6 +336,7 @@
   const experimentNames = {
     tickBudget: "Tick budget", extendedHistory: "Extended history",
     incidentCapture: "Incident capture", chunkActivity: "Chunk activity overlay",
+    adaptiveRendering: "Adaptive rendering", adaptiveRenderingAutomatic: "Automatic throttling",
   };
   const chunkView = el("chunkView");
   const activitySelect = el("activitySelect");
@@ -555,6 +557,15 @@
 
   function renderExperiments() {
     const settings = state.experiments;
+    const adaptive = settings?.enabled.includes("adaptiveRendering") ?? false;
+    const automatic = adaptive && settings.enabled.includes("adaptiveRenderingAutomatic");
+    for (const [id, on, disabled] of [["adaptiveToggle", adaptive, !settings], ["adaptiveAutoToggle", automatic, !adaptive]]) {
+      const button = el(id);
+      button.disabled = disabled || state.saving;
+      button.setAttribute("aria-checked", String(on));
+      button.textContent = on ? "On" : "Off";
+    }
+    el("adaptiveDependency").classList.toggle("hidden", adaptive);
     const chunkActivity = settings?.enabled.includes("chunkActivity") ?? false;
     const chunkToggle = el("chunkActivityToggle");
     chunkToggle.disabled = !settings || state.saving;
@@ -622,7 +633,10 @@
     try {
       if (state.demoMode) {
         const active = new Set(demoExperiments.enabled);
-        for (const key of id === "all" ? active : [id]) {
+        const affected = id === "all" ? active
+          : id === "adaptiveRendering" && !enabled ? [id, "adaptiveRenderingAutomatic"] : [id];
+        for (const key of affected) {
+          if (active.has(key) === enabled) continue;
           if (enabled) active.add(key);
           else active.delete(key);
           demoExperiments.changes.unshift({ ts: Date.now(), id: key, enabled });
@@ -655,6 +669,8 @@
   el("historyToggle").addEventListener("click", () => changeExperiment("extendedHistory", !state.experiments.enabled.includes("extendedHistory")));
   el("incidentToggle").addEventListener("click", () => changeExperiment("incidentCapture", !state.experiments.enabled.includes("incidentCapture")));
   el("chunkActivityToggle").addEventListener("click", () => changeExperiment("chunkActivity", !state.experiments.enabled.includes("chunkActivity")));
+  el("adaptiveToggle").addEventListener("click", () => changeExperiment("adaptiveRendering", !state.experiments.enabled.includes("adaptiveRendering")));
+  el("adaptiveAutoToggle").addEventListener("click", () => changeExperiment("adaptiveRenderingAutomatic", !state.experiments.enabled.includes("adaptiveRenderingAutomatic")));
   el("disableExperiments").addEventListener("click", () => changeExperiment("all", false));
 
   function resetSession() {
@@ -1161,7 +1177,23 @@
     const queued = Number(render.queuedChunks ?? 0);
     const renderTotal = Number(render.renderTotal ?? 0);
     const renderDone = Math.min(renderTotal, Math.max(0, Number(render.renderDone ?? 0)));
-    renderEnabledBadgeEl.textContent = enabled ? "Enabled" : "Disabled";
+    const paused = state.demoMode ? state.demoPaused : render.paused;
+    let adaptive = render.adaptive;
+    if (state.demoMode && state.experiments.enabled.includes("adaptiveRendering")) {
+      const automatic = state.experiments.enabled.includes("adaptiveRenderingAutomatic");
+      adaptive = { mode: automatic ? "AUTOMATIC" : "OBSERVE", normalLimit: 4, suggestedLimit: 2,
+        effectiveLimit: automatic ? 2 : 4, reason: "Simulated sustained server load" };
+    }
+    renderEnabledBadgeEl.textContent = !enabled ? "Disabled" : paused ? "Paused" : "Enabled";
+    el("manualRenderPause").classList.toggle("hidden", !paused);
+    const visible = enabled && adaptive && adaptive.mode !== "OFF";
+    el("adaptiveStatus").classList.toggle("hidden", !visible);
+    if (visible) {
+      el("adaptiveMode").textContent = adaptive.mode === "OBSERVE" ? "Observe only" : "Automatic throttling";
+      el("adaptiveReason").textContent = paused ? "Operator pause takes priority" : adaptive.reason;
+      el("adaptiveLimit").textContent = `${paused ? 0 : adaptive.effectiveLimit} chunks per tick`;
+      el("adaptiveSuggested").textContent = `Suggested ${adaptive.suggestedLimit} · Normal ${adaptive.normalLimit}`;
+    }
     statRegionsEl.textContent = Number(render.regions ?? 0).toLocaleString();
     if (queued > 0 && renderTotal > 0) {
       const pct = Math.min(100, Math.round((renderDone / renderTotal) * 100));
@@ -1336,6 +1368,7 @@
     renderRadiusInputEl.value = String(radiusChunks);
 
     if (state.demoMode) {
+      state.demoPaused = false;
       state.demoQueued += Math.min(2048, (radiusChunks * 2 + 1) * (radiusChunks * 2 + 1));
       setRenderFeedback(`Demo: queued radius ${radiusChunks} chunks around (${x}, ${z}) in ${formatDimName(dimension)}.`, false);
       pollAdmin();
@@ -1368,6 +1401,7 @@
 
     if (state.demoMode) {
       const demoCount = 4096;
+      state.demoPaused = false;
       state.demoQueued += demoCount;
       setRenderFeedback(`Demo: discovered and queued ${demoCount.toLocaleString()} explored chunks in ${formatDimName(dimension)}.`, false);
       pollAdmin();
@@ -1399,7 +1433,8 @@
   stopRenderBtn.addEventListener("click", async () => {
     if (state.demoMode) {
       state.demoQueued = 0;
-      setRenderFeedback("Demo: render queue cleared.", false);
+      state.demoPaused = true;
+      setRenderFeedback("Demo: rendering paused and the queue cleared.", false);
       pollAdmin();
       return;
     }
@@ -1416,7 +1451,7 @@
         setRenderFeedback(body.error || `Stop failed (HTTP ${res.status}).`, true);
         return;
       }
-      setRenderFeedback("Render queue cleared.", false);
+      setRenderFeedback("Rendering paused and the queue cleared. Start a render to resume.", false);
       pollAdmin();
     } catch {
       setRenderFeedback("Network error while stopping queue.", true);
@@ -1448,6 +1483,7 @@
       const dimension = renderDimSelectEl.value || "minecraft:overworld";
 
       if (state.demoMode) {
+        state.demoPaused = false;
         state.demoQueued = 2048;
         setRenderFeedback(`Demo: cleared cached tiles and queued fresh world scan in ${formatDimName(dimension)}.`, false);
         pollAdmin();

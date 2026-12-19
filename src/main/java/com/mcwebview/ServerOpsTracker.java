@@ -164,6 +164,17 @@ public final class ServerOpsTracker {
 
         JsonObject render = new JsonObject();
         render.addProperty("enabled", config != null && config.enableTerrain);
+        if (tileManager != null && config != null) {
+            render.addProperty("paused", tileManager.renderPause.paused());
+            var budget = tileManager.adaptiveRendering.status(config.maxChunksPerTick);
+            JsonObject adaptive = new JsonObject();
+            adaptive.addProperty("mode", budget.mode().name());
+            adaptive.addProperty("normalLimit", budget.normalLimit());
+            adaptive.addProperty("suggestedLimit", budget.suggestedLimit());
+            adaptive.addProperty("effectiveLimit", budget.effectiveLimit());
+            adaptive.addProperty("reason", budget.reason());
+            render.add("adaptive", adaptive);
+        }
         render.addProperty("regions", tileManager != null ? tileManager.getTotalTileCount() : 0);
         render.addProperty("queuedChunks", tileManager != null ? tileManager.getQueuedChunkCount() : 0);
         render.addProperty("renderTotal", tileManager != null ? tileManager.getRenderBatchTotal() : 0);

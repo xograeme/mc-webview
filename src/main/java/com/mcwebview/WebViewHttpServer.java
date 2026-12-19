@@ -176,6 +176,7 @@ public final class WebViewHttpServer {
     }
 
     public synchronized void stop() {
+        if (tileManager != null) tileManager.adaptiveRendering.configure(AdaptiveRendering.Mode.OFF);
         if (opsTracker != null) opsTracker.incidents.configure(false, 0, 0);
         if (opsTracker != null) opsTracker.chunkActivity.configure(false);
         if (history != null) history.close();
@@ -447,6 +448,13 @@ public final class WebViewHttpServer {
     }
 
     private synchronized void syncExperiments() {
+        if (tileManager != null) {
+            var enabled = experiments == null ? java.util.Set.<String>of() : experiments.snapshot().enabled();
+            var mode = server == null || !enabled.contains("adaptiveRendering") ? AdaptiveRendering.Mode.OFF
+                : enabled.contains("adaptiveRenderingAutomatic") ? AdaptiveRendering.Mode.AUTOMATIC
+                : AdaptiveRendering.Mode.OBSERVE;
+            tileManager.adaptiveRendering.configure(mode);
+        }
         if (opsTracker != null) {
             boolean enabled = server != null && experiments != null
                 && experiments.snapshot().enabled().contains("incidentCapture");
@@ -575,7 +583,7 @@ public final class WebViewHttpServer {
                 result = experiments.update(body.get("id").getAsString(), body.get("enabled").getAsBoolean());
                 syncExperiments();
             } catch (IllegalArgumentException ex) {
-                sendJsonError(exchange, 400, "Unknown experiment or invalid action");
+                sendJsonError(exchange, 400, ex.getMessage());
                 return;
             } catch (IOException ex) {
                 sendJsonError(exchange, 500, "Could not save experiment settings");
@@ -649,7 +657,17 @@ public final class WebViewHttpServer {
             }
 
             if ("stop".equalsIgnoreCase(action)) {
-                int cleared = tileManager != null ? tileManager.clearQueue() : 0;
+                if (tileManager == null || minecraftServer == null) {
+                    sendJsonError(exchange, 503, "Minecraft server not ready");
+                    return;
+                }
+                int cleared;
+                try {
+                    cleared = tileManager.pauseRendering();
+                } catch (IOException ex) {
+                    sendJsonError(exchange, 500, "Could not save the render pause");
+                    return;
+                }
                 JsonObject res = new JsonObject();
                 res.addProperty("status", "stopped");
                 res.addProperty("cleared", cleared);
@@ -696,6 +714,7 @@ public final class WebViewHttpServer {
                     return;
                 }
 
+                if (!resumeRendering(exchange)) return;
                 mcServer.execute(() -> tileManager.enqueueRadiusScan(world, x >> 4, z >> 4, radius));
 
                 JsonObject res = new JsonObject();
@@ -738,6 +757,7 @@ public final class WebViewHttpServer {
                     return;
                 }
 
+                if (!resumeRendering(exchange)) return;
                 int queued = tileManager.enqueueWorldScan(world);
 
                 JsonObject res = new JsonObject();
@@ -779,6 +799,7 @@ public final class WebViewHttpServer {
                     return;
                 }
 
+                if (!resumeRendering(exchange)) return;
                 tileManager.clearQueue();
                 int deleted = tileManager.clearDimensionTiles(dimension);
                 mcServer.execute(() -> tileManager.enqueueWorldScan(world));
@@ -794,6 +815,16 @@ public final class WebViewHttpServer {
             sendJsonError(exchange, 400, "Invalid action; expected 'start', 'world', 'reset', or 'stop'");
         } finally {
             exchange.close();
+        }
+    }
+
+    private boolean resumeRendering(HttpExchange exchange) throws IOException {
+        try {
+            tileManager.renderPause.set(false);
+            return true;
+        } catch (IOException ex) {
+            sendJsonError(exchange, 500, "Could not clear the render pause");
+            return false;
         }
     }
 

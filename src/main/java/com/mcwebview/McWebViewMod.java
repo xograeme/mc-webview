@@ -262,9 +262,15 @@ public final class McWebViewMod implements ModInitializer {
                     .then(CommandManager.literal("world").executes(ctx -> startWorldRender(ctx.getSource())))
                     .then(CommandManager.literal("reset").executes(ctx -> startResetRender(ctx.getSource())))
                     .then(CommandManager.literal("stop").executes(ctx -> {
-                        int cleared = tileManager.clearQueue();
+                        int cleared;
+                        try {
+                            cleared = tileManager.pauseRendering();
+                        } catch (IOException ex) {
+                            ctx.getSource().sendError(Text.literal("Could not save the render pause."));
+                            return 0;
+                        }
                         ctx.getSource().sendFeedback(
-                            () -> Text.literal("Cleared " + cleared + " queued chunks from MC WebView render queue."),
+                            () -> Text.literal("Rendering paused. Cleared " + cleared + " queued chunks. Start a render to resume."),
                             true
                         );
                         return 1;
@@ -474,6 +480,7 @@ public final class McWebViewMod implements ModInitializer {
         }
         ServerWorld world = source.getWorld();
         BlockPos center = BlockPos.ofFloored(source.getPosition());
+        if (!resumeRendering(source)) return 0;
         int queued = tileManager.enqueueRadiusScan(world, center.getX() >> 4, center.getZ() >> 4, radiusChunks);
         String dimId = world.getRegistryKey().getValue().toString();
         source.sendFeedback(
@@ -492,6 +499,7 @@ public final class McWebViewMod implements ModInitializer {
             return 0;
         }
         ServerWorld world = source.getWorld();
+        if (!resumeRendering(source)) return 0;
         int queued = tileManager.enqueueWorldScan(world);
         String dimId = world.getRegistryKey().getValue().toString();
         source.sendFeedback(
@@ -510,6 +518,7 @@ public final class McWebViewMod implements ModInitializer {
         }
         ServerWorld world = source.getWorld();
         String dimId = world.getRegistryKey().getValue().toString();
+        if (!resumeRendering(source)) return 0;
         tileManager.clearQueue();
         int deleted = tileManager.clearDimensionTiles(dimId);
         int queued = tileManager.enqueueWorldScan(world);
@@ -536,6 +545,16 @@ public final class McWebViewMod implements ModInitializer {
         }
         String motd = server != null ? server.getServerMotd() : "";
         return (motd != null && !motd.isBlank()) ? motd : "Minecraft Server";
+    }
+
+    private boolean resumeRendering(ServerCommandSource source) {
+        try {
+            tileManager.renderPause.set(false);
+            return true;
+        } catch (IOException ex) {
+            source.sendError(Text.literal("Could not clear the render pause."));
+            return false;
+        }
     }
 
     static Path getConfigPath() {
