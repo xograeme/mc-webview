@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v1.8.8</span>
+          <span class="version-badge">v1.8.9</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -139,6 +139,22 @@
       </section>
 
       <section data-views="overview">
+        <article id="diagnosticPanel" class="ops-card hidden">
+          <div class="ops-card-head"><h2 class="ops-card-title">Diagnostic export</h2></div>
+          <p>Choose sections, review the JSON, then save a copy to your device.</p>
+          <fieldset id="diagnosticSections">
+            <legend>Report sections</legend>
+            <label><input type="checkbox" value="metrics" checked> Server metrics</label>
+            <label id="diagnosticIncidentOption"><input type="checkbox" value="incidents" checked> Incident summaries</label>
+            <label><input type="checkbox" value="experiments" checked> Experiment states</label>
+          </fieldset>
+          <div class="diagnostic-actions">
+            <button id="diagnosticPreview" class="action-btn" type="button">Preview report</button>
+            <button id="diagnosticDownload" class="action-btn primary" type="button" disabled>Download JSON</button>
+          </div>
+          <p id="diagnosticFeedback" role="status"></p>
+          <pre id="diagnosticJson" class="hidden" tabindex="0" aria-label="Diagnostic report preview"></pre>
+        </article>
         <article id="serverAlertsPanel" class="ops-card hidden">
           <div class="ops-card-head">
             <h2 class="ops-card-title">Server alerts</h2>
@@ -297,6 +313,14 @@
       </section>
       <section class="ops-split hidden" data-views="experiments">
         <div class="experiment-list">
+        <article class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Diagnostic export</h2>
+            <button id="diagnosticExportToggle" class="ops-switch" type="button" role="switch" aria-label="Diagnostic export" aria-checked="false" disabled>Off</button>
+          </div>
+          <p>Preview and download a report with server metrics, incident summaries, and experiment states. Reports exclude credentials, chat, local paths, player identifiers, and coordinates.</p>
+          <button type="button" class="action-btn" data-view="overview">View export controls</button>
+        </article>
         <article class="ops-card">
           <div class="ops-card-head">
             <h2 class="ops-card-title">Player session timeline</h2>

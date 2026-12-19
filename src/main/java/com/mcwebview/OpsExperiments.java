@@ -15,7 +15,7 @@ final class OpsExperiments {
     private static final Gson GSON = new Gson();
     private static final Set<String> REGISTERED = Set.of("tickBudget", "extendedHistory", "incidentCapture", "chunkActivity",
         "adaptiveRendering", "adaptiveRenderingAutomatic", "serverAlerts", "alertLowTps", "alertHighHeap",
-        "alertRenderStalled", "serverAlertDiscord", "serverAlertMute", "sessionTimeline");
+        "alertRenderStalled", "serverAlertDiscord", "serverAlertMute", "sessionTimeline", "diagnosticExport");
     static final Set<String> ALERT_OPTIONS = Set.of("alertLowTps", "alertHighHeap", "alertRenderStalled",
         "serverAlertDiscord", "serverAlertMute");
     private static final int LIMIT = 20;
@@ -41,6 +41,10 @@ final class OpsExperiments {
 
     Snapshot snapshot() {
         return current;
+    }
+
+    static List<String> registeredIds() {
+        return REGISTERED.stream().sorted().toList();
     }
 
     synchronized Snapshot update(String id, boolean enabled) throws IOException {

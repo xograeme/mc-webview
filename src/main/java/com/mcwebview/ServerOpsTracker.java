@@ -57,6 +57,12 @@ public final class ServerOpsTracker {
         }
     }
 
+    List<MetricSample> diagnosticSamples() {
+        synchronized (samplesLock) {
+            return List.copyOf(samples);
+        }
+    }
+
     private final Object samplesLock = new Object();
     private final ArrayDeque<MetricSample> samples = new ArrayDeque<>(MAX_SAMPLES);
     private final ConcurrentHashMap<String, Set<Long>> loadedChunksByDim = new ConcurrentHashMap<>();

@@ -153,6 +153,7 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/admin/metrics", this::handleApiAdminMetrics);
         httpServer.createContext("/api/admin/players", this::handleApiAdminPlayers);
         httpServer.createContext("/api/admin/player-session", this::handleApiAdminPlayerSession);
+        httpServer.createContext("/api/admin/diagnostics", this::handleApiAdminDiagnostics);
         httpServer.createContext("/api/admin/experiments", this::handleApiAdminExperiments);
         httpServer.createContext("/api/admin/history", this::handleApiAdminHistory);
         httpServer.createContext("/api/admin/incidents", this::handleApiAdminIncidents);
@@ -630,6 +631,41 @@ public final class WebViewHttpServer {
                 return;
             }
             sendJson(exchange, 200, GSON.toJson(result));
+        }
+    }
+
+    private void handleApiAdminDiagnostics(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            if ("OPTIONS".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!requireAdmin(exchange)) return;
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            var experimentStore = experiments;
+            var enabled = experimentStore == null ? java.util.Set.<String>of() : experimentStore.snapshot().enabled();
+            if (opsTracker == null || !enabled.contains("diagnosticExport")) {
+                sendJsonError(exchange, 403, "Diagnostic export is disabled");
+                return;
+            }
+            var params = parseQuery(exchange.getRequestURI().getRawQuery());
+            var sections = new java.util.HashSet<>(java.util.Arrays.asList(params.getOrDefault("sections", "metrics,incidents,experiments").split(",", -1)));
+            if (!DiagnosticReport.SECTIONS.containsAll(sections)) {
+                sendJsonError(exchange, 400, "Expected metrics, incidents or experiments");
+                return;
+            }
+            if (!enabled.contains("incidentCapture")) sections.remove("incidents");
+            if (sections.isEmpty()) {
+                sendJsonError(exchange, 400, "No selected sections are available");
+                return;
+            }
+            var samples = sections.contains("metrics") ? opsTracker.diagnosticSamples() : java.util.List.<ServerOpsTracker.MetricSample>of();
+            var incidents = sections.contains("incidents") ? opsTracker.incidents.snapshot() : null;
+            sendJson(exchange, 200, GSON.toJson(DiagnosticReport.build(System.currentTimeMillis(), sections, enabled, samples, incidents)));
         }
     }
 

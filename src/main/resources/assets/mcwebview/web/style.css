@@ -2704,6 +2704,15 @@ body.admin-body {
 #serverAlertEvents li span { color: var(--text-muted); font-size: 12px; }
 #serverAlertEvents .alert-firing { color: #fbbf24; }
 #serverAlertEvents .alert-recovered { color: #4ade80; }
+#diagnosticPanel + #serverAlertsPanel:not(.hidden) { margin-top: 12px; }
+#diagnosticSections { display: flex; flex-wrap: wrap; gap: 10px 18px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 0; }
+#diagnosticSections legend { color: var(--text-muted); padding: 0 5px; }
+#diagnosticSections label { display: inline-flex; align-items: center; gap: 5px; }
+#diagnosticSections input { accent-color: #22c55e; }
+.diagnostic-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+#diagnosticFeedback:empty { display: none; }
+#diagnosticFeedback.error { color: #fca5a5; }
+#diagnosticJson { max-height: 370px; overflow: auto; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: #0b1018; color: var(--text); font: 12px/1.65 var(--mono); }
 #sessionPlayer { max-width: 100%; }
 .session-plot { background: #0b1018; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 8px; }
 .session-plot > div, .session-axis { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }

@@ -334,12 +334,134 @@
   const nav = dashboardEl.querySelectorAll(".ops-nav button");
   const demoExperiments = { enabled: [], changes: [], revision: 0 };
   const experimentNames = {
+    diagnosticExport: "Diagnostic export",
     tickBudget: "Tick budget", extendedHistory: "Extended history",
     incidentCapture: "Incident capture", chunkActivity: "Chunk activity overlay",
     adaptiveRendering: "Adaptive rendering", adaptiveRenderingAutomatic: "Automatic throttling",
     sessionTimeline: "Player session timeline", serverAlerts: "Server alerts", alertLowTps: "Low TPS alerts", alertHighHeap: "High heap alerts",
     alertRenderStalled: "Stalled render alerts", serverAlertDiscord: "Discord alert delivery", serverAlertMute: "Maintenance mute",
   };
+  const diagnosticSections = el("diagnosticSections");
+  const diagnosticInputs = [...diagnosticSections.querySelectorAll("input")];
+  let diagnosticRequest = null;
+  let diagnosticText = "";
+
+  function clearDiagnostic() {
+    diagnosticRequest?.abort();
+    diagnosticRequest = null;
+    diagnosticText = "";
+    el("diagnosticJson").textContent = "";
+    el("diagnosticJson").classList.add("hidden");
+    el("diagnosticFeedback").textContent = "";
+    el("diagnosticFeedback").classList.remove("error");
+    el("diagnosticDownload").disabled = true;
+  }
+
+  function selectedDiagnosticSections() {
+    return diagnosticInputs.filter(input => input.checked && !input.disabled).map(input => input.value);
+  }
+
+  function syncDiagnostic() {
+    const flags = state.experiments?.enabled || [];
+    const enabled = flags.includes("diagnosticExport");
+    const incidents = flags.includes("incidentCapture");
+    const toggle = el("diagnosticExportToggle");
+    toggle.disabled = !state.experiments || state.saving;
+    toggle.textContent = enabled ? "On" : "Off";
+    toggle.setAttribute("aria-checked", String(enabled));
+    el("diagnosticPanel").classList.toggle("hidden", !enabled);
+    const option = el("diagnosticIncidentOption");
+    const incidentInput = option.querySelector("input");
+    if (!enabled || (incidentInput.disabled === incidents && incidentInput.checked)) clearDiagnostic();
+    incidentInput.disabled = !incidents;
+    option.classList.toggle("hidden", !incidents);
+    el("diagnosticPreview").disabled = !enabled || Boolean(diagnosticRequest) || selectedDiagnosticSections().length === 0;
+  }
+
+  function demoDiagnostic(sections) {
+    const report = {schemaVersion: 1, generatedAt: new Date().toISOString(), demo: true};
+    const samples = state.metrics.history || [];
+    const current = state.metrics.current;
+    if (sections.includes("metrics")) {
+      report.metrics = {windowSeconds: 600, sampleCount: samples.length};
+      if (current) {
+        Object.assign(report.metrics, {
+          sampledAt: new Date(current.ts).toISOString(),
+          tps: current.tps, mspt: current.mspt,
+          heapUsedMiB: current.ramUsedMb, heapMaxMiB: current.ramMaxMb,
+          onlinePlayers: current.onlineCount, loadedChunks: current.loadedChunks, queuedChunks: current.queuedChunks,
+          lowestTps: Math.min(current.tps, ...samples.map(sample => sample.tps)),
+          peakMspt: Math.max(current.mspt, ...samples.map(sample => sample.mspt)),
+        });
+      }
+    }
+    if (sections.includes("incidents")) {
+      report.incidents = demoIncidents().reports.map(report => ({
+        startedAt: new Date(report.started).toISOString(), observedHighMs: report.lastHigh - report.started,
+        peakMspt: report.peak, active: report.active,
+      }));
+    }
+    if (sections.includes("experiments")) {
+      report.experiments = Object.fromEntries(Object.keys(experimentNames).sort().map(id => [id, state.experiments.enabled.includes(id)]));
+    }
+    return report;
+  }
+
+  diagnosticSections.addEventListener("change", () => {
+    clearDiagnostic();
+    syncDiagnostic();
+  });
+  el("diagnosticExportToggle").addEventListener("click", () =>
+    changeExperiment("diagnosticExport", !state.experiments.enabled.includes("diagnosticExport")));
+  el("diagnosticPreview").addEventListener("click", async () => {
+    const selected = selectedDiagnosticSections();
+    if (!selected.length || !state.experiments?.enabled.includes("diagnosticExport")) return;
+    clearDiagnostic();
+    const request = new AbortController();
+    diagnosticRequest = request;
+    syncDiagnostic();
+    const feedback = el("diagnosticFeedback");
+    feedback.textContent = "Preparing report…";
+    try {
+      let report;
+      if (state.demoMode) {
+        report = demoDiagnostic(selected);
+      } else {
+        const response = await adminFetch("/api/admin/diagnostics?sections=" + encodeURIComponent(selected.join(",")),
+          {signal: request.signal});
+        if (!response.ok) throw new Error("Could not prepare the report.");
+        report = await response.json();
+      }
+      if (request.signal.aborted) return;
+      diagnosticText = JSON.stringify(report, null, 2) + "\n";
+      const preview = el("diagnosticJson");
+      preview.textContent = diagnosticText;
+      preview.classList.remove("hidden");
+      el("diagnosticDownload").disabled = false;
+      feedback.textContent = state.demoMode ? "Preview contains simulated data." : "Download saves this exact preview.";
+    } catch (error) {
+      if (!request.signal.aborted) {
+        feedback.textContent = error.message;
+        feedback.classList.add("error");
+      }
+    } finally {
+      if (diagnosticRequest === request) {
+        diagnosticRequest = null;
+        syncDiagnostic();
+      }
+    }
+  });
+  el("diagnosticDownload").addEventListener("click", () => {
+    if (!diagnosticText || !state.experiments?.enabled.includes("diagnosticExport")) return;
+    const url = URL.createObjectURL(new Blob([diagnosticText], {type: "application/json"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = state.demoMode ? "mcwebview-diagnostics-demo.json" : "mcwebview-diagnostics.json";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
   const sessionPlayer = el("sessionPlayer");
   let timelineRequest = null;
   let timelinePlayers = "";
@@ -796,6 +918,7 @@
   });
 
   function renderExperiments() {
+    syncDiagnostic();
     renderAlerts();
     const settings = state.experiments;
     const timelineEnabled = settings?.enabled.includes("sessionTimeline") ?? false;
@@ -928,6 +1051,7 @@
   el("disableExperiments").addEventListener("click", () => changeExperiment("all", false));
 
   function resetSession() {
+    clearDiagnostic();
     clearTimeline();
     timelinePlayers = "";
     sessionPlayer.replaceChildren();
