@@ -30,15 +30,28 @@ public final class ServerOpsTracker {
         EquipmentSlot.FEET
     };
 
-    private record MetricSample(
+    record MetricSample(
         long ts,
         double tps,
         double mspt,
         long ramUsedMb,
         long ramMaxMb,
         int onlineCount,
-        int loadedChunks
+        int loadedChunks,
+        int queuedChunks
     ) {}
+
+    private TerrainTileManager terrain;
+
+    public void setTerrainManager(TerrainTileManager terrain) {
+        this.terrain = terrain;
+    }
+
+    MetricSample latestSample() {
+        synchronized (samplesLock) {
+            return samples.peekLast();
+        }
+    }
 
     private final Object samplesLock = new Object();
     private final ArrayDeque<MetricSample> samples = new ArrayDeque<>(MAX_SAMPLES);
@@ -141,7 +154,8 @@ public final class ServerOpsTracker {
             long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
             long maxMb = rt.maxMemory() / (1024L * 1024L);
             root.add("current", toSampleJson(new MetricSample(
-                System.currentTimeMillis(), 20.0, 0.0, usedMb, maxMb, 0, getTotalLoadedChunkCount()
+                System.currentTimeMillis(), 20.0, 0.0, usedMb, maxMb, 0, getTotalLoadedChunkCount(),
+                tileManager == null ? 0 : tileManager.getQueuedChunkCount()
             )));
         }
 
@@ -193,7 +207,8 @@ public final class ServerOpsTracker {
             ramUsedMb,
             ramMaxMb,
             onlineCount,
-            loadedChunks
+            loadedChunks,
+            terrain == null ? 0 : terrain.getQueuedChunkCount()
         );
         synchronized (samplesLock) {
             if (samples.size() >= MAX_SAMPLES) {
@@ -274,6 +289,7 @@ public final class ServerOpsTracker {
         obj.addProperty("ramMaxMb", s.ramMaxMb());
         obj.addProperty("onlineCount", s.onlineCount());
         obj.addProperty("loadedChunks", s.loadedChunks());
+        obj.addProperty("queuedChunks", s.queuedChunks());
         return obj;
     }
 

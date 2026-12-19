@@ -192,7 +192,7 @@
   function generateDemoData() {
     const now = Date.now();
     const history = [];
-    for (let i = 59; i >= 0; i--) {
+    for (let i = 119; i >= 0; i--) {
       const ts = now - i * 5000;
       const wave = Math.sin(ts * 0.00025);
       const tps = Math.max(17.2, Math.min(20.0, 19.8 + wave * 0.45));
@@ -207,6 +207,7 @@
         ramMaxMb: 4096,
         onlineCount: 4,
         loadedChunks,
+        queuedChunks: state.demoQueued,
       });
     }
     if (state.demoQueued > 0) {
@@ -331,6 +332,7 @@
   const el = id => document.getElementById(id);
   const nav = dashboardEl.querySelectorAll(".ops-nav button");
   const demoExperiments = { enabled: [], changes: [], revision: 0 };
+  const experimentNames = { tickBudget: "Tick budget", extendedHistory: "Extended history" };
 
   function selectView(view) {
     state.view = view;
@@ -354,6 +356,13 @@
   function renderExperiments() {
     const settings = state.experiments;
     const active = settings?.enabled.includes("tickBudget") ?? false;
+    const extended = settings?.enabled.includes("extendedHistory") ?? false;
+    const historyToggle = el("historyToggle");
+    historyToggle.disabled = !settings || state.saving;
+    historyToggle.setAttribute("aria-checked", String(extended));
+    historyToggle.textContent = !settings ? "Unavailable" : extended ? "On" : "Off";
+    el("historyWarning").classList.toggle("hidden", !extended || !state.metrics.historyWriteFailed);
+    if (!extended) resetHistory();
     const toggle = el("budgetToggle");
     toggle.disabled = !settings || state.saving;
     toggle.setAttribute("aria-checked", String(active));
@@ -375,7 +384,7 @@
       history.textContent = settings ? "No changes yet." : "Settings unavailable. Check the server log.";
     } else for (const change of settings.changes) {
       const row = document.createElement("li");
-      const name = change.id === "tickBudget" ? "Tick budget" : change.id;
+      const name = experimentNames[change.id] || change.id;
       row.textContent = name + (change.enabled ? " enabled" : " disabled");
       const time = document.createElement("time");
       time.textContent = new Date(change.ts).toLocaleString();
@@ -394,8 +403,13 @@
     renderExperiments();
     try {
       if (state.demoMode) {
-        demoExperiments.enabled = enabled ? ["tickBudget"] : [];
-        demoExperiments.changes.unshift({ ts: Date.now(), id: "tickBudget", enabled });
+        const active = new Set(demoExperiments.enabled);
+        for (const key of id === "all" ? active : [id]) {
+          if (enabled) active.add(key);
+          else active.delete(key);
+          demoExperiments.changes.unshift({ ts: Date.now(), id: key, enabled });
+        }
+        demoExperiments.enabled = [...active];
         demoExperiments.changes.splice(20);
       } else {
         const res = await adminFetch("/api/admin/experiments", {
@@ -415,14 +429,16 @@
     } finally {
       if (session === state.session) {
         state.saving = false;
-        renderExperiments();
+        renderAll();
       }
     }
   }
   el("budgetToggle").addEventListener("click", () => changeExperiment("tickBudget", !state.experiments.enabled.includes("tickBudget")));
+  el("historyToggle").addEventListener("click", () => changeExperiment("extendedHistory", !state.experiments.enabled.includes("extendedHistory")));
   el("disableExperiments").addEventListener("click", () => changeExperiment("all", false));
 
   function resetSession() {
+    resetHistory();
     state.session++;
     state.experiments = null;
     state.metrics = null;
@@ -510,7 +526,11 @@
     el("queueSummary").textContent = state.metrics.render?.enabled === false ? "Disabled" : (state.metrics.render?.queuedChunks || 0).toLocaleString() + " chunks";
     updateFreshness();
     renderExperiments();
-    if (["overview", "performance"].includes(state.view)) renderMetricCards(state.metrics);
+    const showHistory = state.view === "performance" && state.experiments?.enabled.includes("extendedHistory");
+    el("historyPanel").classList.toggle("hidden", !showHistory);
+    el("liveCards").classList.toggle("hidden", state.view !== "overview" && (state.view !== "performance" || showHistory));
+    if (showHistory) renderHistory();
+    else if (["overview", "performance"].includes(state.view)) renderMetricCards(state.metrics);
     syncDimensionSelects(state.metrics);
     if (state.view === "performance") renderChunkHeatmap();
     renderTerrainStats(state.metrics.render || {});
@@ -528,6 +548,158 @@
     el("sampleAge").classList.toggle("stale", seconds > 15);
   }
   setInterval(updateFreshness, 1000);
+
+  const series = [
+    ["tps", "TPS", "#4ade80", "", 20],
+    ["mspt", "MSPT", "#fbbf24", " ms", 50],
+    ["ramUsedMb", "JVM RAM", "#38bdf8", " MB", 0],
+    ["onlineCount", "Online players", "#2dd4bf", "", 0],
+    ["loadedChunks", "Loaded chunks", "#c084fc", "", 0],
+    ["queuedChunks", "Render queue", "#fb923c", " chunks", 0],
+  ];
+  let minutes = 10;
+  let historyRequest = null;
+  let refreshAt = 0;
+
+  function resetHistory() {
+    historyRequest?.abort();
+    historyRequest = null;
+    refreshAt = 0;
+    minutes = 10;
+  }
+
+  for (const button of el("historyRanges").children) {
+    button.addEventListener("click", () => {
+      resetHistory();
+      minutes = Number(button.dataset.minutes);
+      renderHistory();
+    });
+  }
+
+  function demoHistory(now) {
+    const rows = [];
+    for (let i = minutes - 1; i >= 0; i--) {
+      if (i > minutes * 0.57 && i < minutes * 0.61) continue;
+      const t = i / minutes;
+      const busy = Math.pow(Math.sin(t * 9 + 0.4), 4);
+      const load = Math.exp(-Math.pow((t - 0.31) * 21, 2));
+      const wave = Math.sin(i * 0.77) + Math.cos(i * 0.19);
+      const mspt = 14 + 19 * busy + 42 * load + 2 * wave;
+      rows.push({ ts: now - i * 60000, tps: Math.min(20, 1000 / mspt), mspt,
+        ramUsedMb: Math.round(1650 + 580 * busy + 560 * ((t * 12) % 1)),
+        onlineCount: Math.round(3 + 9 * busy + Math.sin(i * 0.12)),
+        loadedChunks: Math.round(390 + 440 * busy + wave * 23),
+        queuedChunks: Math.max(0, Math.round(900 * load + 130 * Math.sin(t * 29) - 48)) });
+    }
+    return rows;
+  }
+
+  async function renderHistory() {
+    for (const button of el("historyRanges").children) {
+      button.setAttribute("aria-pressed", String(Number(button.dataset.minutes) === minutes));
+    }
+    const now = state.metrics.serverTime || Date.now();
+    if (minutes === 10) {
+      plotHistory(state.metrics.history.filter(s => s.ts > now - 600000), now);
+      return;
+    }
+    if (historyRequest || Date.now() < refreshAt) return;
+    if (state.demoMode) {
+      plotHistory(demoHistory(now), now);
+      refreshAt = Date.now() + 60000;
+      return;
+    }
+    const request = new AbortController();
+    historyRequest = request;
+    if (!refreshAt) {
+      el("historyCharts").replaceChildren();
+      el("historyInfo").textContent = "Loading history…";
+      for (const key of ["historyStart", "historyEnd", "historyCursor"]) el(key).textContent = "";
+    }
+    try {
+      const response = await adminFetch("/api/admin/history?range=" + (minutes === 60 ? "1h" : "24h"),
+        { signal: request.signal });
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (request.signal.aborted) return;
+      plotHistory(data.history, data.serverTime);
+      refreshAt = Date.now() + 60000;
+    } catch {
+      if (!request.signal.aborted) {
+        el("historyInfo").textContent = "History unavailable · Retrying in 15 seconds";
+        refreshAt = Date.now() + 15000;
+      }
+    } finally {
+      if (historyRequest === request) historyRequest = null;
+    }
+  }
+
+  function plotHistory(rows, end) {
+    const span = minutes * 60000;
+    const start = end - span;
+    const maxGap = minutes === 10 ? 20000 : 90000;
+    const time = ts => new Date(ts).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+    const charts = el("historyCharts");
+    charts.replaceChildren();
+    el("historyStart").textContent = (minutes === 1440 ? "Yesterday " : "") + time(start);
+    el("historyEnd").textContent = time(end);
+    const warning = state.metrics.historyWriteFailed ? "Write failed · " : "";
+    el("historyInfo").textContent = warning + (rows.length
+      ? rows.length.toLocaleString() + " samples · " + (minutes === 10 ? "Live" : "One per minute") + " · Gaps indicate missing data"
+      : "Waiting for the first sample…");
+    const displays = [];
+    function inspect(fraction) {
+      const ts = start + fraction * span;
+      const nearest = rows.reduce((best, row) => !best || Math.abs(row.ts - ts) < Math.abs(best.ts - ts) ? row : best, null);
+      const row = nearest && Math.abs(nearest.ts - ts) <= maxGap ? nearest : null;
+      el("historyCursor").textContent = fraction === 1 ? "Hover a chart to inspect all six metrics" : time(ts) + (row ? "" : " · No sample");
+      displays.forEach(update => update(row, fraction));
+    }
+    for (const [key, title, color, unit, floor] of series) {
+      const format = value => value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + unit;
+      const values = rows.map(s => s[key]);
+      const high = Math.max(1, floor, ...values);
+      const low = key === "tps" && values.length ? Math.max(0, Math.floor(Math.min(...values)) - 1) : 0;
+      const card = document.createElement("article");
+      card.className = "metric-card";
+      card.style.setProperty("--series", color);
+      const segments = [];
+      rows.forEach((s, i) => {
+        if (!i || s.gap || s.ts - rows[i - 1].ts > maxGap) segments.push([]);
+        const x = 360 * (s.ts - start) / span;
+        const y = 86 - 80 * (s[key] - low) / (high - low);
+        segments[segments.length - 1].push(x.toFixed(2) + "," + y.toFixed(2));
+      });
+      const paths = segments.map(points => {
+        const line = "M" + points.join(" L");
+        const first = points[0].split(",")[0];
+        const last = points[points.length - 1].split(",")[0];
+        return `<path fill="${color}" opacity=".10" d="${line} L${last},92 L${first},92 Z"/>
+          <path d="${line} l0.01,0" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+      }).join("");
+      card.innerHTML = `<div class="metric-card-head"><span class="metric-card-title">${title}</span><strong class="metric-card-val"></strong></div>
+        <div class="metric-card-sub">${values.length ? "Min " + format(Math.min(...values)) + " · Max " + format(Math.max(...values)) : "No data"}</div>
+        <svg viewBox="0 0 360 92" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 6H360 M0 46H360 M0 86H360" stroke="#ffffff14"/>${paths}
+          <line y1="0" y2="92" stroke="#ffffff88"/></svg>`;
+      const svg = card.querySelector("svg");
+      const cursor = card.querySelector("line");
+      const value = card.querySelector("strong");
+      displays.push((row, fraction) => {
+        value.textContent = row ? format(row[key]) : "—";
+        cursor.setAttribute("x1", fraction * 360);
+        cursor.setAttribute("x2", fraction * 360);
+        cursor.style.display = fraction === 1 ? "none" : "";
+      });
+      svg.onpointermove = event => {
+        const box = svg.getBoundingClientRect();
+        inspect((event.clientX - box.left) / box.width);
+      };
+      svg.onpointerleave = () => inspect(1);
+      charts.append(card);
+    }
+    inspect(1);
+  }
 
   function renderMetricCards(metrics) {
     const history = Array.isArray(metrics.history) ? metrics.history : [];

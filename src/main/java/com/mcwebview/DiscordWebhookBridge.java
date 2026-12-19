@@ -36,7 +36,7 @@ public final class DiscordWebhookBridge {
     private static final long MIN_INTERVAL_MS = 1200L;
     private static final long MAX_RETRY_AFTER_MS = 10_000L;
     private static final long AVATAR_FETCH_TIMEOUT_MS = 2000L;
-    private static final String USER_AGENT = "MC-WebView/1.8.2";
+    private static final String USER_AGENT = "MC-WebView/1.8.3";
     private static final String AVATAR_FILENAME = "avatar.png";
     private static final String ATTACHMENT_AVATAR_URL = "attachment://" + AVATAR_FILENAME;
 

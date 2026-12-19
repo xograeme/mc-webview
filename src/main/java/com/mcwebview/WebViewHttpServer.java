@@ -53,6 +53,7 @@ public final class WebViewHttpServer {
     private ExecutorService executor;
     private WebViewConfig activeConfig;
     private OpsExperiments experiments;
+    private ExtendedHistory history;
     private volatile MinecraftServer minecraftServer;
 
     private record StaticAsset(byte[] bytes, String contentType) {}
@@ -133,6 +134,7 @@ public final class WebViewHttpServer {
     synchronized void start(WebViewConfig config, Path experimentFile) throws IOException {
         stop();
         this.activeConfig = config;
+        history = new ExtendedHistory(experimentFile.resolveSibling("mcwebview-history-v1.bin"));
         try {
             experiments = new OpsExperiments(experimentFile);
         } catch (IOException ex) {
@@ -151,6 +153,7 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/admin/metrics", this::handleApiAdminMetrics);
         httpServer.createContext("/api/admin/players", this::handleApiAdminPlayers);
         httpServer.createContext("/api/admin/experiments", this::handleApiAdminExperiments);
+        httpServer.createContext("/api/admin/history", this::handleApiAdminHistory);
         httpServer.createContext("/api/admin/render", this::handleApiAdminRender);
         httpServer.createContext("/api/admin/discord/test", this::handleApiAdminDiscordTest);
         httpServer.createContext("/", this::handleStatic);
@@ -166,10 +169,12 @@ public final class WebViewHttpServer {
 
         this.server = httpServer;
         this.executor = pool;
+        syncHistory();
         LOGGER.info("MC WebView dashboard listening on http://{}:{}", config.host, config.port);
     }
 
     public synchronized void stop() {
+        if (history != null) history.close();
         if (server != null) {
             server.stop(0);
             server = null;
@@ -421,6 +426,7 @@ public final class WebViewHttpServer {
                 ? opsTracker.getMetricsJson(tileManager, activeConfig, dim)
                 : new ServerOpsTracker().getMetricsJson(tileManager, activeConfig, dim);
             if (experiments != null) payload.add("experiments", GSON.toJsonTree(experiments.snapshot()));
+            payload.addProperty("historyWriteFailed", history.writeFailed());
             payload.addProperty("serverTime", System.currentTimeMillis());
 
             if ("HEAD".equalsIgnoreCase(method)) {
@@ -433,6 +439,48 @@ public final class WebViewHttpServer {
             sendJson(exchange, 200, GSON.toJson(payload));
         } finally {
             exchange.close();
+        }
+    }
+
+    private synchronized void syncHistory() {
+        if (server != null && experiments != null && experiments.snapshot().enabled().contains("extendedHistory")) {
+            history.enable(opsTracker);
+        } else {
+            history.close();
+        }
+    }
+
+    private void handleApiAdminHistory(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            if ("OPTIONS".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!requireAdmin(exchange)) return;
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (experiments == null || !experiments.snapshot().enabled().contains("extendedHistory")) {
+                sendJsonError(exchange, 403, "Extended history is disabled");
+                return;
+            }
+            String range = parseQuery(exchange.getRequestURI().getRawQuery()).get("range");
+            if (!"1h".equals(range) && !"24h".equals(range)) {
+                sendJsonError(exchange, 400, "Expected range=1h or 24h");
+                return;
+            }
+            long now = System.currentTimeMillis();
+            JsonObject payload = new JsonObject();
+            payload.addProperty("serverTime", now);
+            try {
+                payload.add("history", GSON.toJsonTree(history.read(now, "1h".equals(range) ? 60 : 1440)));
+            } catch (IOException ex) {
+                sendJsonError(exchange, 500, "Could not read performance history");
+                return;
+            }
+            sendJson(exchange, 200, GSON.toJson(payload));
         }
     }
 
@@ -467,6 +515,7 @@ public final class WebViewHttpServer {
             OpsExperiments.Snapshot result;
             try {
                 result = experiments.update(body.get("id").getAsString(), body.get("enabled").getAsBoolean());
+                syncHistory();
             } catch (IllegalArgumentException ex) {
                 sendJsonError(exchange, 400, "Unknown experiment or invalid action");
                 return;

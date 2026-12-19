@@ -50,6 +50,7 @@ public final class McWebViewMod implements ModInitializer {
         this.pinStore = new PinStore();
         this.activityTracker = new ActivityTracker();
         this.opsTracker = new ServerOpsTracker();
+        this.opsTracker.setTerrainManager(tileManager);
         this.discordBridge = new DiscordWebhookBridge();
         this.gatewayBridge = new DiscordGatewayBridge();
         this.avatarManager = new PlayerAvatarManager();
