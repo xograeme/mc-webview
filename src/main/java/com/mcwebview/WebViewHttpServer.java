@@ -152,6 +152,7 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/pins", this::handleApiPins);
         httpServer.createContext("/api/admin/metrics", this::handleApiAdminMetrics);
         httpServer.createContext("/api/admin/players", this::handleApiAdminPlayers);
+        httpServer.createContext("/api/admin/player-session", this::handleApiAdminPlayerSession);
         httpServer.createContext("/api/admin/experiments", this::handleApiAdminExperiments);
         httpServer.createContext("/api/admin/history", this::handleApiAdminHistory);
         httpServer.createContext("/api/admin/incidents", this::handleApiAdminIncidents);
@@ -177,6 +178,7 @@ public final class WebViewHttpServer {
     }
 
     public synchronized void stop() {
+        if (opsTracker != null) opsTracker.playerSessions.configure(false);
         if (opsTracker != null) opsTracker.alerts.configure(java.util.Set.of(), null, null);
         if (tileManager != null) tileManager.adaptiveRendering.configure(AdaptiveRendering.Mode.OFF);
         if (opsTracker != null) opsTracker.incidents.configure(false, 0, 0);
@@ -462,6 +464,7 @@ public final class WebViewHttpServer {
         }
         if (opsTracker != null) {
             var flags = server == null || experiments == null ? java.util.Set.<String>of() : experiments.snapshot().enabled();
+            opsTracker.playerSessions.configure(flags.contains("sessionTimeline"));
             var alertFlags = new java.util.HashSet<String>();
             if (flags.contains("serverAlerts")) {
                 alertFlags.add("serverAlerts");
@@ -627,6 +630,40 @@ public final class WebViewHttpServer {
                 return;
             }
             sendJson(exchange, 200, GSON.toJson(result));
+        }
+    }
+
+    private void handleApiAdminPlayerSession(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            if ("OPTIONS".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!requireAdmin(exchange)) return;
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (opsTracker == null || !opsTracker.playerSessions.enabled()) {
+                sendJsonError(exchange, 403, "Session timeline is disabled");
+                return;
+            }
+            String id = parseQuery(exchange.getRequestURI().getRawQuery()).getOrDefault("uuid", "");
+            java.util.UUID uuid;
+            try {
+                uuid = java.util.UUID.fromString(id);
+                if (!uuid.toString().equalsIgnoreCase(id)) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException ex) {
+                sendJsonError(exchange, 400, "Expected a player UUID");
+                return;
+            }
+            var timeline = opsTracker.playerSessions.timeline(uuid, System.currentTimeMillis());
+            if (timeline == null) {
+                sendJsonError(exchange, 404, "No tracked session for this player");
+                return;
+            }
+            sendJson(exchange, 200, GSON.toJson(timeline));
         }
     }
 

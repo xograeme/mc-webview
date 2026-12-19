@@ -10,6 +10,7 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerEntityWorldChangeEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
@@ -106,6 +107,10 @@ public final class McWebViewMod implements ModInitializer {
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             opsTracker.incidents.joined();
             ServerPlayerEntity player = handler.getPlayer();
+            if (opsTracker.playerSessions.enabled()) {
+                opsTracker.playerSessions.joined(player.getUuid(), handler, System.currentTimeMillis(),
+                    player.getEntityWorld().getRegistryKey().getValue().toString());
+            }
             avatarManager.observePlayer(player);
             snapshotter.recordLastSeen(player);
             if (config.enableActivityFeed) {
@@ -125,6 +130,7 @@ public final class McWebViewMod implements ModInitializer {
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ServerPlayerEntity player = handler.getPlayer();
+            if (opsTracker.playerSessions.enabled()) opsTracker.playerSessions.disconnected(player.getUuid(), handler);
             snapshotter.recordLastSeen(player);
             if (config.enableActivityFeed) {
                 activityTracker.recordLeave(player);
@@ -140,6 +146,13 @@ public final class McWebViewMod implements ModInitializer {
                 onlineCount,
                 server.getMaxPlayerCount()
             );
+        });
+
+        ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD.register((player, origin, destination) -> {
+            if (opsTracker.playerSessions.enabled()) {
+                opsTracker.playerSessions.changedDimension(player.getUuid(), player.networkHandler,
+                    System.currentTimeMillis(), destination.getRegistryKey().getValue().toString());
+            }
         });
 
         ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {

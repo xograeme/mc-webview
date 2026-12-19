@@ -15,7 +15,7 @@ final class OpsExperiments {
     private static final Gson GSON = new Gson();
     private static final Set<String> REGISTERED = Set.of("tickBudget", "extendedHistory", "incidentCapture", "chunkActivity",
         "adaptiveRendering", "adaptiveRenderingAutomatic", "serverAlerts", "alertLowTps", "alertHighHeap",
-        "alertRenderStalled", "serverAlertDiscord", "serverAlertMute");
+        "alertRenderStalled", "serverAlertDiscord", "serverAlertMute", "sessionTimeline");
     static final Set<String> ALERT_OPTIONS = Set.of("alertLowTps", "alertHighHeap", "alertRenderStalled",
         "serverAlertDiscord", "serverAlertMute");
     private static final int LIMIT = 20;

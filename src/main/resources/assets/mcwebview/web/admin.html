@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v1.8.7</span>
+          <span class="version-badge">v1.8.8</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -253,6 +253,23 @@
         </article>
       </section>
 
+      <section data-views="players" class="hidden">
+        <article id="sessionPanel" class="ops-card hidden">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Player session timeline</h2>
+            <select id="sessionPlayer" class="ops-select" aria-label="Player to inspect"></select>
+          </div>
+          <p id="sessionSummary" role="status"></p>
+          <div id="sessionContent" class="hidden">
+            <div id="sessionPlots"></div>
+            <div class="session-axis"><time id="sessionStart"></time><span id="sessionCursor"></span><time id="sessionEnd"></time></div>
+            <details class="session-changes" open>
+              <summary>Dimension changes <span>· Purple guides mark changes in the chart window</span></summary>
+              <ul id="sessionChanges"></ul>
+            </details>
+          </div>
+        </article>
+      </section>
       <section class="ops-card hidden" data-views="players" aria-label="Online player inspection">
         <div class="ops-card-head">
           <h2 class="ops-card-title">Player Inspection</h2>
@@ -280,6 +297,19 @@
       </section>
       <section class="ops-split hidden" data-views="experiments">
         <div class="experiment-list">
+        <article class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Player session timeline</h2>
+            <button id="sessionTimelineToggle" class="ops-switch" type="button" role="switch" aria-label="Player session timeline" aria-checked="false" disabled>Off</button>
+          </div>
+          <p>Compare a player’s connection latency with server tick time and review dimension changes in the Players panel.</p>
+          <dl class="ops-details">
+            <dt>Samples</dt><dd>Up to ten minutes of aligned ping and MSPT</dd>
+            <dt>Retention</dt><dd>Live sessions only. Cleared on disconnect, disable or reload.</dd>
+            <dt>Access</dt><dd>Server Ops admins</dd>
+          </dl>
+          <button type="button" class="action-btn" data-view="players">View players</button>
+        </article>
         <article class="ops-card">
           <div class="ops-card-head">
             <h2 class="ops-card-title">Server alerts</h2>

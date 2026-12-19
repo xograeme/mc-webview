@@ -337,9 +337,149 @@
     tickBudget: "Tick budget", extendedHistory: "Extended history",
     incidentCapture: "Incident capture", chunkActivity: "Chunk activity overlay",
     adaptiveRendering: "Adaptive rendering", adaptiveRenderingAutomatic: "Automatic throttling",
-    serverAlerts: "Server alerts", alertLowTps: "Low TPS alerts", alertHighHeap: "High heap alerts",
+    sessionTimeline: "Player session timeline", serverAlerts: "Server alerts", alertLowTps: "Low TPS alerts", alertHighHeap: "High heap alerts",
     alertRenderStalled: "Stalled render alerts", serverAlertDiscord: "Discord alert delivery", serverAlertMute: "Maintenance mute",
   };
+  const sessionPlayer = el("sessionPlayer");
+  let timelineRequest = null;
+  let timelinePlayers = "";
+
+  function clearTimeline(message = "") {
+    timelineRequest?.abort();
+    timelineRequest = null;
+    el("sessionSummary").textContent = message;
+    el("sessionContent").classList.add("hidden");
+    el("sessionPlots").replaceChildren();
+    el("sessionChanges").replaceChildren();
+    el("sessionCursor").textContent = "";
+  }
+
+  function syncSessionPlayers(players) {
+    const choices = players.filter(player => player.uuid);
+    const signature = JSON.stringify(choices.map(p => [p.uuid, p.name]));
+    if (timelinePlayers === signature) return;
+    timelinePlayers = signature;
+    const selected = sessionPlayer.value;
+    sessionPlayer.replaceChildren(new Option(choices.length ? "Choose an online player" : "No players online", ""),
+      ...choices.map(p => new Option(p.name || "Unknown player", p.uuid)));
+    sessionPlayer.disabled = !choices.length;
+    if (choices.some(p => p.uuid === selected)) {
+      sessionPlayer.value = selected;
+    } else {
+      clearTimeline(selected ? "The selected session ended." : choices.length ? "Choose a player to inspect their session." : "No players online.");
+    }
+  }
+
+  function demoTimeline(uuid) {
+    const now = Date.now();
+    const playerIndex = state.players.findIndex(player => player.uuid === uuid);
+    const start = now - 205000;
+    const points = Array.from({length: 42}, (_, i) => {
+      const localSpike = playerIndex === 0 && i >= 11 && i <= 16;
+      const crowded = i >= 28 && i <= 32;
+      return {ts: start + i * 5000, ping: Math.round(28 + playerIndex * 8 + Math.sin(i) * 6 + (localSpike ? 132 : 0) + (crowded ? 46 : 0)),
+        mspt: Math.round(18 + Math.sin(i / 2) * 3 + (crowded ? 42 : 0))};
+    });
+    return {observedAt: start, connectedAt: start, initialDimension: "minecraft:overworld",
+      dimension: state.players[playerIndex]?.dimension || "minecraft:overworld", serverTime: now, points, changes: [
+        {ts: start + 85000, from: "minecraft:overworld", to: "minecraft:the_nether"},
+        {ts: start + 165000, from: "minecraft:the_nether", to: state.players[playerIndex]?.dimension || "minecraft:overworld"},
+      ]};
+  }
+
+  async function refreshTimeline() {
+    const uuid = sessionPlayer.value;
+    if (!uuid || timelineRequest || !state.experiments?.enabled.includes("sessionTimeline")) return;
+    const player = state.players.find(p => p.uuid === uuid);
+    if (!player) return;
+    if (state.demoMode) {
+      drawTimeline(player.name, demoTimeline(uuid));
+      return;
+    }
+    const request = new AbortController();
+    timelineRequest = request;
+    try {
+      const response = await adminFetch("/api/admin/player-session?uuid=" + encodeURIComponent(uuid), {signal: request.signal});
+      if (request.signal.aborted) return;
+      if (response.status === 404) {
+        clearTimeline("No tracked session for this player. Waiting for a live sample.");
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (!request.signal.aborted && state.view === "players") drawTimeline(player.name, data);
+    } catch {
+      if (!request.signal.aborted) clearTimeline("Could not refresh the session. Retrying…");
+    } finally {
+      if (timelineRequest === request) timelineRequest = null;
+    }
+  }
+
+  function drawTimeline(name, timeline) {
+    const {points, changes, observedAt, connectedAt, serverTime} = timeline;
+    const time = ts => new Date(ts).toLocaleTimeString();
+    el("sessionSummary").textContent = `${name} · ${connectedAt ? "Connected at " + time(connectedAt) : "Tracking since " + time(observedAt)} · ${formatDimName(timeline.dimension)}`;
+    el("sessionContent").classList.remove("hidden");
+    const start = Math.min(serverTime - 5000, Math.max(observedAt, serverTime - 600000));
+    const span = serverTime - start;
+    const charts = el("sessionPlots");
+    charts.replaceChildren();
+    const cursors = [];
+    const xAt = ts => Math.max(0, Math.min(720, (ts - start) / span * 720));
+    for (const [key, label, color, floor] of [["ping", "Player ping", "#38bdf8", 100], ["mspt", "Server MSPT", "#fbbf24", 50]]) {
+      const high = Math.max(floor, ...points.map(p => p[key]));
+      const yAt = value => 70 - 64 * value / high;
+      const path = points.map((p, i) =>
+        `${!i || p.ts - points[i - 1].ts > 20000 ? "M" : "L"}${xAt(p.ts).toFixed(2)},${yAt(p[key]).toFixed(2)}`).join(" ");
+      const guides = changes.filter(change => change.ts >= start && change.ts <= serverTime)
+        .map(change => `<path d="M${xAt(change.ts).toFixed(2)} 2V74" stroke="#a78bfa" stroke-dasharray="3 3"/>`).join("");
+      const chart = document.createElement("div");
+      chart.className = "session-plot";
+      chart.innerHTML = `<div><strong>${label}</strong><span>${points.length ? Math.round(points.at(-1)[key]) + " ms latest" : "Waiting for samples"}</span></div>
+        <svg viewBox="0 0 720 76" preserveAspectRatio="none" role="img" aria-label="${label}, scale 0 to ${Math.ceil(high)} milliseconds">
+          <path d="M0 6H720 M0 38H720 M0 70H720" stroke="#ffffff18"/>${guides}
+          <path d="${path ? path + " l0.01,0" : ""}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+          <line y1="0" y2="76" stroke="#ffffff88" visibility="hidden"/>
+        </svg>`;
+      const svg = chart.querySelector("svg");
+      cursors.push(chart.querySelector("line"));
+      svg.onpointermove = event => {
+        const box = svg.getBoundingClientRect();
+        const x = (event.clientX - box.left) / box.width * 720;
+        const ts = start + x / 720 * span;
+        const closest = points.reduce((best, p) => !best || Math.abs(p.ts - ts) < Math.abs(best.ts - ts) ? p : best, null);
+        el("sessionCursor").textContent = closest && Math.abs(closest.ts - ts) <= 10000
+          ? `${time(closest.ts)} · ${closest.ping} ms ping · ${closest.mspt.toFixed(1)} MSPT` : `${time(ts)} · No nearby sample`;
+        for (const line of cursors) {
+          line.setAttribute("x1", x);
+          line.setAttribute("x2", x);
+          line.setAttribute("visibility", "visible");
+        }
+      };
+      svg.onpointerleave = () => {
+        for (const line of cursors) line.setAttribute("visibility", "hidden");
+        el("sessionCursor").textContent = "Hover a chart to compare samples";
+      };
+      charts.append(chart);
+    }
+    el("sessionStart").textContent = time(start);
+    el("sessionEnd").textContent = time(serverTime);
+    el("sessionCursor").textContent = "Hover a chart to compare samples";
+    const list = el("sessionChanges");
+    list.replaceChildren();
+    const items = changes.length ? [...changes].reverse().map(change =>
+      `${time(change.ts)} · ${formatDimName(change.from)} → ${formatDimName(change.to)}`) : ["No dimension changes recorded."];
+    for (const detail of items) {
+      const item = document.createElement("li");
+      item.textContent = detail;
+      list.append(item);
+    }
+  }
+
+  sessionPlayer.addEventListener("change", () => {
+    clearTimeline(sessionPlayer.value ? "Loading session…" : "Choose a player to inspect their session.");
+    refreshTimeline();
+  });
   const alertRules = ["alertLowTps", "alertHighHeap", "alertRenderStalled"];
   const alertOptions = [...alertRules, "serverAlertDiscord", "serverAlertMute"];
   let alertTesting = false;
@@ -658,6 +798,17 @@
   function renderExperiments() {
     renderAlerts();
     const settings = state.experiments;
+    const timelineEnabled = settings?.enabled.includes("sessionTimeline") ?? false;
+    const timelineToggle = el("sessionTimelineToggle");
+    timelineToggle.disabled = !settings || state.saving;
+    timelineToggle.textContent = timelineEnabled ? "On" : "Off";
+    timelineToggle.setAttribute("aria-checked", String(timelineEnabled));
+    el("sessionPanel").classList.toggle("hidden", !timelineEnabled);
+    if (!timelineEnabled && timelinePlayers) {
+      clearTimeline();
+      timelinePlayers = "";
+      sessionPlayer.replaceChildren();
+    }
     const adaptive = settings?.enabled.includes("adaptiveRendering") ?? false;
     const automatic = adaptive && settings.enabled.includes("adaptiveRenderingAutomatic");
     for (const [id, on, disabled] of [["adaptiveToggle", adaptive, !settings], ["adaptiveAutoToggle", automatic, !adaptive]]) {
@@ -773,9 +924,13 @@
   el("chunkActivityToggle").addEventListener("click", () => changeExperiment("chunkActivity", !state.experiments.enabled.includes("chunkActivity")));
   el("adaptiveToggle").addEventListener("click", () => changeExperiment("adaptiveRendering", !state.experiments.enabled.includes("adaptiveRendering")));
   el("adaptiveAutoToggle").addEventListener("click", () => changeExperiment("adaptiveRenderingAutomatic", !state.experiments.enabled.includes("adaptiveRenderingAutomatic")));
+  el("sessionTimelineToggle").addEventListener("click", () => changeExperiment("sessionTimeline", !state.experiments.enabled.includes("sessionTimeline")));
   el("disableExperiments").addEventListener("click", () => changeExperiment("all", false));
 
   function resetSession() {
+    clearTimeline();
+    timelinePlayers = "";
+    sessionPlayer.replaceChildren();
     alertTesting = false;
     el("alertTestFeedback").textContent = "";
     clearActivity();
@@ -883,7 +1038,13 @@
     renderTerrainStats(state.metrics.render || {});
     discordStatusBadgeEl.textContent = state.metrics.discordConfigured ? "Configured" : "Not configured";
     testDiscordBtn.disabled = !state.demoMode && !state.metrics.discordConfigured;
-    if (state.view === "players") renderPlayersTable(state.players || []);
+    if (state.view === "players") {
+      renderPlayersTable(state.players || []);
+      if (state.experiments?.enabled.includes("sessionTimeline")) {
+        syncSessionPlayers(state.players);
+        refreshTimeline();
+      }
+    }
   }
 
   function updateFreshness() {
