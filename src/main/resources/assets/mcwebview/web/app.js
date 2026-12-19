@@ -237,6 +237,8 @@
   const toggleTrailsBtn = document.getElementById("toggleTrailsBtn");
   const togglePinsBtn = document.getElementById("togglePinsBtn");
   const toggleDeathsBtn = document.getElementById("toggleDeathsBtn");
+  const toggleDayNightBtn = document.getElementById("toggleDayNightBtn");
+  const measureModeBtn = document.getElementById("measureModeBtn");
   const addPinModeBtn = document.getElementById("addPinModeBtn");
   const fitSpawnBtn = document.getElementById("fitSpawnBtn");
 
@@ -266,7 +268,12 @@
     showTrails: true,
     showPins: true,
     showDeaths: true,
+    showDayNight: false,
     addPinMode: false,
+    measureMode: false,
+    measureStart: null,
+    measureEnd: null,
+    hasHoverCursor: false,
     inspectTimer: null,
     inspectSeq: 0,
     lastInspectKey: "",
@@ -580,7 +587,7 @@
       maxPlayers: 20,
       tps: 20.0,
       mspt: 14.2,
-      worldTime: Math.floor((t * 20) % 24000) + 24000 * 14,
+      worldTime: Math.floor((11200 + t * 80) % 24000) + 24000 * 14,
       weather: "clear",
       spawn: { x: 0, y: 64, z: 0 },
       dimensions: ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"],
@@ -652,12 +659,9 @@
       ingestSnapshot(json, "live");
     } catch (_err) {
       state.consecutiveFailures++;
-      if (!state.data && state.consecutiveFailures >= 2) {
+      if ((!state.data && state.consecutiveFailures >= 2) || state.consecutiveFailures >= 3) {
         setConnectionState("offline");
-        showBanner("Cannot reach /api/status on this host.", "Try Demo Mode", () => setDemoMode(true));
-      } else if (state.consecutiveFailures >= 3) {
-        setConnectionState("offline");
-        showBanner("Connection lost — retrying automatically…");
+        syncModeBanner();
       }
     } finally {
       state.pollInFlight = false;
@@ -687,13 +691,7 @@
     }
     setConnectionState(mode);
 
-    if (state.addPinMode) {
-      showBanner("Add Pin Mode — click anywhere on the map to place a waypoint.", "Cancel", () => setAddPinMode(false));
-    } else if (mode === "demo") {
-      showBanner("Demo Preview — simulated players & waypoints shown.", "Connect to Live", () => setDemoMode(false));
-    } else {
-      hideBanner();
-    }
+    syncModeBanner();
 
     if (!canEditPins() && state.addPinMode) {
       setAddPinMode(false);
@@ -877,6 +875,7 @@
 
   function showBanner(text, actionLabel, actionCb) {
     bannerTextEl.textContent = text;
+    bannerNoticeEl.classList.remove("measure-banner");
     bannerNoticeEl.classList.remove("hidden");
     if (actionLabel && actionCb) {
       bannerActionEl.textContent = actionLabel;
@@ -889,6 +888,7 @@
   }
 
   function hideBanner() {
+    bannerNoticeEl.classList.remove("measure-banner");
     bannerNoticeEl.classList.add("hidden");
     updateNoticesOffset();
   }
@@ -973,7 +973,15 @@
   }
 
   function setActiveDimension(dimId, skipHashSync = false) {
+    const prevDim = state.activeDimension;
     state.activeDimension = dimId;
+    if (prevDim !== dimId && (state.measureStart || state.measureEnd)) {
+      state.measureStart = null;
+      state.measureEnd = null;
+      if (state.measureMode) {
+        syncModeBanner();
+      }
+    }
     const known = dimId in DIMENSION_META ? dimId : "custom";
     document.body.setAttribute("data-dimension", known);
     if (state.data) {
@@ -1197,18 +1205,166 @@
     addPinModeBtn.disabled = !editable;
   }
 
-  function setAddPinMode(enabled) {
-    if (enabled && !canEditPins()) return;
-    state.addPinMode = enabled;
-    addPinModeBtn.classList.toggle("active", enabled);
-    canvas.classList.toggle("crosshair", enabled);
-    if (enabled) {
+  function computeMeasureStats(p1, p2, dimId) {
+    const dx = Math.abs(Math.round(p2.x) - Math.round(p1.x));
+    const dz = Math.abs(Math.round(p2.z) - Math.round(p1.z));
+    const exactDist = Math.hypot(dx, dz);
+    const blocks = Math.round(exactDist);
+    let linkedLabel = "";
+    if (dimId === "minecraft:overworld") {
+      const nDist = Math.round(exactDist / 8);
+      linkedLabel = `Nether 1:8: ${nDist.toLocaleString()} blocks`;
+    } else if (dimId === "minecraft:the_nether") {
+      const oDist = Math.round(exactDist * 8);
+      linkedLabel = `Overworld 8:1: ${oDist.toLocaleString()} blocks`;
+    }
+    return { blocks, dx, dz, linkedLabel };
+  }
+
+  function computeDayNightOverlay(worldTime, weather, dimId) {
+    if (dimId !== "minecraft:overworld") return null;
+    const raw = Number.isFinite(worldTime) ? worldTime : 0;
+    const ticks = ((raw % 24000) + 24000) % 24000;
+    const isStorm = weather === "thunder";
+    const isOvercast = weather === "rain" || isStorm;
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const stormBoost = isStorm ? 0.06 : 0;
+
+    let r, g, b, alpha, phase;
+    if (ticks < 11500) {
+      if (!isOvercast) return null;
+      return { color: "rgba(30, 44, 66, 0.12)", phase: "day", alpha: 0.12 };
+    } else if (ticks < 13500) {
+      phase = "dusk";
+      if (ticks < 12500) {
+        const u = (ticks - 11500) / 1000;
+        const startA = isOvercast ? 0.12 : 0;
+        r = lerp(isOvercast ? 30 : 235, 235, u);
+        g = lerp(isOvercast ? 44 : 115, 115, u);
+        b = lerp(isOvercast ? 66 : 45, 45, u);
+        alpha = lerp(startA, 0.26 + stormBoost * 0.5, u);
+      } else if (ticks < 13000) {
+        const u = (ticks - 12500) / 500;
+        r = lerp(235, 48, u);
+        g = lerp(115, 38, u);
+        b = lerp(45, 92, u);
+        alpha = lerp(0.26 + stormBoost * 0.5, 0.34 + stormBoost * 0.75, u);
+      } else {
+        const u = (ticks - 13000) / 500;
+        r = lerp(48, 10, u);
+        g = lerp(38, 20, u);
+        b = lerp(92, 48, u);
+        alpha = lerp(0.34 + stormBoost * 0.75, 0.42 + stormBoost, u);
+      }
+    } else if (ticks < 22500) {
+      phase = "night";
+      r = 10;
+      g = 20;
+      b = 48;
+      alpha = 0.42 + stormBoost;
+    } else {
+      phase = "dawn";
+      if (ticks < 23250) {
+        const u = (ticks - 22500) / 750;
+        r = lerp(10, 226, u);
+        g = lerp(20, 138, u);
+        b = lerp(48, 120, u);
+        alpha = lerp(0.42 + stormBoost, 0.20 + stormBoost * 0.4, u);
+      } else {
+        const u = (ticks - 23250) / 750;
+        const endA = isOvercast ? 0.12 : 0;
+        r = lerp(226, isOvercast ? 30 : 226, u);
+        g = lerp(138, isOvercast ? 44 : 138, u);
+        b = lerp(120, isOvercast ? 66 : 120, u);
+        alpha = lerp(0.20 + stormBoost * 0.4, endA, u);
+      }
+    }
+
+    const a = Number(alpha.toFixed(3));
+    if (a <= 0) return null;
+    return {
+      color: `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${a})`,
+      phase,
+      alpha: a,
+    };
+  }
+
+  function syncModeBanner() {
+    if (state.addPinMode) {
       showBanner("Add Pin Mode — click anywhere on the map to place a waypoint.", "Cancel", () => setAddPinMode(false));
+    } else if (state.measureMode) {
+      if (!state.measureStart) {
+        showBanner("Measure Mode — click two points on the map to measure distance.", "Done", () => setMeasureMode(false));
+      } else if (!state.measureEnd) {
+        showBanner(
+          `Measure Mode — click second point (start: ${state.measureStart.x}, ${state.measureStart.z})`,
+          "Clear",
+          clearMeasurePoints
+        );
+      } else {
+        const stats = computeMeasureStats(state.measureStart, state.measureEnd, state.activeDimension);
+        const suffix = stats.linkedLabel ? ` · ${stats.linkedLabel}` : "";
+        showBanner(
+          `${stats.blocks.toLocaleString()} blocks (ΔX ${stats.dx.toLocaleString()}, ΔZ ${stats.dz.toLocaleString()})${suffix}`,
+          "Clear",
+          clearMeasurePoints
+        );
+      }
+      bannerNoticeEl.classList.add("measure-banner");
     } else if (state.demoMode) {
       showBanner("Demo Preview — simulated players & waypoints shown.", "Connect to Live", () => setDemoMode(false));
-    } else if (state.connectionState === "live") {
+    } else if (state.connectionState === "offline") {
+      if (!state.data) {
+        showBanner("Cannot reach /api/status on this host.", "Try Demo Mode", () => setDemoMode(true));
+      } else {
+        showBanner("Connection lost — retrying automatically…");
+      }
+    } else {
       hideBanner();
     }
+  }
+
+  function clearMeasurePoints() {
+    state.measureStart = null;
+    state.measureEnd = null;
+    syncModeBanner();
+  }
+
+  function setMeasureMode(enabled) {
+    if (enabled) {
+      if (state.addPinMode) {
+        state.addPinMode = false;
+        addPinModeBtn.classList.remove("active");
+      }
+      setLayersOpen(false);
+      state.hoveredUuid = null;
+      state.hoveredPinId = null;
+      state.hoveredDeathId = null;
+      canvas.classList.remove("pointer");
+    } else {
+      state.measureStart = null;
+      state.measureEnd = null;
+    }
+    state.measureMode = enabled;
+    measureModeBtn.classList.toggle("active", enabled);
+    measureModeBtn.setAttribute("aria-pressed", String(enabled));
+    canvas.classList.toggle("crosshair", state.addPinMode || state.measureMode);
+    syncModeBanner();
+  }
+
+  function setAddPinMode(enabled) {
+    if (enabled && !canEditPins()) return;
+    if (enabled && state.measureMode) {
+      state.measureMode = false;
+      state.measureStart = null;
+      state.measureEnd = null;
+      measureModeBtn.classList.remove("active");
+      measureModeBtn.setAttribute("aria-pressed", "false");
+    }
+    state.addPinMode = enabled;
+    addPinModeBtn.classList.toggle("active", enabled);
+    canvas.classList.toggle("crosshair", state.addPinMode || state.measureMode);
+    syncModeBanner();
   }
 
   function renderPinCategoryChips() {
@@ -2179,6 +2335,9 @@
     if (state.showTerrain) {
       drawTerrain(width, height, dpr);
     }
+    if (state.showDayNight) {
+      drawDayNightTint(width, height);
+    }
     if (state.showGrid) {
       drawGridLabels(width, height);
     }
@@ -2190,6 +2349,7 @@
       drawDeaths(width, height);
     }
     drawPlayers(width, height, dimMeta);
+    drawMeasureRuler(width, height);
     drawCompass(width);
 
     ctx.restore();
@@ -2612,6 +2772,20 @@
     ctx.globalAlpha = 1;
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(terrainCanvas, 0, 0, cw, ch, 0, 0, width, height);
+    ctx.restore();
+  }
+
+  function drawDayNightTint(width, height) {
+    if (!state.data) return;
+    const overlay = computeDayNightOverlay(
+      state.data.worldTime,
+      state.data.weather,
+      state.activeDimension
+    );
+    if (!overlay) return;
+    ctx.save();
+    ctx.fillStyle = overlay.color;
+    ctx.fillRect(0, 0, width, height);
     ctx.restore();
   }
 
@@ -3203,6 +3377,114 @@
     }
   }
 
+  function drawMeasureEndpoint(sx, sy, tag, strokeColor) {
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+    ctx.shadowBlur = 7;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = "#0f172a";
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.font = '700 10px ui-monospace, Menlo, Consolas, monospace';
+    ctx.fillStyle = "#f8fafc";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(tag, sx, sy + 0.5);
+  }
+
+  function drawMeasureRuler(width, height) {
+    if (!state.measureStart) return;
+    const startPt = state.measureStart;
+    const isLocked = Boolean(state.measureEnd);
+    const endPt = state.measureEnd || (
+      state.measureMode && state.hasHoverCursor
+        ? { x: Math.round(state.cursor.x), z: Math.round(state.cursor.z) }
+        : null
+    );
+
+    const p1 = worldToScreen(startPt.x, startPt.z);
+    const accent = isLocked ? "#fbbf24" : "#38bdf8";
+
+    ctx.save();
+    if (endPt) {
+      const p2 = worldToScreen(endPt.x, endPt.z);
+
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.strokeStyle = "rgba(10, 14, 21, 0.72)";
+      ctx.lineWidth = 4.5;
+      ctx.setLineDash([7, 5]);
+      ctx.stroke();
+
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+      if (midX > -140 && midX < width + 140 && midY > -60 && midY < height + 60) {
+        const stats = computeMeasureStats(startPt, endPt, state.activeDimension);
+        const primary = `${stats.blocks.toLocaleString()} blocks`;
+        const secondary = stats.linkedLabel || "";
+
+        ctx.font = '700 11.5px ui-monospace, Menlo, Consolas, monospace';
+        const w1 = ctx.measureText(primary).width;
+        let w2 = 0;
+        if (secondary) {
+          ctx.font = '600 10px ui-monospace, Menlo, Consolas, monospace';
+          w2 = ctx.measureText(secondary).width;
+        }
+        const padX = 9;
+        const pillW = Math.max(w1, w2) + padX * 2;
+        const pillH = secondary ? 34 : 22;
+        const pillX = midX - pillW / 2;
+        const pillY = midY - pillH / 2 - 14;
+
+        ctx.save();
+        ctx.shadowColor = "rgba(0, 0, 0, 0.5)";
+        ctx.shadowBlur = 10;
+        ctx.shadowOffsetY = 2;
+        ctx.fillStyle = "rgba(11, 16, 25, 0.92)";
+        ctx.strokeStyle = isLocked ? "rgba(251, 191, 36, 0.72)" : "rgba(56, 189, 248, 0.72)";
+        ctx.lineWidth = 1.25;
+        roundRectPath(ctx, pillX, pillY, pillW, pillH, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.font = '700 11.5px ui-monospace, Menlo, Consolas, monospace';
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillText(primary, midX, secondary ? pillY + 11.5 : pillY + pillH / 2 + 0.5);
+
+        if (secondary) {
+          ctx.font = '600 10px ui-monospace, Menlo, Consolas, monospace';
+          ctx.fillStyle = isLocked ? "#fde68a" : "#7dd3fc";
+          ctx.fillText(secondary, midX, pillY + 24.5);
+        }
+      }
+
+      if (p2.x > -40 && p2.x < width + 40 && p2.y > -40 && p2.y < height + 40) {
+        drawMeasureEndpoint(p2.x, p2.y, "B", accent);
+      }
+    }
+
+    if (p1.x > -40 && p1.x < width + 40 && p1.y > -40 && p1.y < height + 40) {
+      drawMeasureEndpoint(p1.x, p1.y, "A", "#fbbf24");
+    }
+    ctx.restore();
+  }
+
   function drawCompass(width) {
     if (state.sidebarOpen && width <= 960) return;
     const desktopSidebar = state.sidebarOpen && width > 960;
@@ -3626,6 +3908,9 @@
 
   canvas.addEventListener("pointerdown", (e) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (e.pointerType === "touch") {
+      state.hasHoverCursor = false;
+    }
     if (isEditableElement(document.activeElement)) {
       document.activeElement.blur();
     }
@@ -3662,6 +3947,7 @@
     const sy = e.clientY - rect.top;
 
     const world = screenToWorld(sx, sy);
+    state.hasHoverCursor = e.pointerType !== "touch";
     state.cursor.x = world.x;
     state.cursor.z = world.z;
     const rx = Math.round(world.x);
@@ -3718,7 +4004,7 @@
       lastPtrX = e.clientX;
       lastPtrY = e.clientY;
     } else {
-      if (state.addPinMode) {
+      if (state.addPinMode || state.measureMode) {
         state.hoveredUuid = null;
         state.hoveredPinId = null;
         state.hoveredDeathId = null;
@@ -3750,6 +4036,16 @@
           z: Math.round(world.z),
           dimension: state.activeDimension,
         });
+      } else if (state.measureMode) {
+        const world = screenToWorld(sx, sy);
+        const pt = { x: Math.round(world.x), z: Math.round(world.z) };
+        if (!state.measureStart || state.measureEnd) {
+          state.measureStart = pt;
+          state.measureEnd = null;
+        } else {
+          state.measureEnd = pt;
+        }
+        syncModeBanner();
       } else {
         const hitPlayer = hitTestPlayer(sx, sy);
         if (hitPlayer) {
@@ -3797,6 +4093,9 @@
 
   canvas.addEventListener("pointerup", endPointer);
   canvas.addEventListener("pointercancel", endPointer);
+  canvas.addEventListener("pointerleave", () => {
+    state.hasHoverCursor = false;
+  });
 
   canvas.addEventListener(
     "wheel",
@@ -3873,6 +4172,15 @@
       state.selectedDeathId = null;
       updateSelectedDeathCard();
     }
+  });
+
+  toggleDayNightBtn.addEventListener("click", () => {
+    state.showDayNight = !state.showDayNight;
+    syncLayerButton(toggleDayNightBtn, state.showDayNight);
+  });
+
+  measureModeBtn.addEventListener("click", () => {
+    setMeasureMode(!state.measureMode);
   });
 
   addPinModeBtn.addEventListener("click", () => {
@@ -4129,6 +4437,10 @@
       }
       if (state.layersOpen) {
         setLayersOpen(false);
+        return;
+      }
+      if (state.measureMode) {
+        setMeasureMode(false);
         return;
       }
       if (state.addPinMode) {

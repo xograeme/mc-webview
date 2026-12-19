@@ -545,6 +545,11 @@ html, body {
   max-width: 100%;
 }
 
+.banner-notice.measure-banner {
+  border-color: rgba(251, 191, 36, 0.45);
+  font-variant-numeric: tabular-nums;
+}
+
 .banner-btn {
   appearance: none;
   border: 1px solid var(--accent-glow);
@@ -1253,6 +1258,12 @@ body.elevation-active {
   color: var(--accent);
   background: var(--accent-soft);
   border-color: var(--accent-glow);
+}
+
+#measureModeBtn.active {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
 }
 
 .ctrl-divider {
