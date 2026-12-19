@@ -49,6 +49,11 @@ public final class WebViewConfig {
     public boolean discordSendPins = true;
     public boolean discordSendServerLifecycle = true;
 
+    // Optional two-way Discord -> Minecraft chat relay (requires Message Content Intent)
+    public String discordBotToken = "";
+    public String discordChannelId = "";
+    public boolean discordRelayToMinecraft = true;
+
     public static WebViewConfig load(Path configPath) {
         WebViewConfig config = new WebViewConfig();
         if (Files.exists(configPath)) {
@@ -100,6 +105,8 @@ public final class WebViewConfig {
             maxPins = 5000;
         }
         discordWebhookUrl = discordWebhookUrl == null ? "" : discordWebhookUrl.trim();
+        discordBotToken = discordBotToken == null ? "" : discordBotToken.trim();
+        discordChannelId = discordChannelId == null ? "" : discordChannelId.trim();
         if (publicUrl == null) {
             publicUrl = "";
         } else {

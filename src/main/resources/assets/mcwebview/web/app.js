@@ -222,6 +222,7 @@
   const pinXInputEl = document.getElementById("pinXInput");
   const pinYInputEl = document.getElementById("pinYInput");
   const pinZInputEl = document.getElementById("pinZInput");
+  const pinRadiusInputEl = document.getElementById("pinRadiusInput");
   const pinNoteInputEl = document.getElementById("pinNoteInput");
   const pinAuthorInputEl = document.getElementById("pinAuthorInput");
   const pinModalErrorEl = document.getElementById("pinModalError");
@@ -238,6 +239,8 @@
   const togglePinsBtn = document.getElementById("togglePinsBtn");
   const toggleDeathsBtn = document.getElementById("toggleDeathsBtn");
   const toggleDayNightBtn = document.getElementById("toggleDayNightBtn");
+  const toggleAreasBtn = document.getElementById("toggleAreasBtn");
+  const toggleOfflineBtn = document.getElementById("toggleOfflineBtn");
   const measureModeBtn = document.getElementById("measureModeBtn");
   const addPinModeBtn = document.getElementById("addPinModeBtn");
   const fitSpawnBtn = document.getElementById("fitSpawnBtn");
@@ -268,6 +271,9 @@
     showTrails: true,
     showPins: true,
     showDeaths: true,
+    showAreas: true,
+    showOffline: false,
+    offlinePlayers: [],
     showDayNight: false,
     addPinMode: false,
     measureMode: false,
@@ -671,6 +677,7 @@
   function ingestSnapshot(snapshot, mode) {
     state.data = snapshot;
     state.pins = Array.isArray(snapshot.pins) ? snapshot.pins : [];
+    state.offlinePlayers = Array.isArray(snapshot.offlinePlayers) ? snapshot.offlinePlayers : [];
     state.pinsEnabled = state.demoMode ? true : Boolean(snapshot.pinsEnabled);
     state.activityEnabled = state.demoMode ? true : snapshot.activityEnabled !== false;
     state.activity = Array.isArray(snapshot.activity) ? snapshot.activity : [];
@@ -1924,6 +1931,7 @@
       pinXInputEl.value = String(Math.round(pin.x));
       pinYInputEl.value = String(Math.round(pin.y));
       pinZInputEl.value = String(Math.round(pin.z));
+      pinRadiusInputEl.value = String(Math.max(0, Math.round(pin.radius || 0)));
       pinNoteInputEl.value = pin.note || "";
       pinAuthorInputEl.value = pin.createdBy || loadSavedAuthor();
     } else {
@@ -1932,6 +1940,7 @@
       pinXInputEl.value = String(Math.round(options.x ?? state.camera.x ?? 0));
       pinYInputEl.value = String(Math.round(options.y ?? 64));
       pinZInputEl.value = String(Math.round(options.z ?? state.camera.z ?? 0));
+      pinRadiusInputEl.value = String(Math.max(0, Math.round(options.radius || 0)));
       pinNoteInputEl.value = "";
       pinAuthorInputEl.value = loadSavedAuthor();
     }
@@ -1977,6 +1986,8 @@
     }
 
     const note = pinNoteInputEl.value.trim().slice(0, 160);
+    const rawRadius = Math.round(Number(pinRadiusInputEl.value) || 0);
+    const radius = rawRadius <= 0 ? 0 : Math.max(16, Math.min(2048, rawRadius));
     const createdBy = pinAuthorInputEl.value.trim().slice(0, 32) || "Web User";
     saveAuthor(createdBy);
 
@@ -1988,6 +1999,7 @@
       x: Math.round(x),
       y: Math.round(y),
       z: Math.round(z),
+      radius,
       note,
       color: cat.color,
       createdBy,
@@ -2359,6 +2371,9 @@
     if (state.showDayNight) {
       drawDayNightTint(width, height);
     }
+    if (state.showAreas) {
+      drawAreas(width, height);
+    }
     if (state.showGrid) {
       drawGridLabels(width, height);
     }
@@ -2368,6 +2383,9 @@
     }
     if (state.showDeaths) {
       drawDeaths(width, height);
+    }
+    if (state.showOffline) {
+      drawOfflinePlayers(width, height);
     }
     drawPlayers(width, height, dimMeta);
     drawMeasureRuler(width, height);
@@ -2808,6 +2826,109 @@
     ctx.fillStyle = overlay.color;
     ctx.fillRect(0, 0, width, height);
     ctx.restore();
+  }
+
+  function drawAreas(width, height) {
+    const zoom = state.camera.zoom;
+    for (const pin of state.pins || []) {
+      if (!pin || pin.dimension !== state.activeDimension) continue;
+      const radiusBlocks = Number(pin.radius || 0);
+      if (!Number.isFinite(radiusBlocks) || radiusBlocks <= 0) continue;
+      const pos = worldToScreen(pin.x, pin.z);
+      const rPx = radiusBlocks * zoom;
+      if (rPx < 4) continue;
+      if (pos.x + rPx < -40 || pos.x - rPx > width + 40 || pos.y + rPx < -40 || pos.y - rPx > height + 40) {
+        continue;
+      }
+      const color = pin.color || getPinCategory(pin.category).color;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, rPx, 0, Math.PI * 2);
+      ctx.fillStyle = hexToRgba(color, 0.12);
+      ctx.fill();
+      ctx.setLineDash([7, 5]);
+      ctx.strokeStyle = hexToRgba(color, 0.68);
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (rPx >= 28 && pin.name) {
+        ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const label = pin.name;
+        const tw = ctx.measureText(label).width;
+        const pillW = tw + 14;
+        const pillH = 20;
+        const labelY = rPx >= 52 ? pos.y - rPx + 14 : pos.y;
+        ctx.fillStyle = "rgba(10, 14, 20, 0.82)";
+        ctx.strokeStyle = hexToRgba(color, 0.55);
+        ctx.lineWidth = 1;
+        roundRectPath(ctx, pos.x - pillW / 2, labelY - pillH / 2, pillW, pillH, 5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#f1f5f9";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, pos.x, labelY + 0.5);
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawOfflinePlayers(width, height) {
+    const dimMeta = getDimMeta(state.activeDimension);
+    for (const p of state.offlinePlayers || []) {
+      if (!p || p.dimension !== state.activeDimension) continue;
+      if (state.trackedPlayers.has(p.uuid)) continue;
+      const pos = worldToScreen(p.x, p.z);
+      if (pos.x < -60 || pos.x > width + 60 || pos.y < -60 || pos.y > height + 60) continue;
+
+      const r = 10.5;
+      const size = r * 2;
+      const avatar = getAvatarEntry(p.uuid, p.name, p.avatarRev);
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.globalAlpha = 0.68;
+
+      ctx.save();
+      roundRectPath(ctx, -r, -r, size, size, 5);
+      ctx.clip();
+      ctx.imageSmoothingEnabled = false;
+      if (avatar.img && avatar.img.complete && avatar.img.naturalWidth > 0) {
+        ctx.drawImage(avatar.img, -r, -r, size, size);
+      } else {
+        ctx.fillStyle = dimMeta.color;
+        ctx.fillRect(-r, -r, size, size);
+      }
+      ctx.restore();
+
+      ctx.setLineDash([3, 2]);
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.78)";
+      ctx.lineWidth = 1.4;
+      roundRectPath(ctx, -r, -r, size, size, 5);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (state.camera.zoom >= 0.45) {
+        const ago = p.lastSeen ? formatRelativeTime(p.lastSeen) : "offline";
+        const label = `${p.name || "Player"} · ${ago}`;
+        ctx.font = '500 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const tw = ctx.measureText(label).width;
+        const pillW = tw + 11;
+        const pillH = 16;
+        const pillY = r + 5;
+        ctx.fillStyle = "rgba(10, 13, 18, 0.8)";
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+        ctx.lineWidth = 1;
+        roundRectPath(ctx, -pillW / 2, pillY, pillW, pillH, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#cbd5e1";
+        ctx.fillText(label, 0, pillY + pillH / 2 + 0.5);
+      }
+      ctx.restore();
+    }
   }
 
   function drawGrid(width, height, dimMeta) {
@@ -4198,6 +4319,16 @@
   toggleDayNightBtn.addEventListener("click", () => {
     state.showDayNight = !state.showDayNight;
     syncLayerButton(toggleDayNightBtn, state.showDayNight);
+  });
+
+  toggleAreasBtn.addEventListener("click", () => {
+    state.showAreas = !state.showAreas;
+    syncLayerButton(toggleAreasBtn, state.showAreas);
+  });
+
+  toggleOfflineBtn.addEventListener("click", () => {
+    state.showOffline = !state.showOffline;
+    syncLayerButton(toggleOfflineBtn, state.showOffline);
   });
 
   measureModeBtn.addEventListener("click", () => {

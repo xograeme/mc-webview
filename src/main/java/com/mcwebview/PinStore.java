@@ -38,6 +38,8 @@ public final class PinStore {
     public static final int MAX_NOTE_LENGTH = 160;
     public static final int MAX_CREATED_BY_LENGTH = 32;
     public static final int MAX_DIMENSION_LENGTH = 64;
+    public static final int MIN_AREA_RADIUS = 16;
+    public static final int MAX_AREA_RADIUS = 2048;
 
     public static final List<String> CATEGORIES = List.of("base", "portal", "town", "farm", "poi", "other");
 
@@ -63,7 +65,8 @@ public final class PinStore {
         String createdBy,
         long createdAt,
         long updatedAt,
-        boolean locked
+        boolean locked,
+        int radius
     ) {}
 
     public static final class PinLockedException extends IllegalStateException {
@@ -184,12 +187,29 @@ public final class PinStore {
         String createdBy,
         int maxPins
     ) {
+        return addPin(name, category, dimension, x, y, z, note, color, createdBy, maxPins, 0);
+    }
+
+    public Pin addPin(
+        String name,
+        String category,
+        String dimension,
+        int x,
+        int y,
+        int z,
+        String note,
+        String color,
+        String createdBy,
+        int maxPins,
+        Integer radius
+    ) {
         String cleanName = validateName(name);
         String cleanCategory = normalizeCategory(category, true);
         String cleanDimension = validateDimension(dimension);
         String cleanNote = validateNote(note);
         String cleanColor = normalizeColor(color, cleanCategory);
         String cleanCreatedBy = normalizeCreatedBy(createdBy);
+        int cleanRadius = normalizeRadius(radius);
 
         synchronized (lock) {
             int limit = Math.max(1, maxPins);
@@ -211,7 +231,8 @@ public final class PinStore {
                 cleanCreatedBy,
                 now,
                 now,
-                false
+                false,
+                cleanRadius
             );
             pinsById.put(id, pin);
             saveToDiskLocked();
@@ -230,6 +251,23 @@ public final class PinStore {
         String note,
         String color,
         Boolean locked,
+        boolean isAdmin
+    ) {
+        return updatePin(id, name, category, dimension, x, y, z, note, color, locked, null, isAdmin);
+    }
+
+    public Pin updatePin(
+        String id,
+        String name,
+        String category,
+        String dimension,
+        Integer x,
+        Integer y,
+        Integer z,
+        String note,
+        String color,
+        Boolean locked,
+        Integer radius,
         boolean isAdmin
     ) {
         if (id == null || id.isBlank()) {
@@ -263,6 +301,7 @@ public final class PinStore {
             }
 
             boolean nextLocked = (locked != null && isAdmin) ? locked : existing.locked();
+            int nextRadius = radius != null ? normalizeRadius(radius) : existing.radius();
 
             Pin updated = new Pin(
                 existing.id(),
@@ -277,7 +316,8 @@ public final class PinStore {
                 existing.createdBy(),
                 existing.createdAt(),
                 System.currentTimeMillis(),
-                nextLocked
+                nextLocked,
+                nextRadius
             );
             pinsById.put(existing.id(), updated);
             saveToDiskLocked();
@@ -334,7 +374,8 @@ public final class PinStore {
                 existing.createdBy(),
                 existing.createdAt(),
                 System.currentTimeMillis(),
-                locked
+                locked,
+                existing.radius()
             );
             pinsById.put(existing.id(), updated);
             saveToDiskLocked();
@@ -369,6 +410,7 @@ public final class PinStore {
         obj.addProperty("createdAt", pin.createdAt());
         obj.addProperty("updatedAt", pin.updatedAt());
         obj.addProperty("locked", pin.locked());
+        obj.addProperty("radius", pin.radius());
         return obj;
     }
 
@@ -435,9 +477,10 @@ public final class PinStore {
                     long createdAt = getLongOrDefault(obj, "createdAt", now);
                     long updatedAt = getLongOrDefault(obj, "updatedAt", createdAt);
                     boolean locked = getBoolOrDefault(obj, "locked", false);
+                    int radius = normalizeRadius(getIntOrDefault(obj, "radius", 0));
 
                     pinsById.put(id, new Pin(
-                        id, name, category, dimension, x, y, z, note, color, createdBy, createdAt, updatedAt, locked
+                        id, name, category, dimension, x, y, z, note, color, createdBy, createdAt, updatedAt, locked, radius
                     ));
                 } catch (IllegalArgumentException e) {
                     LOGGER.warn("Skipping invalid pin entry in {}: {}", storageFile, e.getMessage());
@@ -533,6 +576,16 @@ public final class PinStore {
             }
         }
         return defaultColorForCategory(category);
+    }
+
+    public static int normalizeRadius(Integer radius) {
+        if (radius == null || radius <= 0) {
+            return 0;
+        }
+        if (radius < MIN_AREA_RADIUS) {
+            return MIN_AREA_RADIUS;
+        }
+        return Math.min(MAX_AREA_RADIUS, radius);
     }
 
     private static String normalizeCreatedBy(String createdBy) {

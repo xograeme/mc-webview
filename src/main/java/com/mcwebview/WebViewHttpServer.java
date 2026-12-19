@@ -727,10 +727,11 @@ public final class WebViewHttpServer {
                     String note = getOptionalString(body, "note");
                     String color = getOptionalString(body, "color");
                     String createdBy = getOptionalString(body, "createdBy");
+                    Integer radius = getOptionalInt(body, "radius");
                     int maxPins = cfg != null ? cfg.maxPins : 500;
 
                     PinStore.Pin created = pinStore.addPin(
-                        name, category, dimension, x, y, z, note, color, createdBy, maxPins
+                        name, category, dimension, x, y, z, note, color, createdBy, maxPins, radius
                     );
                     if (discordBridge != null) {
                         String creatorUuid = avatarManager != null ? avatarManager.resolveUuidByName(created.createdBy()) : null;
@@ -770,9 +771,10 @@ public final class WebViewHttpServer {
                     String note = getOptionalString(body, "note");
                     String color = getOptionalString(body, "color");
                     Boolean locked = getOptionalBoolean(body, "locked");
+                    Integer radius = getOptionalInt(body, "radius");
 
                     PinStore.Pin updated = pinStore.updatePin(
-                        id, name, category, dimension, x, y, z, note, color, locked, admin
+                        id, name, category, dimension, x, y, z, note, color, locked, radius, admin
                     );
                     sendJson(exchange, 200, GSON.toJson(PinStore.toJsonObject(updated)));
                 } catch (PinStore.PinNotFoundException e) {

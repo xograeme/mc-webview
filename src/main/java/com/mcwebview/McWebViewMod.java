@@ -38,6 +38,7 @@ public final class McWebViewMod implements ModInitializer {
     private DiscordWebhookBridge discordBridge;
     private PlayerAvatarManager avatarManager;
     private WebViewHttpServer httpServer;
+    private DiscordGatewayBridge gatewayBridge;
     private int tickCounter = 0;
 
     @Override
@@ -50,6 +51,7 @@ public final class McWebViewMod implements ModInitializer {
         this.activityTracker = new ActivityTracker();
         this.opsTracker = new ServerOpsTracker();
         this.discordBridge = new DiscordWebhookBridge();
+        this.gatewayBridge = new DiscordGatewayBridge();
         this.avatarManager = new PlayerAvatarManager();
         this.opsTracker.setAvatarManager(avatarManager);
         this.discordBridge.setAvatarManager(avatarManager);
@@ -64,6 +66,8 @@ public final class McWebViewMod implements ModInitializer {
             avatarManager.start(server);
             opsTracker.start(server);
             discordBridge.start(this.config);
+            gatewayBridge.start(server, activityTracker, this.config);
+            snapshotter.loadLastSeen(server.getSavePath(net.minecraft.util.WorldSavePath.ROOT).resolve("mcwebview-lastseen.json"));
             httpServer.setMinecraftServer(server);
             snapshotter.capture(server, this.config, tileManager, pinStore, activityTracker, avatarManager);
             try {
@@ -80,6 +84,11 @@ public final class McWebViewMod implements ModInitializer {
         });
 
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            if (server.getPlayerManager() != null) {
+                for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
+                    snapshotter.recordLastSeen(p);
+                }
+            }
             discordBridge.sendServerLifecycle(resolveServerName(server), false);
             httpServer.setMinecraftServer(null);
             httpServer.stop();
@@ -89,12 +98,14 @@ public final class McWebViewMod implements ModInitializer {
             opsTracker.stop();
             avatarManager.stop();
             discordBridge.stop();
+            gatewayBridge.stop();
             LOGGER.info("MC WebView HTTP server and terrain renderer stopped.");
         });
 
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             ServerPlayerEntity player = handler.getPlayer();
             avatarManager.observePlayer(player);
+            snapshotter.recordLastSeen(player);
             if (config.enableActivityFeed) {
                 activityTracker.recordJoin(player);
             }
@@ -112,6 +123,7 @@ public final class McWebViewMod implements ModInitializer {
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ServerPlayerEntity player = handler.getPlayer();
+            snapshotter.recordLastSeen(player);
             if (config.enableActivityFeed) {
                 activityTracker.recordLeave(player);
             }
@@ -208,6 +220,7 @@ public final class McWebViewMod implements ModInitializer {
                             + tileManager.getQueuedChunkCount() + " chunks queued)"
                             + " | Pins: " + pinStore.size()
                             + " | Discord: " + (discordBridge.isConfigured() ? "ON" : "OFF")
+                            + " | Discord Relay: " + (gatewayBridge.isConnected() ? "ON" : (gatewayBridge.isConfigured() ? "CONNECTING" : "OFF"))
                         : "MC WebView HTTP server is NOT running (check server logs).";
                     ctx.getSource().sendFeedback(() -> Text.literal(status), false);
                     return 1;
@@ -215,6 +228,7 @@ public final class McWebViewMod implements ModInitializer {
                 .then(CommandManager.literal("reload").executes(ctx -> {
                     this.config = WebViewConfig.load(getConfigPath());
                     discordBridge.updateConfig(this.config);
+                    gatewayBridge.updateConfig(this.config);
                     snapshotter.capture(ctx.getSource().getServer(), this.config, tileManager, pinStore, activityTracker, avatarManager);
                     try {
                         httpServer.start(this.config);
@@ -275,8 +289,29 @@ public final class McWebViewMod implements ModInitializer {
                             .executes(ctx -> handlePinAdd(
                                 ctx.getSource(),
                                 StringArgumentType.getString(ctx, "category"),
-                                StringArgumentType.getString(ctx, "name")
+                                StringArgumentType.getString(ctx, "name"),
+                                0
                             ))
+                        )
+                    )
+                )
+                .then(CommandManager.literal("area")
+                    .then(CommandManager.argument("category", StringArgumentType.word())
+                        .suggests((ctx, builder) -> {
+                            for (String cat : PinStore.CATEGORIES) {
+                                builder.suggest(cat);
+                            }
+                            return builder.buildFuture();
+                        })
+                        .then(CommandManager.argument("radius", IntegerArgumentType.integer(PinStore.MIN_AREA_RADIUS, PinStore.MAX_AREA_RADIUS))
+                            .then(CommandManager.argument("name", StringArgumentType.greedyString())
+                                .executes(ctx -> handlePinAdd(
+                                    ctx.getSource(),
+                                    StringArgumentType.getString(ctx, "category"),
+                                    StringArgumentType.getString(ctx, "name"),
+                                    IntegerArgumentType.getInteger(ctx, "radius")
+                                ))
+                            )
                         )
                     )
                 )
@@ -317,7 +352,7 @@ public final class McWebViewMod implements ModInitializer {
         LOGGER.info("MC WebView initialized (config: {})", configPath);
     }
 
-    private int handlePinAdd(ServerCommandSource source, String category, String name) {
+    private int handlePinAdd(ServerCommandSource source, String category, String name, int radius) {
         if (!PinStore.isValidCategory(category)) {
             source.sendError(Text.literal(
                 "Invalid category '" + category + "'. Valid categories: " + String.join(", ", PinStore.CATEGORIES)
@@ -340,7 +375,8 @@ public final class McWebViewMod implements ModInitializer {
                 "",
                 null,
                 createdBy,
-                config.maxPins
+                config.maxPins,
+                radius
             );
             ServerPlayerEntity creator = source.getPlayer();
             String creatorUuid = creator != null ? creator.getUuidAsString() : avatarManager.resolveUuidByName(createdBy);

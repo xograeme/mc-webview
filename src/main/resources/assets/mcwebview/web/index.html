@@ -359,6 +359,26 @@
               </span>
               <span class="layer-switch" aria-hidden="true"></span>
             </button>
+            <button id="toggleAreasBtn" class="layer-item active" type="button" role="menuitemcheckbox" aria-checked="true">
+              <span class="layer-item-left">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
+                  <circle cx="12" cy="12" r="2"></circle>
+                </svg>
+                <span>Areas</span>
+              </span>
+              <span class="layer-switch" aria-hidden="true"></span>
+            </button>
+            <button id="toggleOfflineBtn" class="layer-item" type="button" role="menuitemcheckbox" aria-checked="false">
+              <span class="layer-item-left">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="8" r="4"></circle>
+                  <path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"></path>
+                </svg>
+                <span>Offline</span>
+              </span>
+              <span class="layer-switch" aria-hidden="true"></span>
+            </button>
           </div>
         </div>
 
@@ -512,6 +532,11 @@
             <label for="pinZInput">Z</label>
             <input id="pinZInput" type="number" step="1" required>
           </div>
+        </div>
+
+        <div class="form-field">
+          <label for="pinRadiusInput">Area Radius <span class="label-opt">(blocks, 0 = point pin)</span></label>
+          <input id="pinRadiusInput" type="number" min="0" max="2048" step="1" value="0">
         </div>
 
         <div class="form-field">
