@@ -2676,6 +2676,9 @@ body.admin-body {
 .ops-card p, .ops-details, #experimentHistory { line-height: 1.6; color: var(--text-muted); }
 #sampleAge, #experimentHistory time { color: var(--text-muted); font-size: 12px; }
 #demoNotice, #sampleAge.stale { color: #fbbf24; }
+#demoNotice, .demo-scenario-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+#demoNotice { justify-content: space-between; }
+#demoScenarioStatus { margin-bottom: 0; }
 .ops-links { margin-top: 10px; }
 .ops-links button { width: 100%; padding: 10px 0; }
 .ops-links button + button, #experimentHistory li { border-top: 1px solid var(--border); }

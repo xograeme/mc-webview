@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v1.8.9</span>
+          <span class="version-badge">v1.9.0</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -63,7 +63,25 @@
         <button type="button" data-view="rendering">Rendering</button>
         <button type="button" data-view="experiments">Experiments</button>
       </nav>
-      <div id="demoNotice" class="hidden">Simulated data · Changes in Demo Preview stay in this tab.</div>
+      <div id="demoNotice" class="hidden">
+        <span>Simulated data · Changes in Demo Preview stay in this tab.</span>
+        <button id="demoWalkthrough" class="action-btn" type="button">Investigate a slowdown</button>
+      </div>
+      <div id="demoScenario" class="ops-card hidden">
+        <div class="ops-card-head">
+          <div>
+            <h2 class="ops-card-title">Server slowdown walkthrough</h2>
+            <p id="demoScenarioStatus"></p>
+          </div>
+          <button id="demoEndScenario" class="action-btn" type="button">End walkthrough</button>
+        </div>
+        <div class="demo-scenario-actions">
+          <button type="button" class="action-btn" data-view="overview">Alert</button>
+          <button type="button" class="action-btn" data-view="performance">Incident timeline</button>
+          <button type="button" class="action-btn" data-view="rendering">Render budget</button>
+          <button id="demoRecovery" type="button" class="action-btn primary">Show recovery</button>
+        </div>
+      </div>
       <div class="ops-heading">
         <h2 id="opsTitle">Overview</h2>
         <span id="sampleAge"></span>

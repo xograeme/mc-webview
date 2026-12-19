@@ -191,13 +191,16 @@
 
   // Demo Data Generator
   function generateDemoData() {
-    const now = Date.now();
+    const scenario = demoScenario;
+    const now = scenario ? scenario.started + (scenario.recovered ? 75000 : 20000) : Date.now();
+    const queued = scenario ? (scenario.recovered ? 32 : 288) : state.demoQueued;
     const history = [];
     for (let i = 119; i >= 0; i--) {
       const ts = now - i * 5000;
       const wave = Math.sin(ts * 0.00025);
-      const tps = Math.max(17.2, Math.min(20.0, 19.8 + wave * 0.45));
-      const mspt = Math.max(8.5, 16.4 - wave * 5.2 + Math.cos(ts * 0.0007) * 2.1);
+      const scenarioReading = scenario ? scenarioReadings[(ts - scenario.started) / 5000 + 3] : undefined;
+      const mspt = scenarioReading ?? Math.max(8.5, 16.4 - wave * 5.2 + Math.cos(ts * 0.0007) * 2.1);
+      const tps = scenarioReading !== undefined ? Math.min(20, 1000 / mspt) : Math.max(17.2, Math.min(20.0, 19.8 + wave * 0.45));
       const ramUsedMb = Math.round(1820 + Math.sin(ts * 0.00018) * 290);
       const loadedChunks = Math.round(468 + Math.cos(ts * 0.0003) * 34);
       history.push({
@@ -208,7 +211,7 @@
         ramMaxMb: 4096,
         onlineCount: 4,
         loadedChunks,
-        queuedChunks: state.demoQueued,
+        queuedChunks: queued,
       });
     }
     if (state.demoQueued > 0) {
@@ -242,12 +245,13 @@
     const metrics = {
       history,
       current,
+      serverTime: now,
       discordConfigured: true,
       render: {
         enabled: true,
         regions: 14,
-        queuedChunks: state.demoQueued,
-        renderedTotal: state.demoRendered,
+        queuedChunks: scenario ? queued : state.demoQueued,
+        renderedTotal: scenario ? scenario.recovered ? 640 : 384 : state.demoRendered,
       },
       loadedChunks: {
         "minecraft:overworld": owChunks,
@@ -333,6 +337,35 @@
   const el = id => document.getElementById(id);
   const nav = dashboardEl.querySelectorAll(".ops-nav button");
   const demoExperiments = { enabled: [], changes: [], revision: 0 };
+  let demoScenario = null;
+  const scenarioReadings = [21, 24, 29, 58, 65, 72, 61, 60, 43, 31, 27, 23, 21, 22];
+
+  function endDemoScenario() {
+    if (!demoScenario) return;
+    demoExperiments.enabled = demoScenario.previous;
+    demoScenario = null;
+    resetIncidents();
+  }
+
+  el("demoWalkthrough").addEventListener("click", () => {
+    if (!state.demoMode) return;
+    endDemoScenario();
+    demoScenario = {started: Date.now() - 75000, recovered: false, previous: [...demoExperiments.enabled]};
+    demoExperiments.enabled = [...new Set([...demoExperiments.enabled, "serverAlerts", "alertLowTps",
+      "incidentCapture", "adaptiveRendering", "adaptiveRenderingAutomatic"])];
+    pollAdmin();
+    selectView("overview");
+  });
+  el("demoRecovery").addEventListener("click", () => {
+    if (!demoScenario) return;
+    demoScenario.recovered = !demoScenario.recovered;
+    resetIncidents();
+    pollAdmin();
+  });
+  el("demoEndScenario").addEventListener("click", () => {
+    endDemoScenario();
+    pollAdmin();
+  });
   const experimentNames = {
     diagnosticExport: "Diagnostic export",
     tickBudget: "Tick budget", extendedHistory: "Extended history",
@@ -660,6 +693,14 @@
     const rules = alertRules.flatMap((id, i) => flags.includes(id) ? [{title: titles[i], firing: i === 1}] : []);
     const now = Date.now();
     const events = [];
+    if (demoScenario && flags.includes("alertLowTps")) {
+      const {started, recovered} = demoScenario;
+      rules.find(rule => rule.title === titles[0]).firing = !recovered;
+      events.push({ts: started + 15000, title: titles[0], state: "Alert", detail: "16.4 TPS during a render batch"});
+      if (recovered) events.unshift({ts: started + 45000, title: titles[0], state: "Recovered", detail: "19.8 TPS after throttle and recovery"});
+      return {settings: {tps: 18, tpsSeconds: 15, heapPercent: 90, heapSeconds: 60, stallSeconds: 120, cooldownSeconds: 300},
+        rules, events};
+    }
     if (flags.includes("alertHighHeap")) events.push({ ts: now - 90000, title: titles[1], state: "Alert", detail: "92.4% of the configured JVM heap" });
     if (flags.includes("alertLowTps")) events.push(
       { ts: now - 240000, title: titles[0], state: "Recovered", detail: "19.7 TPS" },
@@ -828,14 +869,17 @@
   }
 
   function demoIncidents() {
-    const started = Date.now() - 240000;
-    const rows = [21, 24, 29, 58, 65, 72, 61, 43, 31, 27, 23, 21, 22].map((mspt, i) => ({
+    const scenario = demoScenario;
+    const started = scenario?.started ?? Date.now() - 240000;
+    const active = scenario ? !scenario.recovered : false;
+    const readings = scenario ? scenarioReadings : [21, 24, 29, 58, 65, 72, 61, 43, 31, 27, 23, 21, 22];
+    const rows = (active ? readings.slice(0, 8) : readings).map((mspt, i) => ({
       ts: started + (i - 3) * 5000, mspt, tps: Math.min(20, 1000 / mspt),
       joins: i === 2 ? 3 : 0, chunks: 410 + Math.min(i, 8) * 26,
       queue: i > 1 && i < 9 ? (9 - i) * 32 : 0, renderBatch: i > 1 && i < 9 ? 256 : 0,
     }));
     return { threshold: 50, seconds: 15, reports: [
-      { started, lastHigh: started + 15000, peak: 72, active: false, omitted: 0, rows },
+      { started, lastHigh: started + (scenario ? 20000 : 15000), peak: 72, active, omitted: 0, rows },
     ] };
   }
 
@@ -1001,6 +1045,7 @@
     if (!state.unlocked || !state.experiments || state.saving) return;
     const session = state.session;
     const feedback = el("experimentFeedback");
+    if (state.demoMode) endDemoScenario();
     state.saving = true;
     feedback.textContent = "Saving…";
     feedback.classList.remove("error");
@@ -1051,6 +1096,7 @@
   el("disableExperiments").addEventListener("click", () => changeExperiment("all", false));
 
   function resetSession() {
+    endDemoScenario();
     clearDiagnostic();
     clearTimeline();
     timelinePlayers = "";
@@ -1144,6 +1190,13 @@
     if (!state.metrics) return;
     updatedEl.textContent = `Updated ${new Date(state.receivedAt).toLocaleTimeString()}`;
     el("demoNotice").classList.toggle("hidden", !state.demoMode);
+    el("demoScenario").classList.toggle("hidden", !state.demoMode || !demoScenario);
+    if (state.demoMode && demoScenario) {
+      el("demoScenarioStatus").textContent = demoScenario.recovered
+        ? "TPS recovered and the render budget returned to 4 chunks per tick."
+        : "Low TPS triggered an alert. Incident capture is running and the render budget fell to 2 chunks per tick.";
+      el("demoRecovery").textContent = demoScenario.recovered ? "Replay slowdown" : "Show recovery";
+    }
     el("onlineSummary").textContent = state.players.length;
     el("queueSummary").textContent = state.metrics.render?.enabled === false ? "Disabled" : (state.metrics.render?.queuedChunks || 0).toLocaleString() + " chunks";
     updateFreshness();
@@ -1570,8 +1623,9 @@
     let adaptive = render.adaptive;
     if (state.demoMode && state.experiments.enabled.includes("adaptiveRendering")) {
       const automatic = state.experiments.enabled.includes("adaptiveRenderingAutomatic");
-      adaptive = { mode: automatic ? "AUTOMATIC" : "OBSERVE", normalLimit: 4, suggestedLimit: 2,
-        effectiveLimit: automatic ? 2 : 4, reason: "Simulated sustained server load" };
+      const suggested = demoScenario?.recovered ? 4 : 2;
+      adaptive = { mode: automatic ? "AUTOMATIC" : "OBSERVE", normalLimit: 4, suggestedLimit: suggested,
+        effectiveLimit: automatic ? suggested : 4, reason: demoScenario?.recovered ? "Normal budget restored" : "Simulated sustained server load" };
     }
     renderEnabledBadgeEl.textContent = !enabled ? "Disabled" : paused ? "Paused" : "Enabled";
     el("manualRenderPause").classList.toggle("hidden", !paused);
