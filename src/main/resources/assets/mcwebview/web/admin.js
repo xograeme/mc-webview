@@ -337,7 +337,107 @@
     tickBudget: "Tick budget", extendedHistory: "Extended history",
     incidentCapture: "Incident capture", chunkActivity: "Chunk activity overlay",
     adaptiveRendering: "Adaptive rendering", adaptiveRenderingAutomatic: "Automatic throttling",
+    serverAlerts: "Server alerts", alertLowTps: "Low TPS alerts", alertHighHeap: "High heap alerts",
+    alertRenderStalled: "Stalled render alerts", serverAlertDiscord: "Discord alert delivery", serverAlertMute: "Maintenance mute",
   };
+  const alertRules = ["alertLowTps", "alertHighHeap", "alertRenderStalled"];
+  const alertOptions = [...alertRules, "serverAlertDiscord", "serverAlertMute"];
+  let alertTesting = false;
+
+  function renderAlerts() {
+    const flags = state.experiments?.enabled || [];
+    const enabled = flags.includes("serverAlerts");
+    const master = el("serverAlerts");
+    master.disabled = !state.experiments || state.saving;
+    master.textContent = enabled ? "On" : "Off";
+    master.setAttribute("aria-checked", String(enabled));
+    for (const option of alertOptions) {
+      el(option).disabled = !enabled || state.saving;
+      el(option).checked = enabled && flags.includes(option);
+    }
+    const muted = flags.includes("serverAlertMute");
+    const discord = flags.includes("serverAlertDiscord");
+    const configured = state.demoMode || state.metrics?.discordConfigured;
+    const data = state.demoMode ? demoAlerts(flags) : state.metrics?.alerts;
+    if (data?.settings) {
+      const cfg = data.settings;
+      el("alertTpsDetails").textContent = `Below ${cfg.tps} TPS for ${cfg.tpsSeconds}s`;
+      el("alertHeapDetails").textContent = `At least ${cfg.heapPercent}% of JVM heap for ${cfg.heapSeconds}s`;
+      el("alertStallDetails").textContent = `Pending render work with no output for ${cfg.stallSeconds}s`;
+    } else {
+      for (const id of ["alertTpsDetails", "alertHeapDetails", "alertStallDetails"]) el(id).textContent = "";
+    }
+    el("alertDeliveryStatus").textContent = !enabled ? "Turn on Server alerts to configure rules and Discord delivery."
+      : muted ? "Maintenance mute is on." : !discord ? "Discord delivery is off."
+      : !configured ? "Configure a Discord webhook to deliver alerts."
+      : `Discord delivery is on · ${data?.settings?.cooldownSeconds ?? "Configured"}s cooldown per rule`;
+    el("alertTestBtn").disabled = !(enabled && discord && configured && !muted) || alertTesting || state.saving;
+    el("serverAlertsPanel").classList.toggle("hidden", !enabled);
+    if (!enabled || state.view !== "overview") return;
+    const rules = data?.rules || [];
+    const active = rules.filter(rule => rule.firing);
+    el("serverAlertSummary").textContent = active.length ? "Active · " + active.map(rule => rule.title).join(", ")
+      : rules.length ? `No active alerts · ${rules.length} rules monitored`
+      : "No alert rules selected.";
+    const events = el("serverAlertEvents");
+    events.replaceChildren();
+    for (const event of data?.events || []) {
+      const row = document.createElement("li");
+      const label = document.createElement("strong");
+      label.className = event.state === "Alert" ? "alert-firing" : "alert-recovered";
+      label.textContent = event.state + " · " + event.title;
+      const detail = document.createElement("span");
+      detail.textContent = `${new Date(event.ts).toLocaleTimeString()} · ${event.detail}${event.discordQueued ? " · Discord queued" : ""}`;
+      row.append(label, detail);
+      events.append(row);
+    }
+  }
+
+  function demoAlerts(flags) {
+    const titles = ["Low TPS", "High heap usage", "Stalled render"];
+    const rules = alertRules.flatMap((id, i) => flags.includes(id) ? [{title: titles[i], firing: i === 1}] : []);
+    const now = Date.now();
+    const events = [];
+    if (flags.includes("alertHighHeap")) events.push({ ts: now - 90000, title: titles[1], state: "Alert", detail: "92.4% of the configured JVM heap" });
+    if (flags.includes("alertLowTps")) events.push(
+      { ts: now - 240000, title: titles[0], state: "Recovered", detail: "19.7 TPS" },
+      { ts: now - 360000, title: titles[0], state: "Alert", detail: "16.4 TPS" });
+    return { settings: { tps: 18, tpsSeconds: 30, heapPercent: 90, heapSeconds: 60, stallSeconds: 120, cooldownSeconds: 300 }, rules, events };
+  }
+
+  el("serverAlerts").addEventListener("click", () => changeExperiment("serverAlerts", !state.experiments.enabled.includes("serverAlerts")));
+  for (const option of alertOptions) {
+    el(option).addEventListener("change", () => changeExperiment(option, el(option).checked));
+  }
+  el("alertTestBtn").addEventListener("click", async () => {
+    const feedback = el("alertTestFeedback");
+    feedback.classList.remove("error");
+    if (state.demoMode) {
+      feedback.textContent = "Test simulated in Demo Preview.";
+      return;
+    }
+    const session = state.session;
+    alertTesting = true;
+    renderAlerts();
+    try {
+      const response = await adminFetch("/api/admin/alerts/test", {method: "POST"});
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || "Could not queue the test alert.");
+      }
+      if (session === state.session) feedback.textContent = "Test alert queued.";
+    } catch (error) {
+      if (session === state.session) {
+        feedback.textContent = error.message;
+        feedback.classList.add("error");
+      }
+    } finally {
+      if (session === state.session) {
+        alertTesting = false;
+        renderAlerts();
+      }
+    }
+  });
   const chunkView = el("chunkView");
   const activitySelect = el("activitySelect");
   let activityRequest, activityData, activityKey, activitySelection;
@@ -556,6 +656,7 @@
   });
 
   function renderExperiments() {
+    renderAlerts();
     const settings = state.experiments;
     const adaptive = settings?.enabled.includes("adaptiveRendering") ?? false;
     const automatic = adaptive && settings.enabled.includes("adaptiveRenderingAutomatic");
@@ -634,7 +735,8 @@
       if (state.demoMode) {
         const active = new Set(demoExperiments.enabled);
         const affected = id === "all" ? active
-          : id === "adaptiveRendering" && !enabled ? [id, "adaptiveRenderingAutomatic"] : [id];
+          : id === "adaptiveRendering" && !enabled ? [id, "adaptiveRenderingAutomatic"]
+          : id === "serverAlerts" && !enabled ? [id, ...alertOptions] : [id];
         for (const key of affected) {
           if (active.has(key) === enabled) continue;
           if (enabled) active.add(key);
@@ -674,6 +776,8 @@
   el("disableExperiments").addEventListener("click", () => changeExperiment("all", false));
 
   function resetSession() {
+    alertTesting = false;
+    el("alertTestFeedback").textContent = "";
     clearActivity();
     chunkView.value = "loaded";
     resetIncidents();

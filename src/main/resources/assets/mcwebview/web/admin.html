@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v1.8.6</span>
+          <span class="version-badge">v1.8.7</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -138,6 +138,16 @@
         </article>
       </section>
 
+      <section data-views="overview">
+        <article id="serverAlertsPanel" class="ops-card hidden">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Server alerts</h2>
+            <button type="button" class="action-btn" data-view="experiments">Configure alerts</button>
+          </div>
+          <p id="serverAlertSummary"></p>
+          <ul id="serverAlertEvents"></ul>
+        </article>
+      </section>
       <section class="hidden" data-views="performance">
         <article id="incidentPanel" class="ops-card hidden">
           <div class="ops-card-head">
@@ -270,6 +280,28 @@
       </section>
       <section class="ops-split hidden" data-views="experiments">
         <div class="experiment-list">
+        <article class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Server alerts</h2>
+            <button id="serverAlerts" class="ops-switch" type="button" role="switch" aria-label="Server alerts" aria-checked="false" disabled>Off</button>
+          </div>
+          <p>Track sustained issues in Overview. Select the rules you want to monitor.</p>
+          <div class="alert-controls">
+            <label>Low TPS <input type="checkbox" id="alertLowTps" disabled><small id="alertTpsDetails"></small></label>
+            <label>High heap usage <input type="checkbox" id="alertHighHeap" disabled><small id="alertHeapDetails"></small></label>
+            <label>Stalled render <input type="checkbox" id="alertRenderStalled" disabled><small id="alertStallDetails"></small></label>
+            <label>Discord notifications <input type="checkbox" id="serverAlertDiscord" disabled></label>
+            <label>Maintenance mute <input type="checkbox" id="serverAlertMute" disabled><small>Keep recording alerts and pause Discord delivery.</small></label>
+          </div>
+          <p id="alertDeliveryStatus"></p>
+          <details class="alert-preview">
+            <summary>Preview Discord test alert</summary>
+            <p><strong>MC WebView · Test alert</strong><br>This is a test of MC WebView Server Alerts.</p>
+          </details>
+          <button id="alertTestBtn" class="action-btn" type="button" disabled>Send Test Alert</button>
+          <button type="button" class="action-btn" data-view="overview">View alerts</button>
+          <div id="alertTestFeedback" class="ops-feedback" role="status"></div>
+        </article>
         <article class="ops-card">
           <div class="ops-card-head">
             <h2 class="ops-card-title">Adaptive rendering</h2>

@@ -35,6 +35,12 @@ public final class WebViewConfig {
     public boolean enableWebPinEditing = true;
     public String adminToken = "";
     public int incidentThresholdMs = 50;
+    public int alertTpsThreshold = 18;
+    public int alertTpsSeconds = 30;
+    public int alertHeapPercent = 90;
+    public int alertHeapSeconds = 60;
+    public int alertRenderStallSeconds = 120;
+    public int alertDiscordCooldownSeconds = 300;
     public int incidentSustainSeconds = 15;
     public int maxPins = 500;
 
@@ -74,6 +80,12 @@ public final class WebViewConfig {
     }
 
     public void sanitize() {
+        alertTpsThreshold = Math.clamp(alertTpsThreshold, 1, 20);
+        alertTpsSeconds = Math.clamp(alertTpsSeconds, 5, 3600);
+        alertHeapPercent = Math.clamp(alertHeapPercent, 10, 100);
+        alertHeapSeconds = Math.clamp(alertHeapSeconds, 5, 3600);
+        alertRenderStallSeconds = Math.clamp(alertRenderStallSeconds, 15, 3600);
+        alertDiscordCooldownSeconds = Math.clamp(alertDiscordCooldownSeconds, 30, 3600);
         incidentThresholdMs = Math.clamp(incidentThresholdMs, 10, 1000);
         incidentSustainSeconds = Math.clamp(incidentSustainSeconds, 5, 120);
         if (host == null || host.isBlank()) {

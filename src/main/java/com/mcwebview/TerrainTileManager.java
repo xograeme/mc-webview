@@ -257,6 +257,11 @@ public final class TerrainTileManager {
     private final List<InFlightChunk> inFlightLoads = Collections.synchronizedList(new ArrayList<>());
     final AdaptiveRendering adaptiveRendering = new AdaptiveRendering();
     final RenderPause renderPause = new RenderPause();
+    private volatile boolean processingRenderWork;
+
+    boolean isProcessingRenderWork() {
+        return processingRenderWork && !renderPause.paused();
+    }
 
     public synchronized void start(MinecraftServer server) {
         stop();
@@ -604,12 +609,14 @@ public final class TerrainTileManager {
      */
     public void tick(MinecraftServer server, WebViewConfig config) {
         if (!running || !config.enableTerrain) {
+            processingRenderWork = false;
             return;
         }
 
         int limit = adaptiveRendering.tick(System.nanoTime(), server.getAverageNanosPerTick() / 1_000_000.0,
             config.maxChunksPerTick);
         if (renderPause.paused()) limit = 0;
+        processingRenderWork = limit > 0;
 
         // Periodically refresh small 2-chunk area around online players so builds appear live
         playerRefreshCounter++;

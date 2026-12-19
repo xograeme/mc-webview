@@ -44,6 +44,7 @@ public final class ServerOpsTracker {
     private TerrainTileManager terrain;
     final IncidentCapture incidents = new IncidentCapture();
     final ChunkActivity chunkActivity = new ChunkActivity();
+    final ServerAlerts alerts = new ServerAlerts();
 
     public void setTerrainManager(TerrainTileManager terrain) {
         this.terrain = terrain;
@@ -231,6 +232,10 @@ public final class ServerOpsTracker {
             samples.addLast(sample);
         }
         incidents.sample(sample, terrain == null ? 0 : terrain.getRenderBatchTotal());
+        boolean working = terrain != null && sample.queuedChunks() > 0 && terrain.getRenderBatchTotal() > 0
+            && terrain.isProcessingRenderWork();
+        alerts.sample(sample.ts(), tps, ramUsedMb * 100.0 / Math.max(1, ramMaxMb), working,
+            terrain == null ? 0 : terrain.getChunksRenderedTotal());
     }
 
     private void captureAdminPlayers(MinecraftServer server) {

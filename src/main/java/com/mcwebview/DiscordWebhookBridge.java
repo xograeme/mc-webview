@@ -36,7 +36,7 @@ public final class DiscordWebhookBridge {
     private static final long MIN_INTERVAL_MS = 1200L;
     private static final long MAX_RETRY_AFTER_MS = 10_000L;
     private static final long AVATAR_FETCH_TIMEOUT_MS = 2000L;
-    private static final String USER_AGENT = "MC-WebView/1.8.6";
+    private static final String USER_AGENT = "MC-WebView/1.8.7";
     private static final String AVATAR_FILENAME = "avatar.png";
     private static final String ATTACHMENT_AVATAR_URL = "attachment://" + AVATAR_FILENAME;
 
@@ -51,8 +51,14 @@ public final class DiscordWebhookBridge {
         String playerName,
         boolean attachAvatar,
         boolean warmPublicHash,
-        PayloadBuilder builder
-    ) {}
+        PayloadBuilder builder,
+        java.util.function.BooleanSupplier allowed
+    ) {
+        WebhookJob(WebViewConfig config, String playerUuid, String playerName, boolean attachAvatar,
+                   boolean warmPublicHash, PayloadBuilder builder) {
+            this(config, playerUuid, playerName, attachAvatar, warmPublicHash, builder, () -> true);
+        }
+    }
 
     private static final List<String> ALLOWED_PREFIXES = List.of(
         "https://discord.com/api/webhooks/",
@@ -253,6 +259,13 @@ public final class DiscordWebhookBridge {
         String validUrl = cfg != null ? sanitizePublicBaseUrl(cfg.publicUrl, false) : null;
         String payload = buildEmbedPayload("MC WebView Test", desc, 0x38BDF8, null, validUrl);
         return enqueueJob(new WebhookJob(cfg, null, null, false, false, (c, u, h, a) -> payload));
+    }
+
+    boolean sendServerAlert(String title, String detail, boolean recovered, java.util.function.BooleanSupplier allowed) {
+        if (!running || !isConfigured() || !allowed.getAsBoolean()) return false;
+        String payload = buildEmbedPayload("MC WebView · " + (recovered ? "Recovered · " : "") + title,
+            detail, recovered ? 0x22C55E : 0xF59E0B, null, null);
+        return queue.offer(new WebhookJob(config, null, null, false, false, (c, u, h, a) -> payload, allowed));
     }
 
     static String buildChatPayload(WebViewConfig cfg, String playerName, String uuid, String message, String skinHash) {
@@ -502,6 +515,7 @@ public final class DiscordWebhookBridge {
     }
 
     private void dispatchJob(WebhookJob job) throws InterruptedException {
+        if (!job.allowed().getAsBoolean()) return;
         WebViewConfig activeCfg = this.config;
         WebViewConfig payloadCfg = job.config() != null ? job.config() : activeCfg;
         if (activeCfg == null || !isValidWebhookUrl(activeCfg.discordWebhookUrl, allowLocalTestUrl)) {
@@ -532,10 +546,11 @@ public final class DiscordWebhookBridge {
         if (payload == null || payload.isBlank()) {
             return;
         }
-        postToDiscord(activeCfg.discordWebhookUrl.trim(), payload, avatarPng);
+        postToDiscord(activeCfg.discordWebhookUrl.trim(), payload, avatarPng, job.allowed());
     }
 
-    private void postToDiscord(String webhookUrl, String payload, byte[] avatarPng) throws InterruptedException {
+    private void postToDiscord(String webhookUrl, String payload, byte[] avatarPng,
+                               java.util.function.BooleanSupplier allowed) throws InterruptedException {
         try {
             String contentType;
             byte[] body;
@@ -556,18 +571,19 @@ public final class DiscordWebhookBridge {
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body))
                 .build();
 
+            if (!allowed.getAsBoolean()) return;
             HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
             if (res.statusCode() == 429) {
                 long waitMs = parseRetryAfterMs(res);
                 Thread.sleep(waitMs);
-                httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                if (allowed.getAsBoolean()) httpClient.send(req, HttpResponse.BodyHandlers.ofString());
             } else if (res.statusCode() < 200 || res.statusCode() >= 300) {
                 LOGGER.warn("Discord webhook returned HTTP {}", res.statusCode());
             }
         } catch (InterruptedException e) {
             throw e;
         } catch (Exception e) {
-            LOGGER.warn("Failed sending Discord webhook: {}", e.getMessage());
+            LOGGER.warn("Failed sending Discord webhook ({})", e.getClass().getSimpleName());
         }
     }
 

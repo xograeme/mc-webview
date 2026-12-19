@@ -14,7 +14,10 @@ import java.util.Set;
 final class OpsExperiments {
     private static final Gson GSON = new Gson();
     private static final Set<String> REGISTERED = Set.of("tickBudget", "extendedHistory", "incidentCapture", "chunkActivity",
-        "adaptiveRendering", "adaptiveRenderingAutomatic");
+        "adaptiveRendering", "adaptiveRenderingAutomatic", "serverAlerts", "alertLowTps", "alertHighHeap",
+        "alertRenderStalled", "serverAlertDiscord", "serverAlertMute");
+    static final Set<String> ALERT_OPTIONS = Set.of("alertLowTps", "alertHighHeap", "alertRenderStalled",
+        "serverAlertDiscord", "serverAlertMute");
     private static final int LIMIT = 20;
     record Change(long ts, String id, boolean enabled) {}
     record Snapshot(Set<String> enabled, List<Change> changes, long revision) {}
@@ -48,8 +51,15 @@ final class OpsExperiments {
         if (enabled && "adaptiveRenderingAutomatic".equals(id) && !active.contains("adaptiveRendering")) {
             throw new IllegalArgumentException("Enable Adaptive rendering before Automatic throttling");
         }
+        if (enabled && ALERT_OPTIONS.contains(id) && !active.contains("serverAlerts")) {
+            throw new IllegalArgumentException("Enable Server alerts first");
+        }
         Set<String> affected = all ? REGISTERED
             : !enabled && "adaptiveRendering".equals(id) ? Set.of(id, "adaptiveRenderingAutomatic") : Set.of(id);
+        if (!enabled && "serverAlerts".equals(id)) {
+            affected = new HashSet<>(ALERT_OPTIONS);
+            affected.add(id);
+        }
         for (String key : affected) {
             if (enabled ? active.add(key) : active.remove(key)) {
                 changes.add(0, new Change(System.currentTimeMillis(), key, enabled));

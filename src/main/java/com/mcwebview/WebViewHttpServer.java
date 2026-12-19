@@ -155,6 +155,7 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/admin/experiments", this::handleApiAdminExperiments);
         httpServer.createContext("/api/admin/history", this::handleApiAdminHistory);
         httpServer.createContext("/api/admin/incidents", this::handleApiAdminIncidents);
+        httpServer.createContext("/api/admin/alerts/test", this::handleApiAdminAlertTest);
         httpServer.createContext("/api/admin/chunk-activity", this::handleApiAdminChunkActivity);
         httpServer.createContext("/api/admin/render", this::handleApiAdminRender);
         httpServer.createContext("/api/admin/discord/test", this::handleApiAdminDiscordTest);
@@ -176,6 +177,7 @@ public final class WebViewHttpServer {
     }
 
     public synchronized void stop() {
+        if (opsTracker != null) opsTracker.alerts.configure(java.util.Set.of(), null, null);
         if (tileManager != null) tileManager.adaptiveRendering.configure(AdaptiveRendering.Mode.OFF);
         if (opsTracker != null) opsTracker.incidents.configure(false, 0, 0);
         if (opsTracker != null) opsTracker.chunkActivity.configure(false);
@@ -431,6 +433,9 @@ public final class WebViewHttpServer {
                 ? opsTracker.getMetricsJson(tileManager, activeConfig, dim)
                 : new ServerOpsTracker().getMetricsJson(tileManager, activeConfig, dim);
             if (experiments != null) payload.add("experiments", GSON.toJsonTree(experiments.snapshot()));
+            if (opsTracker != null && experiments != null && experiments.snapshot().enabled().contains("serverAlerts")) {
+                payload.add("alerts", GSON.toJsonTree(opsTracker.alerts.snapshot()));
+            }
             payload.addProperty("historyWriteFailed", history.writeFailed());
             payload.addProperty("serverTime", System.currentTimeMillis());
 
@@ -456,6 +461,16 @@ public final class WebViewHttpServer {
             tileManager.adaptiveRendering.configure(mode);
         }
         if (opsTracker != null) {
+            var flags = server == null || experiments == null ? java.util.Set.<String>of() : experiments.snapshot().enabled();
+            var alertFlags = new java.util.HashSet<String>();
+            if (flags.contains("serverAlerts")) {
+                alertFlags.add("serverAlerts");
+                for (String flag : OpsExperiments.ALERT_OPTIONS) if (flags.contains(flag)) alertFlags.add(flag);
+            }
+            opsTracker.alerts.configure(alertFlags, new ServerAlerts.Settings(activeConfig.alertTpsThreshold,
+                activeConfig.alertTpsSeconds, activeConfig.alertHeapPercent, activeConfig.alertHeapSeconds,
+                activeConfig.alertRenderStallSeconds, activeConfig.alertDiscordCooldownSeconds),
+                discordBridge == null ? null : discordBridge::sendServerAlert);
             boolean enabled = server != null && experiments != null
                 && experiments.snapshot().enabled().contains("incidentCapture");
             opsTracker.incidents.configure(enabled, activeConfig.incidentThresholdMs, activeConfig.incidentSustainSeconds);
@@ -466,6 +481,28 @@ public final class WebViewHttpServer {
             history.enable(opsTracker);
         } else {
             history.close();
+        }
+    }
+
+    private void handleApiAdminAlertTest(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            if ("OPTIONS".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!requireAdmin(exchange)) return;
+            if (!"POST".equals(exchange.getRequestMethod())) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            int status = opsTracker == null ? 503 : opsTracker.alerts.test(System.currentTimeMillis());
+            switch (status) {
+                case 202 -> sendJson(exchange, 202, "{\"status\":\"queued\"}");
+                case 403 -> sendJsonError(exchange, 403, "Enable Discord alert delivery and turn off maintenance mute");
+                case 429 -> sendJsonError(exchange, 429, "Wait 30 seconds between alert tests");
+                default -> sendJsonError(exchange, 503, "Discord webhook unavailable or its queue is full");
+            }
         }
     }
 
