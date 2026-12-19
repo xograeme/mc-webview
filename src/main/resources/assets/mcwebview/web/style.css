@@ -1278,6 +1278,8 @@ body.elevation-active {
   right: calc(100% + 10px);
   bottom: -5px;
   width: 204px;
+  max-height: calc(100dvh - 170px);
+  overflow-y: auto;
   border-radius: 12px;
   padding: 7px;
   display: flex;
@@ -1325,6 +1327,17 @@ body.elevation-active {
   justify-content: space-between;
   gap: 8px;
   transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+#unchartedValue {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.tile-retry {
+  color: #fbbf73;
+  font-size: 11px;
+  margin-left: 6px;
 }
 
 .layer-item:hover {

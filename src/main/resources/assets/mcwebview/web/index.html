@@ -257,6 +257,7 @@
           </div>
           <div class="coord-dock-inspect">
             <span id="cursorInspect" class="readout-inspect muted">Uncharted</span>
+            <span id="tileRetry" class="tile-retry hidden" role="status">Retrying map tiles…</span>
           </div>
           <div class="coord-dock-secondary">
             <span id="portalHint" class="portal-hint"></span>
@@ -281,6 +282,10 @@
 
           <div id="layersPopover" class="layers-popover hidden" role="menu" aria-label="Map layers">
             <div class="layers-popover-title">Map Layers</div>
+            <button id="unchartedStyle" class="layer-item" type="button" role="menuitem" title="Switch between Mist and Classic">
+              <span>Uncharted style</span>
+              <span id="unchartedValue">Mist</span>
+            </button>
             <button id="toggleTerrainBtn" class="layer-item active" type="button" role="menuitemcheckbox" aria-checked="true">
               <span class="layer-item-left">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

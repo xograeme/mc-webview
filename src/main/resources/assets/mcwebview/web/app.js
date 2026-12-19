@@ -49,6 +49,7 @@
       gridMajor: "rgba(148, 179, 214, 0.14)",
       gridMinor: "rgba(148, 179, 214, 0.055)",
       bg: "#121821",
+      mist: "#8fb9e2",
       patternInk: "rgba(216, 232, 255, 0.038)",
     },
     "minecraft:the_nether": {
@@ -58,6 +59,7 @@
       gridMajor: "rgba(249, 140, 88, 0.15)",
       gridMinor: "rgba(249, 140, 88, 0.055)",
       bg: "#1c1012",
+      mist: "#f47049",
       patternInk: "rgba(255, 200, 176, 0.04)",
     },
     "minecraft:the_end": {
@@ -67,6 +69,7 @@
       gridMajor: "rgba(186, 148, 255, 0.16)",
       gridMinor: "rgba(186, 148, 255, 0.055)",
       bg: "#141020",
+      mist: "#be93ff",
       patternInk: "rgba(224, 204, 255, 0.042)",
     },
   };
@@ -82,6 +85,7 @@
       gridMajor: "rgba(56, 189, 248, 0.15)",
       gridMinor: "rgba(148, 184, 214, 0.055)",
       bg: "#101920",
+      mist: "#84cbdc",
       patternInk: "rgba(200, 238, 255, 0.038)",
     };
   }
@@ -146,6 +150,16 @@
   const cursorZEl = document.getElementById("cursorZ");
   const cursorChunkEl = document.getElementById("cursorChunk");
   const cursorInspectEl = document.getElementById("cursorInspect");
+  const tileRetryEl = document.getElementById("tileRetry");
+  const unchartedValue = document.getElementById("unchartedValue");
+  const STYLE_KEY = "mcwebview_uncharted_style";
+  function prefersMist() {
+    try {
+      return localStorage.getItem(STYLE_KEY) !== "Classic";
+    } catch {
+      return true;
+    }
+  }
   const elevationLegendEl = document.getElementById("elevationLegend");
   const portalHintEl = document.getElementById("portalHint");
   const scaleBarEl = document.getElementById("scaleBar");
@@ -268,6 +282,7 @@
     showTerrain: true,
     showElevation: false,
     showGrid: true,
+    showMist: prefersMist(),
     showTrails: true,
     showPins: true,
     showDeaths: true,
@@ -2286,11 +2301,78 @@
     return pat;
   }
 
+  const MIST_SIZE = 256;
+
+  // Wrap each noise grid at its boundaries so cloud banks tile seamlessly.
+  function getMistPattern(ink) {
+    if (bedPatternCache.has(ink)) return bedPatternCache.get(ink);
+    const size = MIST_SIZE;
+    const tile = document.createElement("canvas");
+    tile.width = tile.height = size;
+    const paint = tile.getContext("2d");
+    const density = new Float32Array(size * size);
+    let seed = 181;
+    const smooth = t => t * t * (3 - 2 * t);
+    const mix = (a, b, t) => a + (b - a) * t;
+    for (const [cells, weight] of [[6, 0.48], [12, 0.28], [24, 0.16], [48, 0.08]]) {
+      const values = Float32Array.from({ length: cells * cells }, () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 4294967296;
+      });
+      for (let y = 0; y < size; y++) {
+        const v = y * cells / size;
+        const row = Math.floor(v) * cells;
+        const next = (row + cells) % values.length;
+        const fy = smooth(v % 1);
+        for (let x = 0; x < size; x++) {
+          const u = x * cells / size;
+          const left = Math.floor(u);
+          const right = (left + 1) % cells;
+          const fx = smooth(u % 1);
+          const top = mix(values[row + left], values[row + right], fx);
+          const bottom = mix(values[next + left], values[next + right], fx);
+          density[y * size + x] += weight * mix(top, bottom, fy);
+        }
+      }
+    }
+    paint.fillStyle = ink;
+    for (let i = 0; i < density.length; i++) {
+      // Stepped opacity gives the clouds a blocky, terraced silhouette.
+      paint.globalAlpha = Math.max(0, Math.floor((density[i] - 0.28) * 12)) * 0.035;
+      paint.fillRect(i % size, Math.floor(i / size), 1, 1);
+    }
+    const pattern = ctx.createPattern(tile, "repeat");
+    bedPatternCache.set(ink, pattern);
+    return pattern;
+  }
+
+  function drawMist(width, height, ink) {
+    const pattern = getMistPattern(ink);
+    if (!pattern) return;
+    const origin = worldToScreen(0, 0);
+    // Crossfade adjacent world scales as we zoom to keep individual pixels legible.
+    const level = Math.log2(state.camera.zoom);
+    const blend = level - Math.floor(level);
+    const pixel = 6 * 2 ** blend;
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    for (const [scale, opacity] of [[pixel, 1 - blend], [pixel / 2, blend]]) {
+      if (!opacity) continue;
+      const period = scale * MIST_SIZE;
+      pattern.setTransform(new DOMMatrix([scale, 0, 0, scale, origin.x % period, origin.y % period]));
+      ctx.globalAlpha = opacity;
+      ctx.fillStyle = pattern;
+      ctx.fillRect(0, 0, width, height);
+    }
+    ctx.restore();
+  }
+
   function drawDraftingBed(width, height, dimMeta) {
     ctx.fillStyle = dimMeta.bg;
     ctx.fillRect(0, 0, width, height);
 
-    const pat = getDraftingBedPattern(dimMeta.patternInk);
+    if (state.showMist) drawMist(width, height, dimMeta.mist);
+    const pat = state.showMist ? null : getDraftingBedPattern(dimMeta.patternInk);
     if (pat) {
       // Lock pattern phase to world coordinates so it glides naturally on pan
       const origin = worldToScreen(0, 0);
@@ -2365,9 +2447,8 @@
     if (state.showGrid) {
       drawGrid(width, height, dimMeta);
     }
-    if (state.showTerrain) {
-      drawTerrain(width, height, dpr);
-    }
+    const retrying = state.showTerrain && drawTerrain(width, height, dpr);
+    tileRetryEl.classList.toggle("hidden", !retrying);
     if (state.showDayNight) {
       drawDayNightTint(width, height);
     }
@@ -2568,35 +2649,46 @@
     const elev = state.showElevation;
     const cacheKey = elev ? `${dimId}|elev|${rx},${rz}` : `${dimId}|${rx},${rz}`;
     if (state.demoMode) {
-      let demoCanvas = state.demoTileCache.get(cacheKey);
-      if (!demoCanvas) {
-        demoCanvas = elev ? buildDemoElevationTile(dimId, rx, rz) : buildDemoTerrainTile(dimId, rx, rz);
-        state.demoTileCache.set(cacheKey, demoCanvas);
+      let tile = state.demoTileCache.get(cacheKey);
+      if (!tile) {
+        const img = elev ? buildDemoElevationTile(dimId, rx, rz) : buildDemoTerrainTile(dimId, rx, rz);
+        tile = { img, retryAt: 0 };
+        state.demoTileCache.set(cacheKey, tile);
       }
-      return demoCanvas;
+      return tile;
     }
 
     let entry = state.tileCache.get(cacheKey);
     if (!entry) {
-      entry = { img: null, pendingImg: null, revision: -1, loadingRev: -1 };
+      entry = { img: null, revision: -1, requestedRev: -1, pending: false, retryAt: 0 };
       state.tileCache.set(cacheKey, entry);
     }
 
-    if (entry.revision !== rev && entry.loadingRev !== rev) {
-      entry.loadingRev = rev;
+    if (entry.requestedRev !== rev) {
+      entry.requestedRev = rev;
+      entry.retryAt = 0;
+      entry.pending = false;
+    }
+    if (entry.revision !== rev && !entry.pending && performance.now() >= entry.retryAt) {
+      entry.pending = true;
       const img = new Image();
       img.onload = () => {
+        if (entry.requestedRev !== rev) return;
+        entry.pending = false;
         entry.img = img;
         entry.revision = rev;
+        entry.retryAt = 0;
       };
       img.onerror = () => {
-        entry.loadingRev = -1;
+        if (entry.requestedRev !== rev) return;
+        entry.pending = false;
+        entry.retryAt = performance.now() + 5000;
       };
       const layerParam = elev ? "&layer=elevation" : "";
       img.src = `/api/tiles?dim=${encodeURIComponent(dimId)}&rx=${rx}&rz=${rz}&v=${rev}${layerParam}`;
     }
 
-    return entry.img;
+    return entry;
   }
 
   function buildDemoElevationTile(dimId, rx, rz) {
@@ -2748,16 +2840,17 @@
 
     // Collect drawable tiles first so we avoid unnecessary offscreen clears
     const drawList = [];
+    let retrying = false;
     for (let rz = minRz; rz <= maxRz; rz++) {
       for (let rx = minRx; rx <= maxRx; rx++) {
         const rev = dimTiles[`${rx},${rz}`];
         if (rev === undefined) continue;
-        const tileDrawable = getOrFetchTile(state.activeDimension, rx, rz, rev);
-        if (!tileDrawable) continue;
-        drawList.push({ rx, rz, tileDrawable });
+        const tile = getOrFetchTile(state.activeDimension, rx, rz, rev);
+        if (tile.retryAt) retrying = true;
+        if (tile.img) drawList.push({ rx, rz, tileDrawable: tile.img });
       }
     }
-    if (drawList.length === 0) return;
+    if (drawList.length === 0) return retrying;
 
     // Resize reusable offscreen buffers only when viewport changes
     const cw = Math.max(1, Math.floor(width * dpr));
@@ -2791,6 +2884,14 @@
     haloCtx.clearRect(0, 0, hw, hh);
     haloCtx.imageSmoothingEnabled = true;
     haloCtx.drawImage(terrainCanvas, 0, 0, cw, ch, 0, 0, hw, hh);
+    if (state.showMist) {
+      haloCtx.save();
+      haloCtx.globalCompositeOperation = "source-atop";
+      haloCtx.globalAlpha = 0.7;
+      haloCtx.fillStyle = getDimMeta(state.activeDimension).mist;
+      haloCtx.fillRect(0, 0, hw, hh);
+      haloCtx.restore();
+    }
 
     // 3. Paint soft darkened halo BEHIND crisp terrain with uniform multi-directional bleed
     const spread = Math.max(4, Math.min(13, 5 + state.camera.zoom * 3.2));
@@ -2812,6 +2913,7 @@
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(terrainCanvas, 0, 0, cw, ch, 0, 0, width, height);
     ctx.restore();
+    return retrying;
   }
 
   function drawDayNightTint(width, height) {
@@ -4295,6 +4397,15 @@
   toggleTrailsBtn.addEventListener("click", () => {
     state.showTrails = !state.showTrails;
     syncLayerButton(toggleTrailsBtn, state.showTrails);
+  });
+
+  unchartedValue.textContent = state.showMist ? "Mist" : "Classic";
+  document.getElementById("unchartedStyle").addEventListener("click", () => {
+    state.showMist = !state.showMist;
+    unchartedValue.textContent = state.showMist ? "Mist" : "Classic";
+    try {
+      localStorage.setItem(STYLE_KEY, unchartedValue.textContent);
+    } catch { /* Keep the current session preference. */ }
   });
 
   toggleGridBtn.addEventListener("click", () => {
