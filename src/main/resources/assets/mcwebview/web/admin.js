@@ -64,6 +64,10 @@
     unlocked: false,
     pollTimer: null,
     pollInFlight: false,
+    session: 0,
+    view: "overview",
+    experiments: null,
+    saving: false,
     metrics: null,
     players: [],
     selectedChunkDim: "minecraft:overworld",
@@ -324,6 +328,111 @@
     return { metrics, players };
   }
 
+  const el = id => document.getElementById(id);
+  const nav = dashboardEl.querySelectorAll(".ops-nav button");
+  const demoExperiments = { enabled: [], changes: [], revision: 0 };
+
+  function selectView(view) {
+    state.view = view;
+    for (const button of nav) {
+      if (button.dataset.view === view) {
+        button.setAttribute("aria-current", "page");
+        el("opsTitle").textContent = button.textContent;
+      } else button.removeAttribute("aria-current");
+    }
+    for (const panel of dashboardEl.querySelectorAll("[data-views]")) {
+      panel.classList.toggle("hidden", !panel.dataset.views.split(" ").includes(view));
+    }
+    clearResetConfirm();
+    if (state.metrics) renderAll();
+  }
+
+  dashboardEl.querySelectorAll("[data-view]").forEach(button => {
+    button.addEventListener("click", () => selectView(button.dataset.view));
+  });
+
+  function renderExperiments() {
+    const settings = state.experiments;
+    const active = settings?.enabled.includes("tickBudget") ?? false;
+    const toggle = el("budgetToggle");
+    toggle.disabled = !settings || state.saving;
+    toggle.setAttribute("aria-checked", String(active));
+    toggle.textContent = !settings ? "Unavailable" : active ? "On" : "Off";
+    el("disableExperiments").disabled = state.saving || !settings?.enabled.length;
+    el("experimentSummary").textContent = settings ? settings.enabled.length + " enabled" : "Unavailable";
+    el("budgetCard").classList.toggle("hidden", !active);
+    if (active && state.view === "performance") {
+      const values = state.metrics.history.map(s => s.mspt).filter(Number.isFinite).sort((a,b) => a-b);
+      const count = values.length;
+      el("budgetSummary").textContent = count
+        ? `${values.filter(v => v > 50).length} of ${count} samples over 50 ms · 95th percentile ${values[Math.ceil(count * 0.95) - 1].toFixed(1)} ms · Peak ${values[count - 1].toFixed(1)} ms`
+        : "Waiting for samples…";
+    }
+    if (state.view !== "experiments") return;
+    const history = el("experimentHistory");
+    history.replaceChildren();
+    if (!settings?.changes.length) {
+      history.textContent = settings ? "No changes yet." : "Settings unavailable. Check the server log.";
+    } else for (const change of settings.changes) {
+      const row = document.createElement("li");
+      const name = change.id === "tickBudget" ? "Tick budget" : change.id;
+      row.textContent = name + (change.enabled ? " enabled" : " disabled");
+      const time = document.createElement("time");
+      time.textContent = new Date(change.ts).toLocaleString();
+      row.append(time);
+      history.append(row);
+    }
+  }
+
+  async function changeExperiment(id, enabled) {
+    if (!state.unlocked || !state.experiments || state.saving) return;
+    const session = state.session;
+    const feedback = el("experimentFeedback");
+    state.saving = true;
+    feedback.textContent = "Saving…";
+    feedback.classList.remove("error");
+    renderExperiments();
+    try {
+      if (state.demoMode) {
+        demoExperiments.enabled = enabled ? ["tickBudget"] : [];
+        demoExperiments.changes.unshift({ ts: Date.now(), id: "tickBudget", enabled });
+        demoExperiments.changes.splice(20);
+      } else {
+        const res = await adminFetch("/api/admin/experiments", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id, enabled }),
+        });
+        const data = await res.json();
+        if (session !== state.session) return;
+        if (!res.ok) throw new Error(data.error || "Could not save settings.");
+        if (data.revision >= state.experiments.revision) state.experiments = data;
+      }
+      feedback.textContent = state.demoMode ? "Demo only · Server unchanged." : "Saved for all admins.";
+    } catch (error) {
+      if (session !== state.session) return;
+      feedback.textContent = error.message;
+      feedback.classList.add("error");
+    } finally {
+      if (session === state.session) {
+        state.saving = false;
+        renderExperiments();
+      }
+    }
+  }
+  el("budgetToggle").addEventListener("click", () => changeExperiment("tickBudget", !state.experiments.enabled.includes("tickBudget")));
+  el("disableExperiments").addEventListener("click", () => changeExperiment("all", false));
+
+  function resetSession() {
+    state.session++;
+    state.experiments = null;
+    state.metrics = null;
+    state.pollInFlight = state.saving = false;
+    el("experimentFeedback").textContent = "";
+    el("discordFeedback").textContent = "";
+    setRenderFeedback("");
+    selectView("overview");
+  }
+
   // API Fetching
   async function adminFetch(url, options = {}) {
     const headers = Object.assign({}, options.headers || {});
@@ -336,6 +445,8 @@
   async function pollAdmin() {
     if (state.demoMode) {
       const demo = generateDemoData();
+      state.experiments = demoExperiments;
+      state.receivedAt = Date.now();
       state.metrics = demo.metrics;
       state.players = demo.players;
       showDashboard();
@@ -344,21 +455,24 @@
     }
     if (!state.token || state.pollInFlight) return;
 
+    const session = state.session;
+    const priorSettings = state.experiments;
     state.pollInFlight = true;
     try {
       const [mRes, pRes] = await Promise.all([
         adminFetch("/api/admin/metrics"),
         adminFetch("/api/admin/players"),
       ]);
+      if (session !== state.session) return;
 
       if (mRes.status === 503 || pRes.status === 503) {
         const body = await (mRes.status === 503 ? mRes : pRes).json().catch(() => ({}));
-        showGate(body.error || "Set adminToken in config/mcwebview.json to enable /admin.");
+        if (session === state.session) showGate(body.error || "Set adminToken in config/mcwebview.json to enable /admin.");
         return;
       }
       if (mRes.status === 401 || pRes.status === 401) {
         const body = await (mRes.status === 401 ? mRes : pRes).json().catch(() => ({}));
-        showGate(body.error || "Invalid or missing X-Admin-Token.");
+        if (session === state.session) showGate(body.error || "Invalid or missing X-Admin-Token.");
         return;
       }
       if (!mRes.ok || !pRes.ok) {
@@ -368,33 +482,52 @@
 
       const metrics = await mRes.json();
       const playersRaw = await pRes.json();
+      if (session !== state.session) return;
+      state.receivedAt = Date.now();
+      if (priorSettings === state.experiments) state.experiments = metrics.experiments;
       state.metrics = metrics;
       state.players = Array.isArray(playersRaw) ? playersRaw : (playersRaw.players || []);
       showDashboard();
       renderAll();
     } catch {
+      if (session !== state.session) return;
       if (!state.unlocked) {
         showGate("Cannot reach server. Check connection or try Demo Preview.");
       } else {
         setConnState("offline", "OFFLINE");
       }
     } finally {
-      state.pollInFlight = false;
+      if (session === state.session) state.pollInFlight = false;
     }
   }
 
   // Rendering
   function renderAll() {
     if (!state.metrics) return;
-    updatedEl.textContent = `Updated ${new Date().toLocaleTimeString()}`;
-    renderMetricCards(state.metrics);
+    updatedEl.textContent = `Updated ${new Date(state.receivedAt).toLocaleTimeString()}`;
+    el("demoNotice").classList.toggle("hidden", !state.demoMode);
+    el("onlineSummary").textContent = state.players.length;
+    el("queueSummary").textContent = state.metrics.render?.enabled === false ? "Disabled" : (state.metrics.render?.queuedChunks || 0).toLocaleString() + " chunks";
+    updateFreshness();
+    renderExperiments();
+    if (["overview", "performance"].includes(state.view)) renderMetricCards(state.metrics);
     syncDimensionSelects(state.metrics);
-    renderChunkHeatmap();
+    if (state.view === "performance") renderChunkHeatmap();
     renderTerrainStats(state.metrics.render || {});
     discordStatusBadgeEl.textContent = state.metrics.discordConfigured ? "Configured" : "Not configured";
     testDiscordBtn.disabled = !state.demoMode && !state.metrics.discordConfigured;
-    renderPlayersTable(state.players || []);
+    if (state.view === "players") renderPlayersTable(state.players || []);
   }
+
+  function updateFreshness() {
+    if (!state.metrics || !state.unlocked) return;
+    const sample = state.metrics.current?.ts;
+    const lag = Math.max(0, (state.metrics.serverTime || state.receivedAt) - sample);
+    const seconds = Math.floor((Date.now() - state.receivedAt + lag) / 1000);
+    el("sampleAge").textContent = sample ? `Last sample ${seconds}s ago` : "Waiting for samples";
+    el("sampleAge").classList.toggle("stale", seconds > 15);
+  }
+  setInterval(updateFreshness, 1000);
 
   function renderMetricCards(metrics) {
     const history = Array.isArray(metrics.history) ? metrics.history : [];
@@ -707,12 +840,14 @@
   });
 
   function toggleDemo(force) {
+    resetSession();
     state.demoMode = typeof force === "boolean" ? force : !state.demoMode;
     state.failedAvatars.clear();
     state.lastPlayersSig = "";
     if (state.demoMode) {
       pollAdmin();
     } else if (state.token) {
+      showGate("");
       pollAdmin();
     } else {
       showGate("");
@@ -723,6 +858,7 @@
   gateDemoBtn.addEventListener("click", () => toggleDemo(true));
 
   logoutBtn.addEventListener("click", () => {
+    resetSession();
     state.token = "";
     state.failedAvatars.clear();
     state.lastPlayersSig = "";
@@ -907,9 +1043,14 @@
     });
   }
 
+  function setDiscordFeedback(message, error) {
+    el("discordFeedback").textContent = message;
+    el("discordFeedback").classList.toggle("error", error);
+  }
+
   testDiscordBtn.addEventListener("click", async () => {
     if (state.demoMode) {
-      setRenderFeedback("Demo: test Discord embed simulated.", false);
+      setDiscordFeedback("Demo test simulated. No message sent.", false);
       return;
     }
     testDiscordBtn.disabled = true;
@@ -917,12 +1058,12 @@
       const res = await adminFetch("/api/admin/discord/test", { method: "POST" });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setRenderFeedback(body.error || `Discord test failed (HTTP ${res.status}).`, true);
+        setDiscordFeedback(body.error || `Discord test failed (HTTP ${res.status}).`, true);
         return;
       }
-      setRenderFeedback("Queued test embed to Discord webhook.", false);
+      setDiscordFeedback("Queued test embed to Discord webhook.", false);
     } catch {
-      setRenderFeedback("Network error while sending Discord test.", true);
+      setDiscordFeedback("Network error while sending Discord test.", true);
     } finally {
       testDiscordBtn.disabled = !state.demoMode && !state.metrics?.discordConfigured;
     }

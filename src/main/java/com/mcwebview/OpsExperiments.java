@@ -1,0 +1,65 @@
+package com.mcwebview;
+
+import com.google.gson.Gson;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/** Server-wide settings. Only registered names and timestamps enter the change log. */
+final class OpsExperiments {
+    private static final Gson GSON = new Gson();
+    private static final Set<String> REGISTERED = Set.of("tickBudget");
+    private static final int LIMIT = 20;
+    record Change(long ts, String id, boolean enabled) {}
+    record Snapshot(Set<String> enabled, List<Change> changes, long revision) {}
+
+    private final Path file;
+    private volatile Snapshot current = new Snapshot(Set.of(), List.of(), 0);
+
+    OpsExperiments(Path file) throws IOException {
+        this.file = file;
+        if (Files.notExists(file)) return;
+        try {
+            Snapshot saved = GSON.fromJson(Files.readString(file), Snapshot.class);
+            if (!REGISTERED.containsAll(saved.enabled())) throw new IOException("Unknown experiment");
+            List<Change> changes = saved.changes().stream()
+                .filter(c -> REGISTERED.contains(c.id())).limit(LIMIT).toList();
+            current = new Snapshot(Set.copyOf(saved.enabled()), changes, saved.revision());
+        } catch (RuntimeException ex) {
+            throw new IOException("Invalid experiment settings", ex);
+        }
+    }
+
+    Snapshot snapshot() {
+        return current;
+    }
+
+    synchronized Snapshot update(String id, boolean enabled) throws IOException {
+        boolean all = "all".equals(id) && !enabled;
+        if (!all && !REGISTERED.contains(id)) throw new IllegalArgumentException("Unknown experiment");
+        var active = new HashSet<>(current.enabled());
+        var changes = new ArrayList<>(current.changes());
+        for (String key : all ? REGISTERED : Set.of(id)) {
+            if (enabled ? active.add(key) : active.remove(key)) {
+                changes.add(0, new Change(System.currentTimeMillis(), key, enabled));
+            }
+        }
+        if (active.equals(current.enabled())) return current;
+        Snapshot next = new Snapshot(Set.copyOf(active), changes.stream().limit(LIMIT).toList(),
+            current.revision() + 1);
+        Path temp = Files.createTempFile(file.getParent(), "mcwebview-experiments", ".tmp");
+        try {
+            Files.writeString(temp, GSON.toJson(next));
+            Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            current = next;
+            return next;
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+}

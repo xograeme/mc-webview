@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v1.8.1</span>
+          <span class="version-badge">v1.8.2</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -56,7 +56,19 @@
     </section>
 
     <div id="adminDashboard" class="hidden">
-      <section class="ops-grid" aria-label="Server performance metrics">
+      <nav class="ops-nav" aria-label="Server Ops">
+        <button type="button" data-view="overview" aria-current="page">Overview</button>
+        <button type="button" data-view="performance">Performance</button>
+        <button type="button" data-view="players">Players</button>
+        <button type="button" data-view="rendering">Rendering</button>
+        <button type="button" data-view="experiments">Experiments</button>
+      </nav>
+      <div id="demoNotice" class="hidden">Simulated data · Changes in Demo Preview stay in this tab.</div>
+      <div class="ops-heading">
+        <h2 id="opsTitle">Overview</h2>
+        <span id="sampleAge"></span>
+      </div>
+      <section class="ops-grid" data-views="overview performance" aria-label="Server performance metrics">
         <article class="metric-card">
           <div class="metric-card-head">
             <span class="metric-card-title">TPS</span>
@@ -94,7 +106,31 @@
         </article>
       </section>
 
-      <section class="ops-split">
+      <section class="ops-split" data-views="overview">
+        <article class="ops-card">
+          <h2 class="ops-card-title">Server activity</h2>
+          <div class="ops-links">
+            <button type="button" data-view="players">Online players <strong id="onlineSummary"></strong></button>
+            <button type="button" data-view="rendering">Render queue <strong id="queueSummary"></strong></button>
+            <button type="button" data-view="experiments">Experiments <strong id="experimentSummary"></strong></button>
+          </div>
+        </article>
+        <article class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Discord webhook</h2>
+            <span id="discordStatusBadge" class="version-badge">Not configured</span>
+          </div>
+          <p>Send a test message to the configured Discord channel.</p>
+          <button id="testDiscordBtn" class="action-btn" type="button">Send Test Embed</button>
+          <div id="discordFeedback" class="ops-feedback" role="status"></div>
+        </article>
+      </section>
+
+      <section class="hidden" data-views="performance">
+        <article id="budgetCard" class="ops-card hidden">
+          <h2 class="ops-card-title">Tick budget · Last 10 minutes</h2>
+          <p id="budgetSummary"></p>
+        </article>
         <article class="ops-card">
           <div class="ops-card-head">
             <h2 class="ops-card-title">Loaded-Chunk Heatmap</h2>
@@ -109,6 +145,8 @@
           </div>
         </article>
 
+      </section>
+      <section class="hidden" data-views="rendering">
         <article class="ops-card">
           <div class="ops-card-head">
             <h2 class="ops-card-title">Terrain Render Controls</h2>
@@ -155,14 +193,10 @@
               <span id="statRendered" class="render-stat-val">0</span>
             </div>
           </div>
-          <div class="ops-card-head" style="margin-top:12px">
-            <span class="ops-card-title" style="font-size:12px">Discord Webhook <span id="discordStatusBadge" class="version-badge">Not configured</span></span>
-            <button id="testDiscordBtn" class="action-btn" type="button">Send Test Embed</button>
-          </div>
         </article>
       </section>
 
-      <section class="ops-card" aria-label="Online player inspection">
+      <section class="ops-card hidden" data-views="players" aria-label="Online player inspection">
         <div class="ops-card-head">
           <h2 class="ops-card-title">Player Inspection</h2>
           <span id="adminPlayerCount" class="version-badge">0 online</span>
@@ -186,6 +220,29 @@
             </tbody>
           </table>
         </div>
+      </section>
+      <section class="ops-split hidden" data-views="experiments">
+        <article class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Tick budget summary</h2>
+            <button id="budgetToggle" class="ops-switch" type="button" role="switch" aria-label="Tick budget summary" aria-checked="false" disabled>Off</button>
+          </div>
+          <p>See peak MSPT, the 95th percentile and how often samples exceed the 50 ms tick budget in Performance.</p>
+          <dl class="ops-details">
+            <dt>Cost</dt><dd>Low · Calculated in the browser</dd>
+            <dt>Retention</dt><dd>Uses existing 10-minute history</dd>
+            <dt>Dependencies</dt><dd>No other experiments</dd>
+            <dt>Restart</dt><dd>None</dd>
+          </dl>
+          <button type="button" class="action-btn" data-view="performance">View performance</button>
+          <button id="disableExperiments" class="action-btn danger" type="button" disabled>Disable all experiments</button>
+          <div id="experimentFeedback" class="ops-feedback" role="status"></div>
+        </article>
+        <article class="ops-card">
+          <h2 class="ops-card-title">Recent changes</h2>
+          <p>Last 20 changes across all admins</p>
+          <ol id="experimentHistory"></ol>
+        </article>
       </section>
     </div>
   </main>

@@ -26,6 +26,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Map;
@@ -51,6 +52,7 @@ public final class WebViewHttpServer {
     private HttpServer server;
     private ExecutorService executor;
     private WebViewConfig activeConfig;
+    private OpsExperiments experiments;
     private volatile MinecraftServer minecraftServer;
 
     private record StaticAsset(byte[] bytes, String contentType) {}
@@ -124,9 +126,19 @@ public final class WebViewHttpServer {
         }
     }
 
-    public synchronized void start(WebViewConfig config) throws IOException {
+    public void start(WebViewConfig config) throws IOException {
+        start(config, McWebViewMod.getConfigPath().resolveSibling("mcwebview-experiments.json"));
+    }
+
+    synchronized void start(WebViewConfig config, Path experimentFile) throws IOException {
         stop();
         this.activeConfig = config;
+        try {
+            experiments = new OpsExperiments(experimentFile);
+        } catch (IOException ex) {
+            experiments = null;
+            LOGGER.warn("Experiment settings unavailable. Experiments disabled until reload.", ex);
+        }
 
         InetSocketAddress bindAddress = new InetSocketAddress(config.host, config.port);
         HttpServer httpServer = HttpServer.create(bindAddress, 64);
@@ -138,6 +150,7 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/pins", this::handleApiPins);
         httpServer.createContext("/api/admin/metrics", this::handleApiAdminMetrics);
         httpServer.createContext("/api/admin/players", this::handleApiAdminPlayers);
+        httpServer.createContext("/api/admin/experiments", this::handleApiAdminExperiments);
         httpServer.createContext("/api/admin/render", this::handleApiAdminRender);
         httpServer.createContext("/api/admin/discord/test", this::handleApiAdminDiscordTest);
         httpServer.createContext("/", this::handleStatic);
@@ -175,7 +188,7 @@ public final class WebViewHttpServer {
         if (activeConfig == null) {
             return "not started";
         }
-        return "http://" + activeConfig.host + ":" + activeConfig.port;
+        return "http://" + activeConfig.host + ":" + (server == null ? activeConfig.port : server.getAddress().getPort());
     }
 
     private void handleApiStatus(HttpExchange exchange) throws IOException {
@@ -407,6 +420,8 @@ public final class WebViewHttpServer {
             JsonObject payload = opsTracker != null
                 ? opsTracker.getMetricsJson(tileManager, activeConfig, dim)
                 : new ServerOpsTracker().getMetricsJson(tileManager, activeConfig, dim);
+            if (experiments != null) payload.add("experiments", GSON.toJsonTree(experiments.snapshot()));
+            payload.addProperty("serverTime", System.currentTimeMillis());
 
             if ("HEAD".equalsIgnoreCase(method)) {
                 Headers headers = exchange.getResponseHeaders();
@@ -418,6 +433,48 @@ public final class WebViewHttpServer {
             sendJson(exchange, 200, GSON.toJson(payload));
         } finally {
             exchange.close();
+        }
+    }
+
+    private void handleApiAdminExperiments(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equals(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!requireAdmin(exchange)) return;
+            if (experiments == null) {
+                sendJsonError(exchange, 503, "Experiment settings unavailable");
+                return;
+            }
+            if ("GET".equals(method)) {
+                sendJson(exchange, 200, GSON.toJson(experiments.snapshot()));
+                return;
+            }
+            if (!"POST".equals(method)) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            JsonObject body = readJsonObjectBody(exchange);
+            if (body == null) return;
+            if (!body.has("id") || !body.get("id").isJsonPrimitive() || !body.getAsJsonPrimitive("id").isString()
+                || !body.has("enabled") || !body.get("enabled").isJsonPrimitive() || !body.getAsJsonPrimitive("enabled").isBoolean()) {
+                sendJsonError(exchange, 400, "Expected a string id and boolean enabled");
+                return;
+            }
+            OpsExperiments.Snapshot result;
+            try {
+                result = experiments.update(body.get("id").getAsString(), body.get("enabled").getAsBoolean());
+            } catch (IllegalArgumentException ex) {
+                sendJsonError(exchange, 400, "Unknown experiment or invalid action");
+                return;
+            } catch (IOException ex) {
+                sendJsonError(exchange, 500, "Could not save experiment settings");
+                return;
+            }
+            sendJson(exchange, 200, GSON.toJson(result));
         }
     }
 

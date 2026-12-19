@@ -536,7 +536,7 @@ public final class McWebViewMod implements ModInitializer {
         return (motd != null && !motd.isBlank()) ? motd : "Minecraft Server";
     }
 
-    private static Path getConfigPath() {
+    static Path getConfigPath() {
         return FabricLoader.getInstance().getConfigDir().resolve("mcwebview.json");
     }
 }
