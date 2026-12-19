@@ -57,9 +57,12 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.regex.Matcher;
@@ -127,6 +130,7 @@ public final class TerrainTileManager {
         WEATHER_DOWNFALL_FIELD = downfallField;
     }
     private static final Pattern REGION_FILE_PATTERN = Pattern.compile("^r\\.(-?\\d+)\\.(-?\\d+)\\.png$");
+    private static final Pattern CACHE_FILE_PATTERN = Pattern.compile("^[rem]\\.(-?\\d+)\\.(-?\\d+)\\.(png|dat)$");
     private static final Pattern MCA_FILE_PATTERN = Pattern.compile("^r\\.(-?\\d+)\\.(-?\\d+)\\.mca$");
 
     public record InspectResult(int x, int z, Integer y, String biome) {}
@@ -489,6 +493,89 @@ public final class TerrainTileManager {
         renderBatchTotal.set(0);
         renderBatchDone.set(0);
         return count;
+    }
+
+    /**
+     * Deletes cached tile/elevation/meta files for one dimension and clears matching in-memory caches.
+     */
+    public int clearDimensionTiles(String dimId) {
+        Path root = this.tilesRootDir;
+        if (root == null || dimId == null || dimId.isBlank()) {
+            return 0;
+        }
+        String trimmed = dimId.trim();
+        if (".".equals(trimmed) || "..".equals(trimmed)) {
+            return 0;
+        }
+        String safeDim = sanitizeDimId(trimmed);
+        if (safeDim.isEmpty() || ".".equals(safeDim) || "..".equals(safeDim)) {
+            return 0;
+        }
+        Path normRoot = root.toAbsolutePath().normalize();
+        Path dimDir = normRoot.resolve(safeDim).normalize();
+        if (!dimDir.startsWith(normRoot) || dimDir.equals(normRoot)) {
+            return 0;
+        }
+
+        tileRevisions.remove(trimmed);
+        synchronized (pngCache) {
+            pngCache.keySet().removeIf(k -> k.dimId.equals(trimmed));
+        }
+        synchronized (elevationPngCache) {
+            elevationPngCache.keySet().removeIf(k -> k.dimId.equals(trimmed));
+        }
+        synchronized (inspectMetaCache) {
+            inspectMetaCache.keySet().removeIf(k -> k.dimId.equals(trimmed));
+        }
+        inspectRegions.keySet().removeIf(k -> k.dimId.equals(trimmed));
+
+        java.util.concurrent.Callable<Integer> purgeTask = () -> {
+            openRegions.entrySet().removeIf(entry -> {
+                if (entry.getKey().dimId.equals(trimmed)) {
+                    entry.getValue().dirty = false;
+                    return true;
+                }
+                return false;
+            });
+            int deleted = 0;
+            if (Files.isDirectory(dimDir)) {
+                try (Stream<Path> files = Files.list(dimDir)) {
+                    List<Path> toDelete = files
+                        .filter(Files::isRegularFile)
+                        .filter(p -> CACHE_FILE_PATTERN.matcher(p.getFileName().toString()).matches())
+                        .toList();
+                    for (Path file : toDelete) {
+                        if (Files.deleteIfExists(file)) {
+                            deleted++;
+                        }
+                    }
+                } catch (IOException e) {
+                    LOGGER.warn("Failed clearing cached tiles in {}", dimDir, e);
+                }
+            }
+            return deleted;
+        };
+
+        ExecutorService exec = this.worker;
+        if (exec != null && !exec.isShutdown()) {
+            try {
+                Future<Integer> fut = exec.submit(purgeTask);
+                return fut.get(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                LOGGER.warn("Interrupted clearing cached tiles for {}", trimmed);
+                return 0;
+            } catch (ExecutionException | TimeoutException e) {
+                LOGGER.warn("Timed out or failed clearing cached tiles for {}", trimmed, e);
+                return 0;
+            }
+        }
+        try {
+            return purgeTask.call();
+        } catch (Exception e) {
+            LOGGER.warn("Failed clearing cached tiles for {}", trimmed, e);
+            return 0;
+        }
     }
 
     private boolean enqueueChunk(String dimId, int cx, int cz, boolean loadExistingFromDisk) {

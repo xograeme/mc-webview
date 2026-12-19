@@ -480,7 +480,7 @@ public final class WebViewHttpServer {
                 return;
             }
             if (action == null || action.isBlank()) {
-                sendJsonError(exchange, 400, "Field 'action' is required ('start', 'world', or 'stop')");
+                sendJsonError(exchange, 400, "Field 'action' is required ('start', 'world', 'reset', or 'stop')");
                 return;
             }
 
@@ -585,7 +585,49 @@ public final class WebViewHttpServer {
                 return;
             }
 
-            sendJsonError(exchange, 400, "Invalid action; expected 'start', 'world', or 'stop'");
+            if ("reset".equalsIgnoreCase(action)) {
+                if (tileManager == null || activeConfig == null || !activeConfig.enableTerrain) {
+                    sendJsonError(exchange, 400, "Terrain rendering is disabled");
+                    return;
+                }
+                MinecraftServer mcServer = this.minecraftServer;
+                if (mcServer == null) {
+                    sendJsonError(exchange, 503, "Minecraft server not ready");
+                    return;
+                }
+                String dimension;
+                try {
+                    String dimRaw = getOptionalString(body, "dimension");
+                    dimension = (dimRaw == null || dimRaw.isBlank()) ? "minecraft:overworld" : dimRaw.trim();
+                } catch (IllegalArgumentException e) {
+                    sendJsonError(exchange, 400, e.getMessage());
+                    return;
+                }
+
+                Identifier dimId = Identifier.tryParse(dimension);
+                if (dimId == null) {
+                    sendJsonError(exchange, 400, "Invalid dimension identifier");
+                    return;
+                }
+                ServerWorld world = mcServer.getWorld(RegistryKey.of(RegistryKeys.WORLD, dimId));
+                if (world == null) {
+                    sendJsonError(exchange, 404, "Dimension not found: " + dimension);
+                    return;
+                }
+
+                tileManager.clearQueue();
+                int deleted = tileManager.clearDimensionTiles(dimension);
+                mcServer.execute(() -> tileManager.enqueueWorldScan(world));
+
+                JsonObject res = new JsonObject();
+                res.addProperty("status", "reset");
+                res.addProperty("dimension", dimension);
+                res.addProperty("deletedFiles", deleted);
+                sendJson(exchange, 200, GSON.toJson(res));
+                return;
+            }
+
+            sendJsonError(exchange, 400, "Invalid action; expected 'start', 'world', 'reset', or 'stop'");
         } finally {
             exchange.close();
         }

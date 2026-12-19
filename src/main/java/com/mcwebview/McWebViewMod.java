@@ -244,6 +244,7 @@ public final class McWebViewMod implements ModInitializer {
                 .then(CommandManager.literal("render")
                     .executes(ctx -> startRadiusRender(ctx.getSource(), 16))
                     .then(CommandManager.literal("world").executes(ctx -> startWorldRender(ctx.getSource())))
+                    .then(CommandManager.literal("reset").executes(ctx -> startResetRender(ctx.getSource())))
                     .then(CommandManager.literal("stop").executes(ctx -> {
                         int cleared = tileManager.clearQueue();
                         ctx.getSource().sendFeedback(
@@ -458,6 +459,26 @@ public final class McWebViewMod implements ModInitializer {
         source.sendFeedback(
             () -> Text.literal(
                 "Discovered and queued " + queued + " already-generated chunks in " + dimId + " from region/*.mca files."
+            ),
+            true
+        );
+        return 1;
+    }
+
+    private int startResetRender(ServerCommandSource source) {
+        if (!config.enableTerrain) {
+            source.sendError(Text.literal("Terrain rendering is disabled in config/mcwebview.json."));
+            return 0;
+        }
+        ServerWorld world = source.getWorld();
+        String dimId = world.getRegistryKey().getValue().toString();
+        tileManager.clearQueue();
+        int deleted = tileManager.clearDimensionTiles(dimId);
+        int queued = tileManager.enqueueWorldScan(world);
+        source.sendFeedback(
+            () -> Text.literal(
+                "Cleared " + deleted + " cached tile files in " + dimId
+                    + " and queued " + queued + " already-generated chunks for fresh rendering."
             ),
             true
         );

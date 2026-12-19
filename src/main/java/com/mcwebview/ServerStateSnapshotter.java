@@ -10,15 +10,30 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 public final class ServerStateSnapshotter {
     private static final Gson GSON = new GsonBuilder().create();
     private static final Pattern FORMATTING_CODES = Pattern.compile("§[0-9a-fk-orA-FK-OR]");
+    static final int TRAIL_MAX_POINTS = 45;
+    private static final double TRAIL_MIN_STEP_SQ = 2.5 * 2.5;
+    private static final double TRAIL_JUMP_DIST_SQ = 120.0 * 120.0;
+
+    private static final class PlayerTrail {
+        String dimension;
+        final ArrayDeque<double[]> points = new ArrayDeque<>(TRAIL_MAX_POINTS);
+    }
+
+    private final Map<String, PlayerTrail> trailsByUuid = new HashMap<>();
 
     private final AtomicReference<byte[]> latestJsonBytes = new AtomicReference<>(
         "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"voiceChatAvailable\":false,\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0,\"renderTotal\":0,\"renderDone\":0},\"pins\":[],\"pinsEnabled\":true,\"activityEnabled\":true,\"activity\":[],\"leaderboards\":{\"playtime\":[],\"distance\":[],\"deaths\":[]},\"updatedAt\":0}".getBytes(StandardCharsets.UTF_8)
@@ -98,12 +113,15 @@ public final class ServerStateSnapshotter {
         playerList.sort(Comparator.comparing(p -> p.getName().getString().toLowerCase()));
 
         JsonArray playersArr = new JsonArray();
+        Set<String> onlineUuids = new HashSet<>();
         for (ServerPlayerEntity player : playerList) {
             if (!config.showSpectators && player.isSpectator()) {
                 continue;
             }
             JsonObject pObj = new JsonObject();
             String uuidStr = player.getUuidAsString();
+            onlineUuids.add(uuidStr);
+            String playerDim = player.getEntityWorld().getRegistryKey().getValue().toString();
             pObj.addProperty("name", player.getName().getString());
             pObj.addProperty("uuid", uuidStr);
             if (avatarManager != null) {
@@ -113,11 +131,16 @@ public final class ServerStateSnapshotter {
                     pObj.addProperty("avatarRev", avatarRev);
                 }
             }
-            pObj.addProperty("x", round1(player.getX()));
-            pObj.addProperty("y", round1(player.getY()));
-            pObj.addProperty("z", round1(player.getZ()));
+            double px = round1(player.getX());
+            double py = round1(player.getY());
+            double pz = round1(player.getZ());
+            pObj.addProperty("x", px);
+            pObj.addProperty("y", py);
+            pObj.addProperty("z", pz);
             pObj.addProperty("yaw", round1(player.getYaw()));
-            pObj.addProperty("dimension", player.getEntityWorld().getRegistryKey().getValue().toString());
+            pObj.addProperty("dimension", playerDim);
+            recordTrailPoint(uuidStr, playerDim, px, pz);
+            pObj.add("trail", buildTrailJson(uuidStr));
             if (config.showHealth) {
                 pObj.addProperty("health", round1(player.getHealth()));
                 pObj.addProperty("maxHealth", round1(player.getMaxHealth()));
@@ -137,6 +160,7 @@ public final class ServerStateSnapshotter {
             }
             playersArr.add(pObj);
         }
+        pruneTrails(onlineUuids);
 
         root.addProperty("serverName", serverName);
         root.addProperty("version", server.getVersion());
@@ -198,6 +222,64 @@ public final class ServerStateSnapshotter {
 
     public String getLatestJson() {
         return new String(latestJsonBytes.get(), StandardCharsets.UTF_8);
+    }
+
+    void recordTrailPoint(String uuid, String dimension, double x, double z) {
+        if (uuid == null || uuid.isBlank() || dimension == null || dimension.isBlank()) {
+            return;
+        }
+        if (!Double.isFinite(x) || !Double.isFinite(z)) {
+            return;
+        }
+        double rx = round1(x);
+        double rz = round1(z);
+        PlayerTrail trail = trailsByUuid.computeIfAbsent(uuid, k -> new PlayerTrail());
+        if (!dimension.equals(trail.dimension)) {
+            trail.dimension = dimension;
+            trail.points.clear();
+            trail.points.addLast(new double[]{rx, rz});
+            return;
+        }
+        double[] last = trail.points.peekLast();
+        if (last == null) {
+            trail.points.addLast(new double[]{rx, rz});
+            return;
+        }
+        double dx = rx - last[0];
+        double dz = rz - last[1];
+        double distSq = dx * dx + dz * dz;
+        if (distSq > TRAIL_JUMP_DIST_SQ) {
+            trail.points.clear();
+            trail.points.addLast(new double[]{rx, rz});
+        } else if (distSq >= TRAIL_MIN_STEP_SQ) {
+            trail.points.addLast(new double[]{rx, rz});
+            while (trail.points.size() > TRAIL_MAX_POINTS) {
+                trail.points.pollFirst();
+            }
+        }
+    }
+
+    void pruneTrails(Set<String> onlineUuids) {
+        trailsByUuid.keySet().retainAll(onlineUuids);
+    }
+
+    JsonArray buildTrailJson(String uuid) {
+        JsonArray arr = new JsonArray();
+        PlayerTrail trail = trailsByUuid.get(uuid);
+        if (trail == null) {
+            return arr;
+        }
+        for (double[] pt : trail.points) {
+            JsonArray pair = new JsonArray();
+            pair.add(pt[0]);
+            pair.add(pt[1]);
+            arr.add(pair);
+        }
+        return arr;
+    }
+
+    int getTrackedTrailCount() {
+        return trailsByUuid.size();
     }
 
     private static double round1(double value) {

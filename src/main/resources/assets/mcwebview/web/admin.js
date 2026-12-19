@@ -47,6 +47,7 @@
   const startRenderBtn = document.getElementById("startRenderBtn");
   const renderWorldBtn = document.getElementById("renderWorldBtn");
   const stopRenderBtn = document.getElementById("stopRenderBtn");
+  const resetRenderBtn = document.getElementById("resetRenderBtn");
   const renderFeedbackEl = document.getElementById("renderFeedback");
   const statRegionsEl = document.getElementById("statRegions");
   const statQueuedEl = document.getElementById("statQueued");
@@ -72,6 +73,8 @@
     demoRendered: 384,
     failedAvatars: new Set(),
     lastPlayersSig: "",
+    resetConfirmTimer: null,
+    resetConfirming: false,
   };
 
   function loadToken() {
@@ -851,6 +854,58 @@
       stopRenderBtn.disabled = false;
     }
   });
+
+  function clearResetConfirm() {
+    if (state.resetConfirmTimer) {
+      clearTimeout(state.resetConfirmTimer);
+      state.resetConfirmTimer = null;
+    }
+    state.resetConfirming = false;
+    if (resetRenderBtn) {
+      resetRenderBtn.textContent = "Reset Tiles";
+    }
+  }
+
+  if (resetRenderBtn) {
+    resetRenderBtn.addEventListener("click", async () => {
+      if (!state.resetConfirming) {
+        state.resetConfirming = true;
+        resetRenderBtn.textContent = "Confirm Reset?";
+        state.resetConfirmTimer = setTimeout(clearResetConfirm, 3000);
+        return;
+      }
+      clearResetConfirm();
+      const dimension = renderDimSelectEl.value || "minecraft:overworld";
+
+      if (state.demoMode) {
+        state.demoQueued = 2048;
+        setRenderFeedback(`Demo: cleared cached tiles and queued fresh world scan in ${formatDimName(dimension)}.`, false);
+        pollAdmin();
+        return;
+      }
+
+      resetRenderBtn.disabled = true;
+      try {
+        const res = await adminFetch("/api/admin/render", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "reset", dimension }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setRenderFeedback(body.error || `Tile reset failed (HTTP ${res.status}).`, true);
+          return;
+        }
+        const deleted = Number(body.deletedFiles ?? 0);
+        setRenderFeedback(`Cleared ${deleted.toLocaleString()} cached files in ${formatDimName(dimension)} and queued fresh world scan.`, false);
+        pollAdmin();
+      } catch {
+        setRenderFeedback("Network error while resetting tiles.", true);
+      } finally {
+        resetRenderBtn.disabled = false;
+      }
+    });
+  }
 
   testDiscordBtn.addEventListener("click", async () => {
     if (state.demoMode) {

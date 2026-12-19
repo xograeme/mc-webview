@@ -720,18 +720,35 @@
     }
 
     // Sync tracked players & trails
+    const parseServerTrail = (rawTrail, fallbackX, fallbackZ) => {
+      if (!Array.isArray(rawTrail) || rawTrail.length === 0) {
+        return [{ x: fallbackX, z: fallbackZ }];
+      }
+      const pts = [];
+      for (const pair of rawTrail) {
+        if (Array.isArray(pair) && Number.isFinite(pair[0]) && Number.isFinite(pair[1])) {
+          pts.push({ x: pair[0], z: pair[1] });
+        } else if (pair && Number.isFinite(pair.x) && Number.isFinite(pair.z)) {
+          pts.push({ x: pair.x, z: pair.z });
+        }
+      }
+      if (pts.length === 0) return [{ x: fallbackX, z: fallbackZ }];
+      return pts.length > TRAIL_MAX_POINTS ? pts.slice(pts.length - TRAIL_MAX_POINTS) : pts;
+    };
+
     const seen = new Set();
     const players = snapshot.players || [];
     for (const p of players) {
       seen.add(p.uuid);
       let tracked = state.trackedPlayers.get(p.uuid);
+      const hasServerTrail = Array.isArray(p.trail) && p.trail.length > 0;
       if (!tracked) {
         tracked = {
           ...p,
           renderX: p.x,
           renderZ: p.z,
           renderYaw: p.yaw,
-          trail: [{ x: p.x, z: p.z }],
+          trail: parseServerTrail(p.trail, p.x, p.z),
         };
         state.trackedPlayers.set(p.uuid, tracked);
       } else {
@@ -742,7 +759,11 @@
           tracked.renderX = p.x;
           tracked.renderZ = p.z;
           tracked.renderYaw = p.yaw;
-          tracked.trail = [{ x: p.x, z: p.z }];
+          tracked.trail = hasServerTrail
+            ? parseServerTrail(p.trail, p.x, p.z)
+            : [{ x: p.x, z: p.z }];
+        } else if (hasServerTrail) {
+          tracked.trail = parseServerTrail(p.trail, p.x, p.z);
         } else {
           const lastPt = tracked.trail[tracked.trail.length - 1];
           if (!lastPt || Math.hypot(p.x - lastPt.x, p.z - lastPt.z) >= 2.5) {
