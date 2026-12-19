@@ -2683,6 +2683,10 @@ body.admin-body {
 .ops-links strong::after { content: "  ›"; color: var(--accent); }
 #budgetCard { margin-bottom: 12px; }
 #budgetCard p { margin-bottom: 0; }
+#incidentPanel { margin-bottom: 12px; }
+#incidentTimeline { max-height: 340px; overflow: auto; }
+.incident-caption { text-align: left; padding: 10px; color: var(--text-muted); }
+#incidentRows .above-threshold { color: #fbbf24; font-weight: 700; }
 .experiment-list { display: grid; gap: 12px; min-width: 0; }
 .history-head, .history-axis, #historyRanges {
   display: flex;

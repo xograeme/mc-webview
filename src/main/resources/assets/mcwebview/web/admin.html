@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v1.8.3</span>
+          <span class="version-badge">v1.8.4</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -139,6 +139,20 @@
       </section>
 
       <section class="hidden" data-views="performance">
+        <article id="incidentPanel" class="ops-card hidden">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Lag incidents</h2>
+            <select id="incidentSelect" class="ops-select hidden" aria-label="Captured incident"></select>
+          </div>
+          <p id="incidentSummary" role="status"></p>
+          <div id="incidentTimeline" class="ops-table-wrap hidden">
+            <table class="ops-table">
+              <caption class="incident-caption">Events and metrics recorded around the slowdown. Timing alone cannot establish the cause.</caption>
+              <thead><tr><th scope="col">Time</th><th scope="col">Phase</th><th scope="col">MSPT</th><th scope="col">TPS</th><th scope="col">Player joins</th><th scope="col">Loaded chunks</th><th scope="col">Render queue</th><th scope="col">Render batch</th></tr></thead>
+              <tbody id="incidentRows"></tbody>
+            </table>
+          </div>
+        </article>
         <article id="budgetCard" class="ops-card hidden">
           <h2 class="ops-card-title">Tick budget · Last 10 minutes</h2>
           <p id="budgetSummary"></p>
@@ -235,6 +249,19 @@
       </section>
       <section class="ops-split hidden" data-views="experiments">
         <div class="experiment-list">
+        <article class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Incident capture</h2>
+            <button id="incidentToggle" class="ops-switch" type="button" role="switch" aria-label="Incident capture" aria-checked="false" disabled>Off</button>
+          </div>
+          <p>Capture sustained slowdowns with up to 30 seconds of context on either side. Review player joins, chunk counts and render activity alongside MSPT.</p>
+          <dl class="ops-details">
+            <dt>Trigger</dt><dd>Set in <code>config/mcwebview.json</code></dd>
+            <dt>Retention</dt><dd>12 completed incidents in memory until disabled or reloaded</dd>
+            <dt>Dependencies</dt><dd>No other experiments</dd>
+          </dl>
+          <button type="button" class="action-btn" data-view="performance">View performance</button>
+        </article>
         <article class="ops-card">
           <div class="ops-card-head">
             <h2 class="ops-card-title">Extended history</h2>

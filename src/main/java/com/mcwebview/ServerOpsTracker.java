@@ -42,6 +42,7 @@ public final class ServerOpsTracker {
     ) {}
 
     private TerrainTileManager terrain;
+    final IncidentCapture incidents = new IncidentCapture();
 
     public void setTerrainManager(TerrainTileManager terrain) {
         this.terrain = terrain;
@@ -216,6 +217,7 @@ public final class ServerOpsTracker {
             }
             samples.addLast(sample);
         }
+        incidents.sample(sample, terrain == null ? 0 : terrain.getRenderBatchTotal());
     }
 
     private void captureAdminPlayers(MinecraftServer server) {

@@ -332,7 +332,92 @@
   const el = id => document.getElementById(id);
   const nav = dashboardEl.querySelectorAll(".ops-nav button");
   const demoExperiments = { enabled: [], changes: [], revision: 0 };
-  const experimentNames = { tickBudget: "Tick budget", extendedHistory: "Extended history" };
+  const experimentNames = { tickBudget: "Tick budget", extendedHistory: "Extended history", incidentCapture: "Incident capture" };
+  let incidentRequest = null;
+  let incidentData = null;
+  const incidentSelect = el("incidentSelect");
+  incidentSelect.addEventListener("change", renderIncidentTimeline);
+
+  function resetIncidents() {
+    incidentRequest?.abort();
+    incidentRequest = incidentData = null;
+    incidentSelect.replaceChildren();
+    el("incidentRows").replaceChildren();
+    el("incidentTimeline").classList.add("hidden");
+    incidentSelect.classList.add("hidden");
+    el("incidentSummary").textContent = "";
+  }
+
+  function demoIncidents() {
+    const started = Date.now() - 240000;
+    const rows = [21, 24, 29, 58, 65, 72, 61, 43, 31, 27, 23, 21, 22].map((mspt, i) => ({
+      ts: started + (i - 3) * 5000, mspt, tps: Math.min(20, 1000 / mspt),
+      joins: i === 2 ? 3 : 0, chunks: 410 + Math.min(i, 8) * 26,
+      queue: i > 1 && i < 9 ? (9 - i) * 32 : 0, renderBatch: i > 1 && i < 9 ? 256 : 0,
+    }));
+    return { threshold: 50, seconds: 15, reports: [
+      { started, lastHigh: started + 15000, peak: 72, active: false, omitted: 0, rows },
+    ] };
+  }
+
+  async function refreshIncidents() {
+    if (incidentRequest) return;
+    if (state.demoMode) {
+      incidentData ??= demoIncidents();
+      renderIncidentTimeline();
+      return;
+    }
+    const request = new AbortController();
+    incidentRequest = request;
+    try {
+      const response = await adminFetch("/api/admin/incidents", { signal: request.signal });
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (request.signal.aborted) return;
+      incidentData = data;
+      if (state.view === "performance") renderIncidentTimeline();
+    } catch {
+      if (!request.signal.aborted) el("incidentSummary").textContent = "Could not refresh incidents. Retrying…";
+    } finally {
+      if (incidentRequest === request) incidentRequest = null;
+    }
+  }
+
+  function renderIncidentTimeline() {
+    const { reports, threshold, seconds } = incidentData;
+    const selected = incidentSelect.value;
+    const time = ts => new Date(ts).toLocaleTimeString();
+    incidentSelect.replaceChildren(...reports.map(report =>
+      new Option(new Date(report.started).toLocaleString() + (report.active ? " · Capturing" : ""), report.started)));
+    if (reports.some(report => String(report.started) === selected)) incidentSelect.value = selected;
+    const report = reports[incidentSelect.selectedIndex];
+    incidentSelect.classList.toggle("hidden", !report);
+    el("incidentTimeline").classList.toggle("hidden", !report);
+    const trigger = `Trigger: above ${threshold} ms for ${seconds}s`;
+    el("incidentSummary").textContent = report
+      ? `${report.active ? "Capturing" : "Complete"} · Peak ${report.peak.toFixed(1)} ms · ${trigger}`
+      : `No incidents captured · ${trigger}`;
+    const body = el("incidentRows");
+    body.replaceChildren();
+    if (!report) return;
+    report.rows.forEach((point, index) => {
+      if (report.omitted && index === 60) {
+        const cell = body.insertRow().insertCell();
+        cell.colSpan = 8;
+        cell.textContent = `${report.omitted} samples omitted from this long incident`;
+      }
+      const prior = report.rows[index - 1];
+      const delta = prior && !(report.omitted && index === 60) ? point.chunks - prior.chunks : 0;
+      const row = body.insertRow();
+      const phase = point.ts < report.started ? "Before" : point.ts > report.lastHigh ? "Recovery" : "Incident";
+      const chunks = point.chunks.toLocaleString() + (delta ? ` (${delta > 0 ? "+" : ""}${delta})` : "");
+      for (const value of [time(point.ts), phase, point.mspt.toFixed(1), point.tps.toFixed(1),
+        point.joins, chunks, point.queue, point.renderBatch || "—"]) {
+        row.insertCell().textContent = value;
+      }
+      if (point.mspt > threshold) row.cells[2].classList.add("above-threshold");
+    });
+  }
 
   function selectView(view) {
     state.view = view;
@@ -355,6 +440,13 @@
 
   function renderExperiments() {
     const settings = state.experiments;
+    const capture = settings?.enabled.includes("incidentCapture") ?? false;
+    const incidentToggle = el("incidentToggle");
+    incidentToggle.disabled = !settings || state.saving;
+    incidentToggle.setAttribute("aria-checked", String(capture));
+    incidentToggle.textContent = !settings ? "Unavailable" : capture ? "On" : "Off";
+    el("incidentPanel").classList.toggle("hidden", !capture || state.view !== "performance");
+    if (!capture) resetIncidents();
     const active = settings?.enabled.includes("tickBudget") ?? false;
     const extended = settings?.enabled.includes("extendedHistory") ?? false;
     const historyToggle = el("historyToggle");
@@ -435,9 +527,11 @@
   }
   el("budgetToggle").addEventListener("click", () => changeExperiment("tickBudget", !state.experiments.enabled.includes("tickBudget")));
   el("historyToggle").addEventListener("click", () => changeExperiment("extendedHistory", !state.experiments.enabled.includes("extendedHistory")));
+  el("incidentToggle").addEventListener("click", () => changeExperiment("incidentCapture", !state.experiments.enabled.includes("incidentCapture")));
   el("disableExperiments").addEventListener("click", () => changeExperiment("all", false));
 
   function resetSession() {
+    resetIncidents();
     resetHistory();
     state.session++;
     state.experiments = null;
@@ -532,7 +626,10 @@
     if (showHistory) renderHistory();
     else if (["overview", "performance"].includes(state.view)) renderMetricCards(state.metrics);
     syncDimensionSelects(state.metrics);
-    if (state.view === "performance") renderChunkHeatmap();
+    if (state.view === "performance") {
+      renderChunkHeatmap();
+      if (state.experiments?.enabled.includes("incidentCapture")) refreshIncidents();
+    }
     renderTerrainStats(state.metrics.render || {});
     discordStatusBadgeEl.textContent = state.metrics.discordConfigured ? "Configured" : "Not configured";
     testDiscordBtn.disabled = !state.demoMode && !state.metrics.discordConfigured;

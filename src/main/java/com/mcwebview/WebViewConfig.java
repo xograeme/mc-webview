@@ -34,6 +34,8 @@ public final class WebViewConfig {
     // Shared SMP Atlas & Waypoints + Admin groundwork
     public boolean enableWebPinEditing = true;
     public String adminToken = "";
+    public int incidentThresholdMs = 50;
+    public int incidentSustainSeconds = 15;
     public int maxPins = 500;
 
     // Live activity feed & leaderboards
@@ -72,6 +74,8 @@ public final class WebViewConfig {
     }
 
     public void sanitize() {
+        incidentThresholdMs = Math.clamp(incidentThresholdMs, 10, 1000);
+        incidentSustainSeconds = Math.clamp(incidentSustainSeconds, 5, 120);
         if (host == null || host.isBlank()) {
             host = "0.0.0.0";
         }

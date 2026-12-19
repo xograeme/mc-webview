@@ -154,6 +154,7 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/admin/players", this::handleApiAdminPlayers);
         httpServer.createContext("/api/admin/experiments", this::handleApiAdminExperiments);
         httpServer.createContext("/api/admin/history", this::handleApiAdminHistory);
+        httpServer.createContext("/api/admin/incidents", this::handleApiAdminIncidents);
         httpServer.createContext("/api/admin/render", this::handleApiAdminRender);
         httpServer.createContext("/api/admin/discord/test", this::handleApiAdminDiscordTest);
         httpServer.createContext("/", this::handleStatic);
@@ -169,11 +170,12 @@ public final class WebViewHttpServer {
 
         this.server = httpServer;
         this.executor = pool;
-        syncHistory();
+        syncExperiments();
         LOGGER.info("MC WebView dashboard listening on http://{}:{}", config.host, config.port);
     }
 
     public synchronized void stop() {
+        if (opsTracker != null) opsTracker.incidents.configure(false, 0, 0);
         if (history != null) history.close();
         if (server != null) {
             server.stop(0);
@@ -442,11 +444,37 @@ public final class WebViewHttpServer {
         }
     }
 
-    private synchronized void syncHistory() {
+    private synchronized void syncExperiments() {
+        if (opsTracker != null) {
+            boolean enabled = server != null && experiments != null
+                && experiments.snapshot().enabled().contains("incidentCapture");
+            opsTracker.incidents.configure(enabled, activeConfig.incidentThresholdMs, activeConfig.incidentSustainSeconds);
+        }
         if (server != null && experiments != null && experiments.snapshot().enabled().contains("extendedHistory")) {
             history.enable(opsTracker);
         } else {
             history.close();
+        }
+    }
+
+    private void handleApiAdminIncidents(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            if ("OPTIONS".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!requireAdmin(exchange)) return;
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (opsTracker == null || experiments == null ||
+                !experiments.snapshot().enabled().contains("incidentCapture")) {
+                sendJsonError(exchange, 403, "Incident capture is disabled");
+                return;
+            }
+            sendJson(exchange, 200, GSON.toJson(opsTracker.incidents.snapshot()));
         }
     }
 
@@ -515,7 +543,7 @@ public final class WebViewHttpServer {
             OpsExperiments.Snapshot result;
             try {
                 result = experiments.update(body.get("id").getAsString(), body.get("enabled").getAsBoolean());
-                syncHistory();
+                syncExperiments();
             } catch (IllegalArgumentException ex) {
                 sendJsonError(exchange, 400, "Unknown experiment or invalid action");
                 return;

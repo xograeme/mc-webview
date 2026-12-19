@@ -13,7 +13,7 @@ import java.util.Set;
 /** Server-wide settings. Only registered names and timestamps enter the change log. */
 final class OpsExperiments {
     private static final Gson GSON = new Gson();
-    private static final Set<String> REGISTERED = Set.of("tickBudget", "extendedHistory");
+    private static final Set<String> REGISTERED = Set.of("tickBudget", "extendedHistory", "incidentCapture");
     private static final int LIMIT = 20;
     record Change(long ts, String id, boolean enabled) {}
     record Snapshot(Set<String> enabled, List<Change> changes, long revision) {}

@@ -104,6 +104,7 @@ public final class McWebViewMod implements ModInitializer {
         });
 
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            opsTracker.incidents.joined();
             ServerPlayerEntity player = handler.getPlayer();
             avatarManager.observePlayer(player);
             snapshotter.recordLastSeen(player);
