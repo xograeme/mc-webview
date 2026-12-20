@@ -827,6 +827,7 @@
     renderDimensionTabs(snapshot, dims);
     renderSidebar(snapshot);
     renderPinsSidebar();
+    refreshCollections();
     if (state.sidebarTab === "feed") {
       renderFeedPanel();
     }
@@ -905,6 +906,7 @@
 
   function setDemoMode(enabled) {
     state.demoMode = enabled;
+    resetCollections();
     state.trackedPlayers.clear();
     state.avatarCache.clear();
     state.renderCache = { dimTabs: "", sidebar: "", pins: "", activity: "", leaderboards: "" };
@@ -1063,6 +1065,7 @@
     feedPanelEl.classList.toggle("hidden", !isFeed);
     if (isPins) {
       renderPinsSidebar();
+      refreshCollections();
     } else if (isFeed) {
       const latestEventId = state.activity.length > 0 ? (state.activity[0].id || 0) : 0;
       state.lastSeenActivityId = Math.max(state.lastSeenActivityId, latestEventId);
@@ -1501,6 +1504,7 @@
       open.addEventListener("click", () => {
         setAtlasSearchOpen(false);
         if (state.sidebarOpen && window.innerWidth <= 960) setSidebarOpen(false);
+        if (!inCollectionView(pin)) showAllCollections();
         focusPin(pin.id, true);
         if (!pinCardEl.classList.contains("hidden")) pinCardCloseBtn.focus({ preventScroll: true });
       });
@@ -1579,14 +1583,310 @@
     }
   });
 
+  const collectionPanel = document.getElementById("collectionPanel");
+  const collectionList = document.getElementById("collectionList");
+  const collectionStatus = document.getElementById("collectionStatus");
+  const collectionDialog = document.getElementById("collectionDialog");
+  const collectionForm = document.getElementById("collectionForm");
+  const collectionName = document.getElementById("collectionName");
+  const collectionMemberSearch = document.getElementById("collectionMemberSearch");
+  const collectionMembers = document.getElementById("collectionMembers");
+  const collectionDelete = document.getElementById("collectionDelete");
+  const collectionSave = document.getElementById("collectionSave");
+  const collectionError = document.getElementById("collectionError");
+  const collectionNew = document.getElementById("collectionNew");
+  const collectionBadge = document.getElementById("collectionFilterBadge");
+  const demoCollections = [{ id: "demo-hub-tour", name: "Hub tour", pinIds: ["demo-spawn-town", "demo-ow-portal"] }];
+  let collections = [];
+  let selectedCollections = new Set();
+  let visibleCollectionPins = null;
+  let pendingCollection = new URLSearchParams(location.search).get("collection");
+  let collectionRequest = null;
+  let collectionRefreshAt = 0;
+  let collectionSignature = "";
+  let collectionEditor = null;
+
+  function resetCollections() {
+    collectionRequest?.abort();
+    collectionRequest = null;
+    collections = [];
+    if (collectionDialog.open) collectionDialog.close();
+    selectedCollections = new Set();
+    visibleCollectionPins = null;
+    pendingCollection = null;
+    collectionRefreshAt = 0;
+    collectionSignature = "";
+    collectionStatus.textContent = "";
+  }
+
+  function inCollectionView(pin) {
+    return visibleCollectionPins === null || visibleCollectionPins.has(pin.id);
+  }
+
+  function syncCollectionFilter() {
+    const active = collections.filter(group => selectedCollections.has(group.id));
+    selectedCollections = new Set(active.map(group => group.id));
+    visibleCollectionPins = active.length ? new Set(active.flatMap(group => group.pinIds)) : null;
+    collectionBadge.classList.toggle("hidden", !active.length);
+    collectionBadge.textContent = active.length === 1 ? "1 collection" : `${active.length} collections`;
+    document.getElementById("collectionClear").disabled = !active.length;
+    if (state.selectedPinId && visibleCollectionPins && !visibleCollectionPins.has(state.selectedPinId)) clearSelection();
+    renderPinsSidebar();
+  }
+
+  function acceptCollections(groups) {
+    collections = groups;
+    if (pendingCollection) {
+      const shared = collections.find(group => group.id === pendingCollection);
+      pendingCollection = null;
+      collectionStatus.textContent = shared ? `Showing ${shared.name}.` : "Collection unavailable. Showing all places.";
+      setSidebarTab("pins");
+      collectionPanel.open = true;
+      if (shared) selectedCollections = new Set([shared.id]);
+    }
+    syncCollectionFilter();
+  }
+
+  async function refreshCollections() {
+    if (state.demoMode) {
+      if (!collectionRefreshAt || pendingCollection) {
+        collectionRefreshAt = Date.now();
+        acceptCollections(demoCollections);
+      }
+      return;
+    }
+    if (collectionRequest || Date.now() < collectionRefreshAt) return;
+    if (!pendingCollection && state.sidebarTab !== "pins" && !selectedCollections.size) return;
+    const request = new AbortController();
+    collectionRequest = request;
+    collectionRefreshAt = Date.now() + 5000;
+    try {
+      const response = await fetch("/api/collections", {cache: "no-store", signal: request.signal});
+      if (!response.ok) throw new Error();
+      const groups = await response.json();
+      if (!request.signal.aborted) acceptCollections(groups);
+    } catch {
+      if (!request.signal.aborted) collectionStatus.textContent = "Could not load collections. Try again shortly.";
+    } finally {
+      if (collectionRequest === request) collectionRequest = null;
+    }
+  }
+
+  function showAllCollections(message = "Showing all places.") {
+    selectedCollections.clear();
+    collectionStatus.textContent = message;
+    const url = new URL(location.href);
+    if (url.searchParams.has("collection")) {
+      url.searchParams.delete("collection");
+      history.replaceState(null, "", url);
+    }
+    syncCollectionFilter();
+  }
+
+  function renderCollectionPanel() {
+    const editable = canEditPins();
+    collectionNew.classList.toggle("hidden", !editable);
+    const signature = JSON.stringify([collections, [...selectedCollections], editable, state.pins.length]);
+    if (signature === collectionSignature) return;
+    collectionSignature = signature;
+    const focus = collectionList.contains(document.activeElement) ? document.activeElement.dataset.collectionAction : null;
+    const validPins = new Set(state.pins.map(pin => pin.id));
+    document.getElementById("collectionCount").textContent = collections.length ? String(collections.length) : "";
+    const rows = collections.map(group => {
+      const row = document.createElement("div");
+      row.className = "collection-row";
+      const label = document.createElement("label");
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = selectedCollections.has(group.id);
+      check.dataset.collectionAction = group.id + "-view";
+      check.addEventListener("change", () => {
+        if (check.checked) selectedCollections.add(group.id);
+        else selectedCollections.delete(group.id);
+        collectionStatus.textContent = selectedCollections.size ? "Showing places in the selected collections." : "Showing all places.";
+        syncCollectionFilter();
+      });
+      const name = document.createElement("span");
+      const count = group.pinIds.filter(id => validPins.has(id)).length;
+      name.textContent = `${group.name} · ${count}`;
+      label.append(check, name);
+      row.append(label);
+      const share = document.createElement("button");
+      share.type = "button";
+      share.className = "action-btn";
+      share.textContent = "Copy link";
+      share.dataset.collectionAction = group.id + "-link";
+      share.setAttribute("aria-label", `Copy link to ${group.name}`);
+      share.addEventListener("click", () => {
+        const anchor = state.pins.find(pin => group.pinIds.includes(pin.id));
+        const url = new URL(buildMapUrl(anchor?.dimension ?? state.activeDimension, anchor?.x ?? state.camera.x,
+          anchor?.z ?? state.camera.z, state.camera.zoom));
+        url.searchParams.set("collection", group.id);
+        if (state.demoMode) url.searchParams.set("demo", "1");
+        copyTextWithFeedback(url.href, "Copy collection link:", () => {
+          collectionStatus.textContent = `Link copied for ${group.name}.`;
+        });
+      });
+      row.append(share);
+      if (editable) {
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "action-btn";
+        edit.textContent = "Edit";
+        edit.dataset.collectionAction = group.id + "-edit";
+        edit.setAttribute("aria-label", `Edit ${group.name}`);
+        edit.addEventListener("click", () => openCollectionEditor(group));
+        row.append(edit);
+      }
+      return row;
+    });
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.textContent = "No collections available.";
+      rows.push(empty);
+    }
+    collectionList.replaceChildren(...rows);
+    if (focus) [...collectionList.querySelectorAll("[data-collection-action]")]
+      .find(item => item.dataset.collectionAction === focus)?.focus({preventScroll: true});
+  }
+
+  function renderCollectionMembers() {
+    if (!collectionEditor) return;
+    const query = normalizeAtlasQuery(collectionMemberSearch.value);
+    const places = query ? getAtlasResults(query).map(result => result.pin) : state.pins;
+    const labels = places.slice(0, 100).map(pin => {
+      const row = document.createElement("label");
+      row.className = "collection-member";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = collectionEditor.members.has(pin.id);
+      input.addEventListener("change", () => {
+        if (input.checked && collectionEditor.members.size >= 500) {
+          input.checked = false;
+          showCollectionError("A collection can contain up to 500 places.");
+          return;
+        }
+        if (input.checked) collectionEditor.members.add(pin.id);
+        else collectionEditor.members.delete(pin.id);
+        showCollectionError("");
+        updateCollectionMemberCount(places.length);
+      });
+      const item = document.createElement("span");
+      item.append(document.createTextNode(pin.name));
+      const details = document.createElement("small");
+      details.textContent = `${pin.radius > 0 ? "Area" : "Waypoint"} · ${getDimMeta(pin.dimension).label} · X ${pin.x}, Z ${pin.z}`;
+      item.append(details);
+      row.append(input, item);
+      return row;
+    });
+    collectionMembers.replaceChildren(...labels);
+    updateCollectionMemberCount(places.length);
+  }
+
+  function updateCollectionMemberCount(matches) {
+    document.getElementById("collectionMemberCount").textContent =
+      `${collectionEditor.members.size} selected · ${matches > 100 ? `Showing 100 of ${matches} matches` : `${matches} matches`}`;
+  }
+
+  function showCollectionError(message) {
+    collectionError.textContent = message;
+    collectionError.classList.toggle("hidden", !message);
+  }
+
+  function openCollectionEditor(group) {
+    if (!canEditPins()) return;
+    collectionEditor = { id: group?.id, members: new Set(group?.pinIds || []), confirm: false };
+    document.getElementById("collectionTitle").textContent = group ? "Edit collection" : "New collection";
+    collectionName.value = group?.name || "";
+    collectionMemberSearch.value = "";
+    collectionDelete.classList.toggle("hidden", !group);
+    collectionDelete.textContent = "Delete collection";
+    collectionSave.disabled = collectionDelete.disabled = false;
+    showCollectionError("");
+    renderCollectionMembers();
+    collectionDialog.showModal();
+  }
+
+  async function saveCollectionEditor(deleting) {
+    const editor = collectionEditor;
+    if (!editor || collectionSave.disabled) return;
+    const name = collectionName.value.trim();
+    if (!deleting && !name) {
+      showCollectionError("Enter a collection name.");
+      return;
+    }
+    const pins = new Set(state.pins.map(pin => pin.id));
+    const record = { name, pinIds: [...editor.members].filter(id => pins.has(id)) };
+    const demo = state.demoMode;
+    collectionSave.disabled = collectionDelete.disabled = true;
+    showCollectionError("");
+    try {
+      let saved;
+      if (demo) {
+        if (!editor.id && demoCollections.length >= 48) throw new Error("Collection limit reached.");
+        if (!deleting) saved = {...record, id: editor.id || `demo-${Date.now().toString(36)}`};
+      } else {
+        const response = await fetch(editor.id ? "/api/collections?id=" + encodeURIComponent(editor.id) : "/api/collections", {
+          method: deleting ? "DELETE" : editor.id ? "PUT" : "POST",
+          headers: {"Content-Type": "application/json"},
+          body: deleting ? undefined : JSON.stringify(record),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not save collection.");
+        if (!deleting) saved = data;
+      }
+      if (demo !== state.demoMode) return;
+      const next = collections.filter(group => group.id !== editor.id);
+      if (saved) next.push(saved);
+      if (demo) demoCollections.splice(0, demoCollections.length, ...next);
+      collectionRequest?.abort();
+      collectionRequest = null;
+      collectionRefreshAt = Date.now() + 1000;
+      if (collectionEditor === editor) collectionDialog.close();
+      collectionStatus.textContent = deleting ? "Collection removed. Its places remain on the map." : "Collection saved.";
+      acceptCollections(next);
+    } catch (error) {
+      if (collectionEditor === editor) showCollectionError(error.message);
+    } finally {
+      if (collectionEditor === editor) collectionSave.disabled = collectionDelete.disabled = false;
+    }
+  }
+
+  collectionPanel.addEventListener("toggle", () => { if (collectionPanel.open) refreshCollections(); });
+  collectionNew.addEventListener("click", () => openCollectionEditor(null));
+  collectionBadge.addEventListener("click", () => {
+    setSidebarTab("pins");
+    setSidebarOpen(true);
+    collectionPanel.open = true;
+  });
+  document.getElementById("collectionClear").addEventListener("click", () => showAllCollections());
+  document.getElementById("collectionClose").addEventListener("click", () => collectionDialog.close());
+  collectionDialog.addEventListener("close", () => { if (!collectionDialog.open) collectionEditor = null; });
+  collectionMemberSearch.addEventListener("input", renderCollectionMembers);
+  collectionForm.addEventListener("submit", event => {
+    event.preventDefault();
+    saveCollectionEditor(false);
+  });
+  collectionDelete.addEventListener("click", () => {
+    if (!collectionEditor) return;
+    if (collectionEditor.confirm) saveCollectionEditor(true);
+    else {
+      collectionEditor.confirm = true;
+      collectionDelete.textContent = "Confirm delete";
+      showCollectionError("Deleting this collection leaves all waypoints and areas intact.");
+    }
+  });
+
   function renderPinsSidebar() {
     renderAtlasSearch();
+    renderCollectionPanel();
     const pins = state.pins || [];
     sidebarPinsCountEl.textContent = String(pins.length);
 
     const query = state.pinSearchQuery.trim().toLowerCase();
     const catFilter = state.pinCategoryFilter;
     const filtered = pins.filter((pin) => {
+      if (!inCollectionView(pin)) return false;
       if (catFilter !== "all" && pin.category !== catFilter) return false;
       if (!query) return true;
       const catLabel = getPinCategory(pin.category).label.toLowerCase();
@@ -3081,7 +3381,7 @@
   function drawAreas(width, height) {
     const zoom = state.camera.zoom;
     for (const pin of state.pins || []) {
-      if (!pin || pin.dimension !== state.activeDimension) continue;
+      if (!pin || pin.dimension !== state.activeDimension || !inCollectionView(pin)) continue;
       const radiusBlocks = Number(pin.radius || 0);
       if (!Number.isFinite(radiusBlocks) || radiusBlocks <= 0) continue;
       const pos = worldToScreen(pin.x, pin.z);
@@ -3332,6 +3632,7 @@
     return (state.pins || []).filter(
       (pin) =>
         pin.dimension === state.activeDimension &&
+        inCollectionView(pin) &&
         (catFilter === "all" || pin.category === catFilter)
     );
   }
@@ -4067,6 +4368,7 @@
     const hash = formatMapHash(dim, x, z, zoom);
     try {
       const url = new URL(window.location.href);
+      url.searchParams.delete("collection");
       url.hash = hash;
       return url.toString();
     } catch {
@@ -4837,6 +5139,7 @@
   }
 
   window.addEventListener("keydown", (e) => {
+    if (collectionDialog.open) return;
     if (e.key === "Escape") {
       if (state.modal.open) {
         closePinModal();

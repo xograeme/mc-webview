@@ -1466,6 +1466,30 @@ body.elevation-active {
 }
 
 /* Layers Popover */
+.collection-panel { margin-top: 8px; color: var(--text); }
+.collection-panel > summary { font-size: 13px; font-weight: 650; cursor: pointer; padding: 6px 2px; }
+#collectionCount, #collectionStatus, #collectionMemberCount, .collection-member small { color: var(--text-muted); font-size: 12px; }
+#collectionStatus, #collectionMemberCount { margin: 6px 0; }
+.collection-controls, .collection-dialog-header, .collection-row { display: flex; align-items: center; gap: 6px; }
+.collection-controls { flex-wrap: wrap; }
+.collection-list { max-height: min(30dvh, 180px); overflow: auto; }
+.collection-row { padding: 4px 0; border-bottom: 1px solid var(--border); }
+.collection-row label, .collection-member { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.collection-row label { flex: 1; min-width: 0; font-size: 12px; }
+.collection-row label span { overflow-wrap: anywhere; }
+.collection-row .action-btn { padding: 6px; }
+.collection-row input, .collection-member input { accent-color: #22c55e; flex-shrink: 0; }
+.collection-dialog { width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); color: var(--text); background: var(--surface-elevated); border: 1px solid var(--border-strong); border-radius: 12px; padding: 16px; }
+.collection-dialog::backdrop { background: #020408c9; }
+.collection-dialog-header { justify-content: space-between; margin-bottom: 12px; }
+.collection-dialog h2 { font-size: 17px; margin: 0; }
+.collection-dialog .form-field { margin-bottom: 8px; }
+.collection-dialog .collection-controls { justify-content: space-between; margin-top: 12px; }
+.collection-members { border: 1px solid var(--border); border-radius: 8px; max-height: min(36dvh, 280px); overflow: auto; }
+.collection-member { padding: 8px; border-bottom: 1px solid var(--border); min-height: 40px; overflow-wrap: anywhere; }
+.collection-member span { display: grid; gap: 2px; }
+.collection-member:last-child { border-bottom: 0; }
+#collectionFilterBadge { color: var(--accent); }
 .layers-popover {
   position: absolute;
   right: calc(100% + 10px);

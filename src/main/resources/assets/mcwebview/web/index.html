@@ -288,6 +288,7 @@
       </div>
 
       <div id="mapControls" class="hud-bottom-right" role="toolbar" aria-label="Map controls">
+        <button id="collectionFilterBadge" class="map-ctrl-btn map-ctrl-labeled hidden" type="button" title="Manage visible collections">Collections</button>
         <div class="layers-control-wrap">
           <button id="layersBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="layersPopover" title="Toggle map layers">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -485,6 +486,15 @@
               <button id="addPinBtn" class="add-pin-btn" type="button" title="Create a new waypoint pin">+ Add Pin</button>
             </div>
             <div id="pinCategoryChips" class="category-chips" role="group" aria-label="Filter pins by category"></div>
+            <details id="collectionPanel" class="collection-panel">
+              <summary>Collections <span id="collectionCount"></span></summary>
+              <div class="collection-controls">
+                <button id="collectionNew" class="action-btn" type="button">New collection</button>
+                <button id="collectionClear" class="action-btn" type="button">Show all places</button>
+              </div>
+              <p id="collectionStatus" role="status"></p>
+              <div id="collectionList" class="collection-list"></div>
+            </details>
           </div>
 
           <div id="pinList" class="player-list pin-list"></div>
@@ -582,6 +592,29 @@
     </div>
   </div>
 
+  <dialog id="collectionDialog" class="collection-dialog" aria-labelledby="collectionTitle">
+    <form id="collectionForm">
+      <div class="collection-dialog-header">
+        <h2 id="collectionTitle">New collection</h2>
+        <button id="collectionClose" class="card-close" type="button" aria-label="Close collection editor">&times;</button>
+      </div>
+      <div class="form-field">
+        <label for="collectionName">Collection name</label>
+        <input id="collectionName" maxlength="64" required autofocus>
+      </div>
+      <div class="form-field">
+        <label for="collectionMemberSearch">Find waypoints and areas</label>
+        <input id="collectionMemberSearch" type="search" autocomplete="off" placeholder="Name, category, or dimension">
+      </div>
+      <p id="collectionMemberCount"></p>
+      <div id="collectionMembers" class="collection-members" role="group" aria-label="Collection members"></div>
+      <p id="collectionError" class="inline-error hidden" role="alert"></p>
+      <div class="collection-controls">
+        <button id="collectionSave" class="action-btn primary" type="submit">Save collection</button>
+        <button id="collectionDelete" class="action-btn danger hidden" type="button">Delete collection</button>
+      </div>
+    </form>
+  </dialog>
   <script src="app.js"></script>
 </body>
 </html>

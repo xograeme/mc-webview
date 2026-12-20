@@ -150,6 +150,7 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/avatar", this::handleApiAvatar);
         httpServer.createContext("/api/inspect", this::handleApiInspect);
         httpServer.createContext("/api/pins", this::handleApiPins);
+        httpServer.createContext("/api/collections", this::handleApiCollections);
         httpServer.createContext("/api/admin/metrics", this::handleApiAdminMetrics);
         httpServer.createContext("/api/admin/players", this::handleApiAdminPlayers);
         httpServer.createContext("/api/admin/player-session", this::handleApiAdminPlayerSession);
@@ -982,6 +983,66 @@ public final class WebViewHttpServer {
         return true;
     }
 
+    private void handleApiCollections(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equals(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (pinStore == null) {
+                sendJsonError(exchange, 503, "Collection storage unavailable");
+                return;
+            }
+            if ("GET".equals(method)) {
+                sendJson(exchange, 200, GSON.toJson(pinStore.collections.list(pinStore.pinIds())));
+                return;
+            }
+            if (!java.util.Set.of("POST", "PUT", "DELETE").contains(method)) {
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if ((activeConfig == null || !activeConfig.enableWebPinEditing) && !isAdmin(exchange)) {
+                sendJsonError(exchange, 403, "Web collection editing is disabled");
+                return;
+            }
+            String id = parseQuery(exchange.getRequestURI().getRawQuery()).get("id");
+            if (!"POST".equals(method) && (id == null || id.isBlank())) {
+                sendJsonError(exchange, 400, "Collection ID is required");
+                return;
+            }
+            try {
+                if ("DELETE".equals(method)) {
+                    if (pinStore.collections.delete(id)) sendJson(exchange, 200, "{\"deleted\":true}");
+                    else sendJsonError(exchange, 404, "Collection not found");
+                    return;
+                }
+                JsonObject body = readJsonObjectBody(exchange, 64 * 1024);
+                if (body == null) return;
+                JsonElement members = body.get("pinIds");
+                if (members == null || !members.isJsonArray() || members.getAsJsonArray().size() > WaypointCollections.MAX_MEMBERS) {
+                    throw new IllegalArgumentException("Expected up to 500 waypoint IDs");
+                }
+                var pinIds = new java.util.ArrayList<String>();
+                for (JsonElement entry : members.getAsJsonArray()) {
+                    if (!entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString()) {
+                        throw new IllegalArgumentException("Waypoint IDs must be strings");
+                    }
+                    pinIds.add(entry.getAsString());
+                }
+                var saved = pinStore.collections.save("POST".equals(method) ? null : id,
+                    getOptionalString(body, "name"), pinIds, pinStore.pinIds());
+                if (saved == null) sendJsonError(exchange, 404, "Collection not found");
+                else sendJson(exchange, "POST".equals(method) ? 201 : 200, GSON.toJson(saved));
+            } catch (IllegalArgumentException ex) {
+                sendJsonError(exchange, 400, ex.getMessage());
+            } catch (IOException ex) {
+                sendJsonError(exchange, 500, "Could not save waypoint collections");
+            }
+        }
+    }
+
     private void handleApiPins(HttpExchange exchange) throws IOException {
         try {
             applyPinHeaders(exchange.getResponseHeaders());
@@ -1141,6 +1202,10 @@ public final class WebViewHttpServer {
     }
 
     private JsonObject readJsonObjectBody(HttpExchange exchange) throws IOException {
+        return readJsonObjectBody(exchange, MAX_PIN_BODY_BYTES);
+    }
+
+    private JsonObject readJsonObjectBody(HttpExchange exchange, int limit) throws IOException {
         byte[] raw;
         try (InputStream in = exchange.getRequestBody()) {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -1149,8 +1214,8 @@ public final class WebViewHttpServer {
             int read;
             while ((read = in.read(buf)) != -1) {
                 total += read;
-                if (total > MAX_PIN_BODY_BYTES) {
-                    sendJsonError(exchange, 413, "Request body exceeds 16KB limit");
+                if (total > limit) {
+                    sendJsonError(exchange, 413, "Request body exceeds " + (limit / 1024) + " KiB limit");
                     return null;
                 }
                 baos.write(buf, 0, read);

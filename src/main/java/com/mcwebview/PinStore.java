@@ -90,6 +90,7 @@ public final class PinStore {
     private final Object lock = new Object();
     private final Map<String, Pin> pinsById = new LinkedHashMap<>();
     private Path storageFile;
+    final WaypointCollections collections = new WaypointCollections();
 
     public void start(MinecraftServer server) {
         Path file = server.getSavePath(WorldSavePath.ROOT).resolve("mcwebview-pins.json");
@@ -101,6 +102,11 @@ public final class PinStore {
             this.storageFile = filePath;
             this.pinsById.clear();
             loadFromDiskLocked();
+            try {
+                collections.start(filePath.toAbsolutePath().resolveSibling("mcwebview-collections.json"));
+            } catch (IOException ex) {
+                LOGGER.warn("Could not load waypoint collections", ex);
+            }
             LOGGER.info("MC WebView pin store ready (storage: {}, pins: {})", filePath, pinsById.size());
         }
     }
@@ -108,6 +114,7 @@ public final class PinStore {
     public void stop() {
         synchronized (lock) {
             this.storageFile = null;
+            collections.stop();
             this.pinsById.clear();
         }
     }
@@ -115,6 +122,12 @@ public final class PinStore {
     public int size() {
         synchronized (lock) {
             return pinsById.size();
+        }
+    }
+
+    java.util.Set<String> pinIds() {
+        synchronized (lock) {
+            return java.util.Set.copyOf(pinsById.keySet());
         }
     }
 
