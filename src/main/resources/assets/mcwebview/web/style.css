@@ -2966,6 +2966,13 @@ body.admin-body {
 .session-changes { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 .session-changes summary { cursor: pointer; }
 .session-changes ul { color: var(--text-muted); padding-left: 18px; max-height: 150px; overflow: auto; line-height: 1.8; }
+.portal-pair-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.portal-pair-fields select { width: 100%; }
+.portal-pair-list { list-style: none; padding: 0; margin: 14px 0 0; }
+.portal-pair-list li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; border-top: 1px solid var(--border); padding: 10px 0; }
+.portal-pair-list li span { color: var(--text-muted); overflow-wrap: anywhere; }
+.portal-pair-list li[data-broken="true"] strong { color: #fbbf24; }
+@media (max-width: 560px) { .portal-pair-fields { grid-template-columns: 1fr; } }
 #activityDetails { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
 #activityDetails label { margin-right: 6px; }
 #activitySelection { margin-bottom: 0; }

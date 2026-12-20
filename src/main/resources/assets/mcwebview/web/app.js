@@ -622,6 +622,7 @@
       dimensions: ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"],
       players,
       pins: demoPins.map((p) => ({ ...p })),
+      portalPairs: [{id: "demo-hub-link", overworldId: "demo-ow-portal", netherId: "demo-nether-portal"}],
       pinsEnabled: true,
       activityEnabled: true,
       activity: [
@@ -700,6 +701,7 @@
   function ingestSnapshot(snapshot, mode) {
     state.data = snapshot;
     state.pins = Array.isArray(snapshot.pins) ? snapshot.pins : [];
+    state.portalPairs = Array.isArray(snapshot.portalPairs) ? snapshot.portalPairs : [];
     state.offlinePlayers = Array.isArray(snapshot.offlinePlayers) ? snapshot.offlinePlayers : [];
     state.pinsEnabled = state.demoMode ? true : Boolean(snapshot.pinsEnabled);
     state.activityEnabled = state.demoMode ? true : snapshot.activityEnabled !== false;
@@ -1898,6 +1900,28 @@
   let routeGeometryKey = "";
   let routeChoicesKey = "";
 
+  function portalEndpoint(pin, dimension) {
+    return pin?.category === "portal" && !(pin.radius > 0) && pin.dimension === dimension;
+  }
+
+  function portalRecord(id) {
+    return state.portalPairs?.find(pair => pair.overworldId === id || pair.netherId === id);
+  }
+
+  function confirmedPortal(pin) {
+    const pair = portalRecord(pin.id);
+    if (!pair) return null;
+    const ow = state.pins.find(place => place.id === pair.overworldId);
+    const nether = state.pins.find(place => place.id === pair.netherId);
+    if (!portalEndpoint(ow, "minecraft:overworld") || !portalEndpoint(nether, "minecraft:the_nether")) return null;
+    return pin.id === pair.overworldId ? nether : ow;
+  }
+
+  function matchingPortalPair(a, b) {
+    const pair = portalRecord(a);
+    return pair && (pair.overworldId === a ? pair.netherId === b : pair.overworldId === b);
+  }
+
   function routeStorageKey() {
     return "mcwebview_route_v1_" + (state.demoMode ? "demo" : "live");
   }
@@ -2000,7 +2024,7 @@
     const charted = new Path2D();
     const uncharted = new Path2D();
     for (const leg of routeLegs) {
-      if (leg?.from.dimension !== dim) continue;
+      if (leg.kind !== "walk" || leg.from.dimension !== dim) continue;
       const a = worldToScreen(leg.from.x, leg.from.z);
       const b = worldToScreen(leg.to.x, leg.to.z);
       if (Math.max(a.x, b.x) < 0 || Math.min(a.x, b.x) > width
@@ -2071,22 +2095,28 @@
   function syncRoute() {
     const pins = new Map(state.pins.map(pin => [pin.id, pin]));
     const stops = routeIds.map(id => pins.get(id) || null);
-    const key = JSON.stringify(stops.map((pin, index) => pin ? [pin.id, pin.name, pin.dimension, pin.x, pin.z] : [routeIds[index]]));
+    const key = JSON.stringify([stops.map((pin, index) => pin
+      ? [pin.id, pin.name, pin.dimension, pin.category, pin.radius, pin.x, pin.z] : [routeIds[index]]),
+    routeIds.map(id => portalRecord(id))]);
     if (key !== routeGeometryKey) {
       routeGeometryKey = key;
       routeStops = stops;
       routeLegs = stops.slice(1).map((to, i) => {
         const from = stops[i];
-        if (!from || !to || from.dimension !== to.dimension) return null;
-        return {from, to, distance: Math.hypot(to.x - from.x, to.z - from.z), spans: traceRouteLeg(from, to)};
+        if (matchingPortalPair(routeIds[i], routeIds[i + 1])) {
+          return {kind: from && to && confirmedPortal(from)?.id === to.id ? "portal" : "broken"};
+        }
+        if (!from || !to || from.dimension !== to.dimension) return {kind: "open"};
+        return {kind: "walk", from, to, distance: Math.hypot(to.x - from.x, to.z - from.z), spans: traceRouteLeg(from, to)};
       });
       const focus = routeStopList.contains(document.activeElement) ? document.activeElement.dataset.routeFocus : null;
       routeStopList.replaceChildren(...stops.map((pin, i) => renderRouteStop(pin, i)));
       if (focus) [...routeStopList.querySelectorAll("[data-route-focus]")]
         .find(button => button.dataset.routeFocus === focus && !button.disabled)?.focus({preventScroll: true});
       const total = routeLegs.reduce((sum, leg) => sum + (leg?.distance || 0), 0);
-      const gaps = routeLegs.filter(leg => !leg).length;
-      document.getElementById("routeTotal").textContent = `${Math.round(total).toLocaleString()} blocks${gaps ? ` · ${gaps} open ${gaps === 1 ? "leg" : "legs"}` : ""}`;
+      const gaps = routeLegs.filter(leg => leg.kind === "open" || leg.kind === "broken").length;
+      const portals = routeLegs.filter(leg => leg.kind === "portal").length;
+      document.getElementById("routeTotal").textContent = `${Math.round(total).toLocaleString()} blocks${portals ? ` · ${portals} portal ${portals === 1 ? "hop" : "hops"}` : ""}${gaps ? ` · ${gaps} open ${gaps === 1 ? "leg" : "legs"}` : ""}`;
       routeClear.disabled = !routeIds.length;
     }
     if (!routePanel.classList.contains("hidden")) renderRouteChoices();
@@ -2107,9 +2137,12 @@
     meta.className = "route-stop-meta";
     const leg = routeLegs[index - 1];
     let detail = index ? "Leg unavailable" : "Start";
-    if (leg) detail = `${Math.round(leg.distance).toLocaleString()} blocks from previous stop`;
+    if (leg?.kind === "walk") detail = `${Math.round(leg.distance).toLocaleString()} blocks from previous stop`;
+    else if (leg?.kind === "portal") detail = "Confirmed portal hop";
+    else if (leg?.kind === "broken") detail = "Broken portal pair";
     else if (index && pin && routeStops[index - 1]) detail = "Portal connection needed";
-    meta.textContent = pin ? `${getDimMeta(pin.dimension).label} · ${detail}` : "This place is no longer available.";
+    meta.textContent = pin ? `${getDimMeta(pin.dimension).label} · ${detail}`
+      : (leg?.kind === "broken" ? "Broken portal pair · " : "") + "This place is no longer available.";
     const actions = document.createElement("div");
     actions.className = "route-stop-actions";
     const up = routeAction("Move up", () => moveRouteStop(index, -1), index === 0);
@@ -2604,20 +2637,20 @@
     pinCardYEl.textContent = String(Math.round(pin.y));
     pinCardZEl.textContent = String(Math.round(pin.z));
 
-    // Portal 1:8 paired coords & Jump button
+    // An estimate is displayed for a portal without a valid explicit partner.
     if (
-      pin.category === "portal" &&
+      pin.category === "portal" && !(pin.radius > 0) &&
       (pin.dimension === "minecraft:overworld" || pin.dimension === "minecraft:the_nether")
     ) {
       const toNether = pin.dimension === "minecraft:overworld";
       const targetX = toNether ? Math.round(pin.x / 8) : Math.round(pin.x * 8);
       const targetZ = toNether ? Math.round(pin.z / 8) : Math.round(pin.z * 8);
-      pinCardPortalCoordsEl.textContent = toNether
-        ? `Paired Nether 1:8 → X ${targetX}, Z ${targetZ}`
-        : `Paired Overworld 8:1 → X ${targetX}, Z ${targetZ}`;
-      pinCardPortalJumpBtn.textContent = toNether
-        ? "Jump to Nether Portal"
-        : "Jump to Overworld Portal";
+      const paired = confirmedPortal(pin);
+      const estimate = `Estimated ${toNether ? "Nether 1:8" : "Overworld 8:1"} → X ${targetX}, Z ${targetZ}`;
+      pinCardPortalCoordsEl.textContent = paired
+        ? `Confirmed · ${paired.name} · X ${paired.x}, Z ${paired.z}`
+        : (portalRecord(pin.id) ? "Broken pair · " : "") + estimate;
+      pinCardPortalJumpBtn.textContent = paired ? "Jump to paired portal" : "View estimated location";
       pinCardPortalBoxEl.classList.remove("hidden");
     } else {
       pinCardPortalBoxEl.classList.add("hidden");
@@ -3011,9 +3044,9 @@
     const cx = Math.round(state.cursor.x);
     const cz = Math.round(state.cursor.z);
     if (state.activeDimension === "minecraft:overworld") {
-      portalHintEl.textContent = `Nether 1:8 → X ${Math.round(cx / 8)}, Z ${Math.round(cz / 8)}`;
+      portalHintEl.textContent = `Est. Nether 1:8 → X ${Math.round(cx / 8)}, Z ${Math.round(cz / 8)}`;
     } else if (state.activeDimension === "minecraft:the_nether") {
-      portalHintEl.textContent = `Overworld 8:1 → X ${cx * 8}, Z ${cz * 8}`;
+      portalHintEl.textContent = `Est. Overworld 8:1 → X ${cx * 8}, Z ${cz * 8}`;
     } else {
       portalHintEl.textContent = "";
     }
@@ -5353,6 +5386,12 @@
   pinCardPortalJumpBtn.addEventListener("click", () => {
     const pin = state.pins.find((p) => p.id === state.selectedPinId);
     if (!pin || pin.category !== "portal") return;
+    const paired = confirmedPortal(pin);
+    if (paired) {
+      if (!inCollectionView(paired)) showAllCollections();
+      focusPin(paired.id, true);
+      return;
+    }
     let targetDim, targetX, targetZ;
     if (pin.dimension === "minecraft:overworld") {
       targetDim = "minecraft:the_nether";
@@ -5374,18 +5413,7 @@
       state.camera.targetZoom = 1.25;
     }
 
-    // If a paired portal pin exists near the target coords in the destination dimension, select it
-    const paired = state.pins.find(
-      (p) =>
-        p.dimension === targetDim &&
-        p.category === "portal" &&
-        Math.hypot(p.x - targetX, p.z - targetZ) <= 24
-    );
-    if (paired) {
-      focusPin(paired.id, false);
-    } else {
-      clearSelection();
-    }
+    clearSelection();
   });
 
   pinCardEditBtn.addEventListener("click", () => {

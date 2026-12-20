@@ -214,6 +214,7 @@ public final class ServerStateSnapshotter {
 
         root.add("offlinePlayers", buildOfflinePlayersJson(onlineUuids, avatarManager));
         root.add("pins", pinStore != null ? pinStore.toJsonArray() : new JsonArray());
+        root.add("portalPairs", pinStore != null ? GSON.toJsonTree(pinStore.portalPairs.list()) : new JsonArray());
         root.addProperty("pinsEnabled", config.enableWebPinEditing);
         boolean activityOn = activityTracker != null && config.enableActivityFeed;
         root.addProperty("activityEnabled", config.enableActivityFeed);

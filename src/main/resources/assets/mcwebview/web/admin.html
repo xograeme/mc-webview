@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v1.9.3</span>
+          <span class="version-badge">v1.9.4</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -61,6 +61,7 @@
         <button type="button" data-view="performance">Performance</button>
         <button type="button" data-view="players">Players</button>
         <button type="button" data-view="rendering">Rendering</button>
+        <button type="button" data-view="portals">Portal pairs</button>
         <button type="button" data-view="experiments">Experiments</button>
       </nav>
       <div id="demoNotice" class="hidden">
@@ -231,6 +232,19 @@
           </div>
         </article>
 
+      </section>
+      <section class="hidden ops-card" data-views="portals" aria-labelledby="portalAdminHeading">
+        <div class="ops-card-head"><h2 id="portalAdminHeading" class="ops-card-title">Confirmed portal pairs</h2></div>
+        <p>Link two existing portal waypoints. Players can use the pair in either direction by adding both endpoints to a route.</p>
+        <form id="portalPairForm" class="ops-form">
+          <div class="portal-pair-fields">
+            <div class="form-field"><label for="portalOverworld">Overworld waypoint</label><select id="portalOverworld" required></select></div>
+            <div class="form-field"><label for="portalNether">Nether waypoint</label><select id="portalNether" required></select></div>
+          </div>
+          <div><button id="portalPairSave" type="submit" class="action-btn primary" disabled>Confirm pair</button></div>
+        </form>
+        <p id="portalPairFeedback" class="ops-feedback" role="status"></p>
+        <ul id="portalPairList" class="portal-pair-list" aria-label="Saved portal pairs"></ul>
       </section>
       <section class="hidden" data-views="rendering">
         <article class="ops-card">

@@ -335,6 +335,145 @@
   }
 
   const el = id => document.getElementById(id);
+  const portalOverworld = el("portalOverworld");
+  const portalNether = el("portalNether");
+  const portalPairSave = el("portalPairSave");
+  const portalPairList = el("portalPairList");
+  const portalPairFeedback = el("portalPairFeedback");
+  const portalLoadError = "Could not load portal pairs.";
+  const demoPortalData = {
+    portals: [
+      {id: "demo-ow-portal", name: "Overworld Hub Portal", dimension: "minecraft:overworld", x: 96, y: 66, z: -64},
+      {id: "demo-nether-portal", name: "Nether Roof Hub", dimension: "minecraft:the_nether", x: 12, y: 128, z: -8},
+      {id: "demo-ow-cliff", name: "Cliffside portal", dimension: "minecraft:overworld", x: 460, y: 115, z: 112},
+      {id: "demo-nether-cliff", name: "Cliffside portal", dimension: "minecraft:the_nether", x: 91, y: 72, z: 33},
+    ],
+    pairs: [{id: "demo-hub-link", overworldId: "demo-ow-portal", netherId: "demo-nether-portal"}],
+  };
+  let portalAdminRequest = null;
+  let portalAdminSignature = "";
+  let portalAdminBusy = false;
+
+  function labelPortal(pin) {
+    return pin ? `${pin.name} · X ${pin.x}, Z ${pin.z} · Y ${pin.y}` : "Missing or invalid waypoint";
+  }
+
+  function syncPortalPairSave() {
+    portalPairSave.disabled = portalAdminBusy || !portalOverworld.value || !portalNether.value;
+  }
+
+  function renderPortalAdmin(data) {
+    const signature = JSON.stringify(data);
+    if (signature === portalAdminSignature) return;
+    portalAdminSignature = signature;
+    const byId = new Map(data.portals.map(pin => [pin.id, pin]));
+    const paired = new Set(data.pairs.flatMap(pair => [pair.overworldId, pair.netherId]));
+    for (const [select, dim] of [[portalOverworld, "minecraft:overworld"], [portalNether, "minecraft:the_nether"]]) {
+      const prior = select.value;
+      const available = data.portals.filter(pin => pin.dimension === dim && !paired.has(pin.id));
+      const labels = available.map(pin => [pin.id, labelPortal(pin)]);
+      const counts = new Map();
+      for (const [, label] of labels) counts.set(label, (counts.get(label) || 0) + 1);
+      select.replaceChildren(new Option(available.length ? "Choose a portal" : "No unpaired portals", ""),
+        ...labels.map(([id, label]) => new Option(counts.get(label) > 1 ? `${label} · ${id}` : label, id)));
+      if (available.some(pin => pin.id === prior)) select.value = prior;
+    }
+    const rows = data.pairs.map(pair => {
+      const ow = byId.get(pair.overworldId);
+      const nether = byId.get(pair.netherId);
+      const broken = ow?.dimension !== "minecraft:overworld" || nether?.dimension !== "minecraft:the_nether";
+      const row = document.createElement("li");
+      row.dataset.broken = String(broken);
+      const detail = document.createElement("div");
+      const status = document.createElement("strong");
+      status.textContent = broken ? "Broken pair" : "Confirmed pair";
+      const endpoints = document.createElement("span");
+      endpoints.textContent = ` · Overworld: ${labelPortal(ow)} ↔ Nether: ${labelPortal(nether)}`;
+      detail.append(status, endpoints);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "action-btn danger";
+      remove.textContent = "Remove pair";
+      remove.addEventListener("click", () => {
+        if (remove.textContent === "Confirm removal") changePortalPair(pair.id);
+        else remove.textContent = "Confirm removal";
+      });
+      row.append(detail, remove);
+      return row;
+    });
+    if (!rows.length) {
+      const empty = document.createElement("li");
+      empty.textContent = "No portal pairs yet.";
+      rows.push(empty);
+    }
+    portalPairList.replaceChildren(...rows);
+    syncPortalPairSave();
+  }
+
+  async function refreshPortalAdmin() {
+    if (state.view !== "portals" || portalAdminRequest || portalAdminBusy) return;
+    if (state.demoMode) {
+      renderPortalAdmin(demoPortalData);
+      return;
+    }
+    const request = new AbortController();
+    portalAdminRequest = request;
+    try {
+      const response = await adminFetch("/api/admin/portal-pairs", {signal: request.signal});
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (!request.signal.aborted && state.view === "portals") {
+        if (portalPairFeedback.textContent === portalLoadError) portalPairFeedback.textContent = "";
+        renderPortalAdmin(data);
+      }
+    } catch {
+      if (!request.signal.aborted) portalPairFeedback.textContent = portalLoadError;
+    } finally {
+      if (portalAdminRequest === request) portalAdminRequest = null;
+    }
+  }
+
+  async function changePortalPair(removeId) {
+    if (!state.unlocked || portalAdminBusy) return;
+    const session = state.session;
+    const pair = {overworldId: portalOverworld.value, netherId: portalNether.value};
+    if (!removeId && (!pair.overworldId || !pair.netherId)) return;
+    portalAdminRequest?.abort();
+    portalAdminRequest = null;
+    portalAdminBusy = true;
+    syncPortalPairSave();
+    try {
+      if (state.demoMode) {
+        if (removeId) demoPortalData.pairs = demoPortalData.pairs.filter(item => item.id !== removeId);
+        else demoPortalData.pairs.push({...pair, id: "demo-pair-" + Date.now()});
+      } else {
+        const response = await adminFetch("/api/admin/portal-pairs" + (removeId ? "?id=" + encodeURIComponent(removeId) : ""), {
+          method: removeId ? "DELETE" : "POST",
+          headers: {"Content-Type": "application/json"},
+          body: removeId ? undefined : JSON.stringify(pair),
+        });
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({}));
+          throw new Error(body.error || "Could not save portal pair.");
+        }
+      }
+      if (session === state.session) portalPairFeedback.textContent = removeId ? "Pair removed. Its waypoints are unchanged." : "Portal pair saved.";
+    } catch (error) {
+      if (session === state.session) portalPairFeedback.textContent = error.message;
+    } finally {
+      if (session === state.session) {
+        portalAdminBusy = false;
+        syncPortalPairSave();
+        refreshPortalAdmin();
+      }
+    }
+  }
+  portalOverworld.addEventListener("change", syncPortalPairSave);
+  portalNether.addEventListener("change", syncPortalPairSave);
+  el("portalPairForm").addEventListener("submit", event => {
+    event.preventDefault();
+    changePortalPair(null);
+  });
   const nav = dashboardEl.querySelectorAll(".ops-nav button");
   const demoExperiments = { enabled: [], changes: [], revision: 0 };
   let demoScenario = null;
@@ -1096,6 +1235,15 @@
   el("disableExperiments").addEventListener("click", () => changeExperiment("all", false));
 
   function resetSession() {
+    portalAdminRequest?.abort();
+    portalAdminRequest = null;
+    portalAdminSignature = "";
+    portalAdminBusy = false;
+    portalPairList.replaceChildren();
+    portalOverworld.replaceChildren();
+    portalNether.replaceChildren();
+    portalPairFeedback.textContent = "";
+    syncPortalPairSave();
     endDemoScenario();
     clearDiagnostic();
     clearTimeline();
@@ -1200,6 +1348,7 @@
     el("onlineSummary").textContent = state.players.length;
     el("queueSummary").textContent = state.metrics.render?.enabled === false ? "Disabled" : (state.metrics.render?.queuedChunks || 0).toLocaleString() + " chunks";
     updateFreshness();
+    refreshPortalAdmin();
     renderExperiments();
     const showHistory = state.view === "performance" && state.experiments?.enabled.includes("extendedHistory");
     el("historyPanel").classList.toggle("hidden", !showHistory);

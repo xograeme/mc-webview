@@ -91,6 +91,7 @@ public final class PinStore {
     private final Map<String, Pin> pinsById = new LinkedHashMap<>();
     private Path storageFile;
     final WaypointCollections collections = new WaypointCollections();
+    final PortalPairs portalPairs = new PortalPairs();
 
     public void start(MinecraftServer server) {
         Path file = server.getSavePath(WorldSavePath.ROOT).resolve("mcwebview-pins.json");
@@ -107,6 +108,11 @@ public final class PinStore {
             } catch (IOException ex) {
                 LOGGER.warn("Could not load waypoint collections", ex);
             }
+            try {
+                portalPairs.start(filePath.toAbsolutePath().resolveSibling("mcwebview-portal-pairs.json"));
+            } catch (IOException ex) {
+                LOGGER.warn("Could not load portal pairs", ex);
+            }
             LOGGER.info("MC WebView pin store ready (storage: {}, pins: {})", filePath, pinsById.size());
         }
     }
@@ -115,6 +121,7 @@ public final class PinStore {
         synchronized (lock) {
             this.storageFile = null;
             collections.stop();
+            portalPairs.stop();
             this.pinsById.clear();
         }
     }
@@ -128,6 +135,16 @@ public final class PinStore {
     java.util.Set<String> pinIds() {
         synchronized (lock) {
             return java.util.Set.copyOf(pinsById.keySet());
+        }
+    }
+
+    PortalPairs.Pair pairPortals(String overworldId, String netherId) throws IOException {
+        synchronized (lock) {
+            if (!PortalPairs.eligible(pinsById.get(overworldId), PortalPairs.OVERWORLD)
+                || !PortalPairs.eligible(pinsById.get(netherId), PortalPairs.NETHER)) {
+                throw new IllegalArgumentException("Choose an existing portal waypoint in each dimension");
+            }
+            return portalPairs.add(overworldId, netherId);
         }
     }
 

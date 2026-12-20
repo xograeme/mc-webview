@@ -151,6 +151,7 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/inspect", this::handleApiInspect);
         httpServer.createContext("/api/pins", this::handleApiPins);
         httpServer.createContext("/api/collections", this::handleApiCollections);
+        httpServer.createContext("/api/admin/portal-pairs", this::handleApiPortalPairs);
         httpServer.createContext("/api/admin/metrics", this::handleApiAdminMetrics);
         httpServer.createContext("/api/admin/players", this::handleApiAdminPlayers);
         httpServer.createContext("/api/admin/player-session", this::handleApiAdminPlayerSession);
@@ -981,6 +982,55 @@ public final class WebViewHttpServer {
             return false;
         }
         return true;
+    }
+
+    private void handleApiPortalPairs(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equals(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!requireAdmin(exchange)) return;
+            if (pinStore == null) {
+                sendJsonError(exchange, 503, "Portal pair storage unavailable");
+                return;
+            }
+            try {
+                switch (method) {
+                    case "GET" -> {
+                        JsonObject result = new JsonObject();
+                        result.add("pairs", GSON.toJsonTree(pinStore.portalPairs.list()));
+                        JsonArray portals = new JsonArray();
+                        for (var pin : pinStore.listPins(null)) {
+                            if (PortalPairs.eligible(pin, PortalPairs.OVERWORLD) || PortalPairs.eligible(pin, PortalPairs.NETHER)) {
+                                portals.add(PinStore.toJsonObject(pin));
+                            }
+                        }
+                        result.add("portals", portals);
+                        sendJson(exchange, 200, GSON.toJson(result));
+                    }
+                    case "POST" -> {
+                        JsonObject body = readJsonObjectBody(exchange);
+                        if (body == null) return;
+                        var pair = pinStore.pairPortals(getOptionalString(body, "overworldId"), getOptionalString(body, "netherId"));
+                        sendJson(exchange, 201, GSON.toJson(pair));
+                    }
+                    case "DELETE" -> {
+                        String id = parseQuery(exchange.getRequestURI().getRawQuery()).get("id");
+                        if (id == null || id.isBlank()) sendJsonError(exchange, 400, "Portal pair ID is required");
+                        else if (!pinStore.portalPairs.remove(id)) sendJsonError(exchange, 404, "Portal pair not found");
+                        else sendJson(exchange, 200, "{\"deleted\":true}");
+                    }
+                    default -> sendJsonError(exchange, 405, "Method Not Allowed");
+                }
+            } catch (IllegalArgumentException ex) {
+                sendJsonError(exchange, 400, ex.getMessage());
+            } catch (IOException ex) {
+                sendJsonError(exchange, 500, "Could not write portal pairs");
+            }
+        }
     }
 
     private void handleApiCollections(HttpExchange exchange) throws IOException {
