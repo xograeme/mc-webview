@@ -1,5 +1,6 @@
 package com.mcwebview;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -1308,6 +1309,48 @@ public final class TerrainTileManager {
                 }
             });
         }
+    }
+
+
+    static final int COVERAGE_WINDOW_LIMIT = 16;
+    private static final int COVERAGE_QUEUE_READ_LIMIT = 16_384;
+
+    JsonObject buildCoverageJson(String dim, int minRx, int maxRx, int minRz, int maxRz) {
+        Map<String, Long> revisions = tileRevisions.get(dim);
+        JsonArray rendered = new JsonArray();
+        if (revisions != null) {
+            for (int rz = minRz; rz <= maxRz; rz++) {
+                for (int rx = minRx; rx <= maxRx; rx++) {
+                    String key = rx + "," + rz;
+                    if (revisions.containsKey(key)) rendered.add(key);
+                }
+            }
+        }
+
+        Set<String> queued = new HashSet<>();
+        int inspected = 0;
+        boolean queueTruncated = false;
+        for (ChunkJob job : chunkQueue) {
+            if (inspected++ == COVERAGE_QUEUE_READ_LIMIT) {
+                queueTruncated = true;
+                break;
+            }
+            if (!job.dimId().equals(dim)) continue;
+            int rx = Math.floorDiv(job.cx(), CHUNKS_PER_REGION);
+            int rz = Math.floorDiv(job.cz(), CHUNKS_PER_REGION);
+            if (rx >= minRx && rx <= maxRx && rz >= minRz && rz <= maxRz) {
+                queued.add(rx + "," + rz);
+            }
+        }
+
+        JsonArray queuedTiles = new JsonArray();
+        for (String key : queued) queuedTiles.add(key);
+        JsonObject result = new JsonObject();
+        result.add("rendered", rendered);
+        result.add("queued", queuedTiles);
+        result.addProperty("hasRenderedTiles", revisions != null && !revisions.isEmpty());
+        result.addProperty("queueTruncated", queueTruncated);
+        return result;
     }
 
     // HTTP & Status API Accessors

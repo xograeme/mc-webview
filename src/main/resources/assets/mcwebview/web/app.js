@@ -320,6 +320,7 @@
     tileSize: 512,
     tileCache: new Map(),
     demoTileCache: new Map(),
+    coverage: { key: "", areaSignature: "", timer: null, request: null, overlay: null },
     demoMode: new URLSearchParams(window.location.search).get("demo") === "1" || window.location.protocol === "file:",
     connectionState: "connecting", // live | demo | offline | connecting
     consecutiveFailures: 0,
@@ -498,6 +499,7 @@
       y: 65,
       z: 0,
       note: "Community trading hall, anvil station, and starter supplies.",
+      radius: 192,
       color: "#38bdf8",
       createdBy: "Admin",
       createdAt: Date.now() - 86400000 * 5,
@@ -876,6 +878,7 @@
   }
 
   function setLayersOpen(open) {
+    if (open && coverageOpen()) setCoverageOpen(false, false);
     state.layersOpen = Boolean(open);
     layersPopoverEl.classList.toggle("hidden", !state.layersOpen);
     layersBtn.classList.toggle("active", state.layersOpen);
@@ -908,6 +911,8 @@
 
   function setDemoMode(enabled) {
     state.demoMode = enabled;
+    coverageAreaSelect.value = "";
+    resetCoverageData();
     loadRouteDraft();
     resetCollections();
     state.trackedPlayers.clear();
@@ -1031,6 +1036,8 @@
   function setActiveDimension(dimId, skipHashSync = false) {
     const prevDim = state.activeDimension;
     state.activeDimension = dimId;
+    const coverageArea = getCoverageAreaPin();
+    if (coverageArea && coverageArea.dimension !== dimId) coverageAreaSelect.value = "";
     if (prevDim !== dimId && (state.measureStart || state.measureEnd)) {
       state.measureStart = null;
       state.measureEnd = null;
@@ -1884,6 +1891,13 @@
   const ROUTE_STOP_LIMIT = 20;
   const ROUTE_GRID = 16;
   const ROUTE_GRID_LIMIT = 1024;
+  const coverageBtn = document.getElementById("coverageBtn");
+  const coveragePanel = document.getElementById("coveragePanel");
+  const coverageCloseBtn = document.getElementById("coverageClose");
+  const coverageRefreshBtn = document.getElementById("coverageRefresh");
+  const coverageAreaSelect = document.getElementById("coverageArea");
+  const coverageSummaryEl = document.getElementById("coverageSummary");
+  const coverageDetailEl = document.getElementById("coverageDetail");
   const routeBtn = document.getElementById("routePlannerBtn");
   const routePanel = document.getElementById("routePlanner");
   const routeSearch = document.getElementById("routeSearch");
@@ -2188,13 +2202,14 @@
         : matches.length ? `Showing ${shown.length} of ${matches.length} matches.` : "No matching places.";
   }
 
-  function setRouteOpen(open) {
+  function setRouteOpen(open, focusButton = true) {
+    if (open && coverageOpen()) setCoverageOpen(false, false);
     routePanel.classList.toggle("hidden", !open);
     routeBtn.setAttribute("aria-expanded", String(open));
     if (open) {
       syncRoute();
       routeSearch.focus();
-    } else routeBtn.focus({preventScroll: true});
+    } else if (focusButton) routeBtn.focus({preventScroll: true});
   }
   loadRouteDraft();
   routeBtn.addEventListener("click", () => setRouteOpen(routePanel.classList.contains("hidden")));
@@ -2225,7 +2240,232 @@
     routeSearch.focus();
   });
 
+
+  // Exploration coverage uses tile index entries and queued jobs without requesting terrain images.
+  const COVERAGE_MAX_WINDOW_SPAN = 16;
+  const COVERAGE_TILE_PIXELS = 32;
+
+  function coverageOpen() {
+    return !coveragePanel.classList.contains("hidden");
+  }
+
+  function getCoverageAreaPin() {
+    return state.pins.find(pin => pin.id === coverageAreaSelect.value && pin.radius > 0);
+  }
+
+  function renderCoverageAreaOptions() {
+    const areas = state.pins.filter(pin => pin.radius > 0);
+    areas.sort((a, b) => a.name.localeCompare(b.name));
+    const signature = JSON.stringify(areas.map(pin => [pin.id, pin.name, pin.dimension, pin.x, pin.z]));
+    if (signature === state.coverage.areaSignature) return;
+    state.coverage.areaSignature = signature;
+    const selected = coverageAreaSelect.value;
+    coverageAreaSelect.replaceChildren(new Option("Visible map window", ""));
+    for (const pin of areas) {
+      const label = pin.name + " · " + getDimMeta(pin.dimension).label + " · " + pin.x + ", " + pin.z;
+      coverageAreaSelect.add(new Option(label, pin.id));
+    }
+    coverageAreaSelect.value = areas.some(pin => pin.id === selected) ? selected : "";
+  }
+
+  function resetCoverageData() {
+    const coverage = state.coverage;
+    clearTimeout(coverage.timer);
+    coverage.request?.abort();
+    coverage.request = null;
+    coverage.key = "";
+    coverage.overlay = null;
+  }
+
+  function coverageBounds(area, tileSize) {
+    const topLeft = area
+      ? { x: area.x - area.radius, z: area.z - area.radius }
+      : screenToWorld(0, 0);
+    const bottomRight = area
+      ? { x: area.x + area.radius, z: area.z + area.radius }
+      : screenToWorld(state.viewW, state.viewH);
+    const minTile = Math.floor(-2147483648 / tileSize);
+    const maxTile = Math.floor(2147483647 / tileSize);
+    const tileAt = block => Math.max(minTile, Math.min(maxTile, Math.floor(block / tileSize)));
+    let minRx = tileAt(topLeft.x);
+    let maxRx = tileAt(bottomRight.x);
+    let minRz = tileAt(topLeft.z);
+    let maxRz = tileAt(bottomRight.z);
+    const clipped = maxRx - minRx >= COVERAGE_MAX_WINDOW_SPAN || maxRz - minRz >= COVERAGE_MAX_WINDOW_SPAN;
+    if (maxRx - minRx >= COVERAGE_MAX_WINDOW_SPAN) {
+      minRx = Math.floor((minRx + maxRx - COVERAGE_MAX_WINDOW_SPAN + 1) / 2);
+      maxRx = minRx + COVERAGE_MAX_WINDOW_SPAN - 1;
+    }
+    if (maxRz - minRz >= COVERAGE_MAX_WINDOW_SPAN) {
+      minRz = Math.floor((minRz + maxRz - COVERAGE_MAX_WINDOW_SPAN + 1) / 2);
+      maxRz = minRz + COVERAGE_MAX_WINDOW_SPAN - 1;
+    }
+    return { minRx, maxRx, minRz, maxRz, clipped };
+  }
+
+  function tileIntersectsArea(rx, rz, tileSize, area) {
+    const x = rx * tileSize;
+    const z = rz * tileSize;
+    const dx = Math.max(x - area.x, area.x - (x + tileSize), 0);
+    const dz = Math.max(z - area.z, area.z - (z + tileSize), 0);
+    return dx * dx + dz * dz < area.radius * area.radius;
+  }
+
+  function updateCoverageWindow() {
+    if (!coverageOpen() || !state.data) return;
+    const tileSize = state.tileSize || 512;
+    const dim = state.activeDimension;
+    const area = getCoverageAreaPin();
+    const bounds = coverageBounds(area, tileSize);
+    const { minRx, maxRx, minRz, maxRz } = bounds;
+    const key = [state.demoMode, dim, area?.id, area?.name, area?.x, area?.z, area?.radius,
+      minRx, maxRx, minRz, maxRz, bounds.clipped].join("|");
+    if (state.coverage.key === key) return;
+
+    resetCoverageData();
+    state.coverage.key = key;
+    coverageSummaryEl.textContent = "Reading existing map coverage…";
+    coverageDetailEl.textContent = "";
+    state.coverage.timer = setTimeout(() => fetchCoverage(dim, tileSize, area, bounds), 150);
+  }
+
+  async function fetchCoverage(dim, tileSize, area, bounds) {
+    const request = new AbortController();
+    state.coverage.request = request;
+    const { minRx, maxRx, minRz, maxRz } = bounds;
+    try {
+      let payload;
+      if (state.demoMode) {
+        const index = state.data.tiles?.[dim];
+        const rendered = [];
+        for (let rz = minRz; rz <= maxRz; rz++) {
+          for (let rx = minRx; rx <= maxRx; rx++) {
+            const key = rx + "," + rz;
+            if (index?.[key] !== undefined) rendered.push(key);
+          }
+        }
+        payload = { rendered, queued: [], hasRenderedTiles: Boolean(index && Object.keys(index).length) };
+      } else {
+        const params = new URLSearchParams({ dim, minRx, maxRx, minRz, maxRz });
+        const response = await fetch("/api/coverage?" + params, { cache: "no-store", signal: request.signal });
+        if (response.status === 404) throw new Error("Terrain rendering is disabled.");
+        if (!response.ok) throw new Error("Could not load coverage (HTTP " + response.status + ").");
+        payload = await response.json();
+      }
+      if (!request.signal.aborted) applyCoveragePayload(payload, dim, tileSize, area, bounds);
+    } catch (error) {
+      if (!request.signal.aborted) {
+        coverageSummaryEl.textContent = error instanceof TypeError
+          ? "Could not reach the coverage endpoint." : error.message;
+      }
+    }
+  }
+
+  function applyCoveragePayload(payload, dim, tileSize, area, bounds) {
+    const { minRx, maxRx, minRz, maxRz, clipped } = bounds;
+    const pixels = COVERAGE_TILE_PIXELS;
+    const overlay = document.createElement("canvas");
+    overlay.width = (maxRx - minRx + 1) * pixels;
+    overlay.height = (maxRz - minRz + 1) * pixels;
+    const overlayCtx = overlay.getContext("2d");
+    const rendered = new Set(payload.rendered);
+    const queued = new Set(payload.queued);
+    let total = 0;
+    let renderedCount = 0;
+    let queuedCount = 0;
+    let gapCount = 0;
+    for (let rz = minRz; rz <= maxRz; rz++) {
+      for (let rx = minRx; rx <= maxRx; rx++) {
+        if (area && !tileIntersectsArea(rx, rz, tileSize, area)) continue;
+        const key = rx + "," + rz;
+        const x = (rx - minRx) * pixels;
+        const y = (rz - minRz) * pixels;
+        const hasTile = rendered.has(key);
+        const hasQueue = queued.has(key);
+        total++;
+        if (hasTile) renderedCount++;
+        if (hasQueue) queuedCount++;
+        if (!hasTile && !hasQueue) gapCount++;
+        overlayCtx.fillStyle = hasTile ? "#22c55e65" : hasQueue ? "#fbbf2475" : "#fb718535";
+        overlayCtx.fillRect(x, y, pixels, pixels);
+        overlayCtx.strokeStyle = hasQueue ? "#fde047e0" : hasTile ? "#4ade8090" : "#fb718570";
+        overlayCtx.strokeRect(x + 0.5, y + 0.5, pixels - 1, pixels - 1);
+      }
+    }
+    state.coverage.overlay = { canvas: overlay, tileSize, bounds, area };
+    const label = getDimMeta(dim).label + (area ? " · " + area.name : "");
+    const queueCount = payload.queueTruncated ? "at least " + queuedCount : queuedCount;
+    coverageSummaryEl.textContent = label + " · " + renderedCount + " of " + total + " tiles rendered"
+      + (state.demoMode ? "" : " · " + queueCount + " with known queued chunks")
+      + " · " + gapCount + " with no map data or known queue.";
+    const notes = [];
+    if (!payload.hasRenderedTiles) notes.push("No rendered tiles in this dimension.");
+    if (clipped) notes.push("Showing the centre 16 × 16 tiles. Zoom in for a closer view.");
+    if (payload.queueTruncated) notes.push("Queue coverage is incomplete.");
+    if (state.demoMode) notes.push("Queue positions are unavailable in Demo Preview.");
+    coverageDetailEl.textContent = notes.join(" ");
+  }
+
+  function drawCoverageOverlay() {
+    updateCoverageWindow();
+    const overlay = state.coverage.overlay;
+    if (!overlay) return;
+    const { canvas, tileSize, bounds, area } = overlay;
+    const origin = worldToScreen(bounds.minRx * tileSize, bounds.minRz * tileSize);
+    const scale = tileSize * state.camera.zoom / COVERAGE_TILE_PIXELS;
+    ctx.save();
+    if (area) {
+      const center = worldToScreen(area.x, area.z);
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, area.radius * state.camera.zoom, 0, 2 * Math.PI);
+      ctx.clip();
+    }
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(canvas, origin.x, origin.y, canvas.width * scale, canvas.height * scale);
+    ctx.restore();
+  }
+
+  function setCoverageOpen(open, focusButton = true) {
+    if (open) {
+      setRouteOpen(false, false);
+      setLayersOpen(false);
+      clearTimeout(state.inspectTimer);
+      state.inspectSeq++;
+      setCursorInspectDisplay(null, null);
+      renderCoverageAreaOptions();
+    }
+    coveragePanel.classList.toggle("hidden", !open);
+    coverageBtn.classList.toggle("active", open);
+    coverageBtn.setAttribute("aria-expanded", String(open));
+    if (open) {
+      updateCoverageWindow();
+      if (focusButton) coverageAreaSelect.focus({ preventScroll: true });
+    } else {
+      resetCoverageData();
+      if (focusButton) coverageBtn.focus({ preventScroll: true });
+    }
+  }
+
+  coverageBtn.addEventListener("click", () => setCoverageOpen(!coverageOpen()));
+  coverageCloseBtn.addEventListener("click", () => setCoverageOpen(false));
+  coverageRefreshBtn.addEventListener("click", () => {
+    resetCoverageData();
+    updateCoverageWindow();
+  });
+  coverageAreaSelect.addEventListener("change", () => {
+    const area = getCoverageAreaPin();
+    if (area) {
+      setActiveDimension(area.dimension);
+      state.following = false;
+      state.camera.targetX = area.x;
+      state.camera.targetZ = area.z;
+      state.camera.targetZoom = clampZoom(Math.min(state.viewW, state.viewH) * 0.38 / area.radius);
+    }
+    updateCoverageWindow();
+  });
+
   function renderPinsSidebar() {
+    if (coverageOpen()) renderCoverageAreaOptions();
     renderAtlasSearch();
     renderCollectionPanel();
     syncRoute();
@@ -3244,7 +3484,9 @@
     if (state.showGrid) {
       drawGrid(width, height, dimMeta);
     }
-    const retrying = state.showTerrain && drawTerrain(width, height, dpr);
+    const showingCoverage = coverageOpen();
+    const retrying = !showingCoverage && state.showTerrain && drawTerrain(width, height, dpr);
+    if (showingCoverage) drawCoverageOverlay();
     tileRetryEl.classList.toggle("hidden", !retrying);
     if (state.showDayNight) {
       drawDayNightTint(width, height);
@@ -3419,6 +3661,7 @@
   }
 
   function scheduleCursorInspect(rx, rz) {
+    if (coverageOpen()) return;
     const dim = state.activeDimension;
     if (state.demoMode) {
       const sample = sampleDemoSurface(dim, rx, rz);
@@ -5485,6 +5728,10 @@
 
   window.addEventListener("keydown", (e) => {
     if (collectionDialog.open) return;
+    if (e.key === "Escape" && coverageOpen()) {
+      setCoverageOpen(false);
+      return;
+    }
     if (e.key === "Escape" && !routePanel.classList.contains("hidden")) {
       setRouteOpen(false);
       return;

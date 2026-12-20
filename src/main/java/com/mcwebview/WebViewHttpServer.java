@@ -147,6 +147,7 @@ public final class WebViewHttpServer {
 
         httpServer.createContext("/api/status", this::handleApiStatus);
         httpServer.createContext("/api/tiles", this::handleApiTile);
+        httpServer.createContext("/api/coverage", this::handleApiCoverage);
         httpServer.createContext("/api/avatar", this::handleApiAvatar);
         httpServer.createContext("/api/inspect", this::handleApiInspect);
         httpServer.createContext("/api/pins", this::handleApiPins);
@@ -303,6 +304,61 @@ public final class WebViewHttpServer {
         } finally {
             exchange.close();
         }
+    }
+
+
+    private void handleApiCoverage(HttpExchange exchange) throws IOException {
+        try {
+            applyCommonHeaders(exchange.getResponseHeaders());
+            if ("OPTIONS".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                exchange.getResponseHeaders().set("Allow", "GET, OPTIONS");
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (tileManager == null || activeConfig == null || !activeConfig.enableTerrain) {
+                sendJsonError(exchange, 404, "Terrain disabled");
+                return;
+            }
+
+            Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
+            String dim = params.get("dim");
+            if (dim == null || dim.isBlank() || dim.length() > 128 || Identifier.tryParse(dim) == null) {
+                sendJsonError(exchange, 400, "Invalid dimension identifier");
+                return;
+            }
+
+            int minRx;
+            int maxRx;
+            int minRz;
+            int maxRz;
+            try {
+                minRx = Integer.parseInt(params.get("minRx"));
+                maxRx = Integer.parseInt(params.get("maxRx"));
+                minRz = Integer.parseInt(params.get("minRz"));
+                maxRz = Integer.parseInt(params.get("maxRz"));
+            } catch (NumberFormatException e) {
+                sendJsonError(exchange, 400, "Coverage requires integer tile bounds");
+                return;
+            }
+            if (!validCoverageRange(minRx, maxRx) || !validCoverageRange(minRz, maxRz)) {
+                sendJsonError(exchange, 400, "Coverage window exceeds the tile limits");
+                return;
+            }
+            sendJson(exchange, 200, GSON.toJson(tileManager.buildCoverageJson(dim, minRx, maxRx, minRz, maxRz)));
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private static boolean validCoverageRange(int min, int max) {
+        return min >= Math.floorDiv(Integer.MIN_VALUE, TerrainTileManager.TILE_SIZE)
+            && max <= Math.floorDiv(Integer.MAX_VALUE, TerrainTileManager.TILE_SIZE)
+            && min <= max
+            && (long) max - min < TerrainTileManager.COVERAGE_WINDOW_LIMIT;
     }
 
     private void handleApiAvatar(HttpExchange exchange) throws IOException {

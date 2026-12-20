@@ -310,6 +310,31 @@
           <p class="route-legend"><span>Solid · Rendered coverage</span><span>Dashed · Uncharted or unverified</span></p>
           <p class="route-note">Straight-line estimates. Add both endpoints of a confirmed portal pair to connect dimensions.</p>
         </section>
+        <button id="coverageBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" aria-label="Exploration coverage" aria-expanded="false" aria-controls="coveragePanel" title="Exploration coverage">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h18v18H3z"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>
+          <span>Coverage</span>
+        </button>
+        <section id="coveragePanel" class="coverage-panel hidden" aria-labelledby="coverageTitle">
+          <div class="coverage-heading">
+            <h2 id="coverageTitle">Exploration coverage</h2>
+            <button id="coverageClose" class="card-close" type="button" aria-label="Close exploration coverage">&times;</button>
+          </div>
+          <label for="coverageArea">Named area</label>
+          <select id="coverageArea" class="coverage-select">
+            <option value="">Visible map window</option>
+          </select>
+          <div class="coverage-actions">
+            <button id="coverageRefresh" class="action-btn" type="button">Refresh view</button>
+          </div>
+          <div class="coverage-legend" aria-label="Coverage legend">
+            <span><i class="coverage-swatch rendered" aria-hidden="true"></i>Rendered</span>
+            <span><i class="coverage-swatch queued" aria-hidden="true"></i>Queued</span>
+            <span><i class="coverage-swatch gap" aria-hidden="true"></i>No map data</span>
+          </div>
+          <p id="coverageSummary" class="coverage-summary" role="status" aria-live="polite">Waiting for map records…</p>
+          <p id="coverageDetail" class="coverage-note"></p>
+          <p class="coverage-note">A rendered tile can still contain unmapped sections.</p>
+        </section>
         <button id="collectionFilterBadge" class="map-ctrl-btn map-ctrl-labeled hidden" type="button" title="Manage visible collections">Collections</button>
         <div class="layers-control-wrap">
           <button id="layersBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="layersPopover" title="Toggle map layers">
