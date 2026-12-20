@@ -84,6 +84,8 @@
           <button id="bannerAction" class="banner-btn hidden" type="button"></button>
         </div>
 
+        <div id="atlasViewNotice" class="banner-notice hidden" role="status"></div>
+
         <div id="renderProgressPill" class="render-pill hidden" role="status" aria-live="polite">
           <span class="render-pill-spinner" aria-hidden="true"></span>
           <span id="renderProgressText">Rendering 0 chunks…</span>
@@ -265,7 +267,7 @@
               <span class="readout-sep" aria-hidden="true">·</span>
               <span id="cursorChunk" class="readout-chunk">Chunk 0, 0</span>
             </div>
-            <button id="copyLinkBtn" class="dock-link-btn" type="button" title="Copy shareable map link" aria-label="Copy shareable map link">
+            <button id="copyLinkBtn" class="dock-link-btn" type="button" title="Copy atlas view link" aria-label="Copy atlas view link">
               <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
                 <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
@@ -296,6 +298,10 @@
           <div class="route-heading">
             <h2 id="routePlannerTitle">Route planner</h2>
             <button id="routeClose" class="card-close" type="button" aria-label="Close route planner">&times;</button>
+          </div>
+          <div id="sharedRouteControls" class="hidden">
+            <p class="route-note">Shared route. Changes stay in this tab.</p>
+            <button id="returnToRouteDraft" class="action-btn" type="button">Return to saved route</button>
           </div>
           <label for="routeSearch">Find a stop</label>
           <input id="routeSearch" type="search" placeholder="Waypoint or area" autocomplete="off">

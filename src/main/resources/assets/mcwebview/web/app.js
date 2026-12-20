@@ -144,6 +144,7 @@
   const demoToggleBtn = document.getElementById("demoToggleBtn");
   const mapLoadingOverlayEl = document.getElementById("mapLoadingOverlay");
   const hudTopNoticesEl = document.getElementById("hudTopNotices");
+  const atlasViewNoticeEl = document.getElementById("atlasViewNotice");
   const bannerNoticeEl = document.getElementById("bannerNotice");
   const bannerTextEl = document.getElementById("bannerText");
   const bannerActionEl = document.getElementById("bannerAction");
@@ -913,6 +914,7 @@
     state.demoMode = enabled;
     coverageAreaSelect.value = "";
     resetCoverageData();
+    clearSharedRoute();
     loadRouteDraft();
     resetCollections();
     state.trackedPlayers.clear();
@@ -926,6 +928,7 @@
   function updateNoticesOffset() {
     const hasNotice =
       !bannerNoticeEl.classList.contains("hidden") ||
+      !atlasViewNoticeEl.classList.contains("hidden") ||
       !renderProgressPillEl.classList.contains("hidden");
     const h = hasNotice ? Math.ceil(hudTopNoticesEl.getBoundingClientRect().height) + 8 : 0;
     if (h !== state.noticesOffset) {
@@ -1610,7 +1613,7 @@
   let collections = [];
   let selectedCollections = new Set();
   let visibleCollectionPins = null;
-  let pendingCollection = new URLSearchParams(location.search).get("collection");
+  let pendingCollections = [];
   let collectionRequest = null;
   let collectionRefreshAt = 0;
   let collectionSignature = "";
@@ -1623,7 +1626,8 @@
     if (collectionDialog.open) collectionDialog.close();
     selectedCollections = new Set();
     visibleCollectionPins = null;
-    pendingCollection = null;
+    pendingCollections = [];
+    setAtlasViewNotice("");
     collectionRefreshAt = 0;
     collectionSignature = "";
     collectionStatus.textContent = "";
@@ -1646,27 +1650,32 @@
 
   function acceptCollections(groups) {
     collections = groups;
-    if (pendingCollection) {
-      const shared = collections.find(group => group.id === pendingCollection);
-      pendingCollection = null;
-      collectionStatus.textContent = shared ? `Showing ${shared.name}.` : "Collection unavailable. Showing all places.";
+    if (pendingCollections.length) {
+      const requested = new Set(pendingCollections);
+      pendingCollections = [];
+      const shared = collections.filter(group => requested.has(group.id));
+      selectedCollections = new Set(shared.map(group => group.id));
+      let message = "";
+      if (!shared.length) message = "Collection unavailable. Showing all places.";
+      else if (shared.length < requested.size) message = "Some shared collections are unavailable. Showing the remaining collections.";
+      setAtlasViewNotice(message);
+      collectionStatus.textContent = message || (shared.length === 1 ? "Showing " + shared[0].name + "." : "Showing shared collections.");
       setSidebarTab("pins");
       collectionPanel.open = true;
-      if (shared) selectedCollections = new Set([shared.id]);
     }
     syncCollectionFilter();
   }
 
   async function refreshCollections() {
     if (state.demoMode) {
-      if (!collectionRefreshAt || pendingCollection) {
+      if (!collectionRefreshAt || pendingCollections.length) {
         collectionRefreshAt = Date.now();
         acceptCollections(demoCollections);
       }
       return;
     }
     if (collectionRequest || Date.now() < collectionRefreshAt) return;
-    if (!pendingCollection && state.sidebarTab !== "pins" && !selectedCollections.size) return;
+    if (!pendingCollections.length && state.sidebarTab !== "pins" && !selectedCollections.size) return;
     const request = new AbortController();
     collectionRequest = request;
     collectionRefreshAt = Date.now() + 5000;
@@ -1676,13 +1685,18 @@
       const groups = await response.json();
       if (!request.signal.aborted) acceptCollections(groups);
     } catch {
-      if (!request.signal.aborted) collectionStatus.textContent = "Could not load collections. Try again shortly.";
+      if (!request.signal.aborted) {
+        collectionStatus.textContent = "Could not load collections. Try again shortly.";
+        if (pendingCollections.length) setAtlasViewNotice("Could not load the shared collections. Showing all places for now.");
+      }
     } finally {
       if (collectionRequest === request) collectionRequest = null;
     }
   }
 
   function showAllCollections(message = "Showing all places.") {
+    pendingCollections = [];
+    setAtlasViewNotice("");
     selectedCollections.clear();
     collectionStatus.textContent = message;
     const url = new URL(location.href);
@@ -1906,9 +1920,11 @@
   const routeVisible = document.getElementById("routeVisible");
   const routeStatus = document.getElementById("routeStatus");
   const routeClear = document.getElementById("routeClear");
+  const sharedRouteControls = document.getElementById("sharedRouteControls");
   const routeMaskCache = new WeakMap();
   let routeMaskCanvas;
   let routeIds = [];
+  let sharedRoute = false;
   let routeStops = [];
   let routeLegs = [];
   let routeGeometryKey = "";
@@ -1941,6 +1957,8 @@
   }
 
   function loadRouteDraft() {
+    sharedRoute = false;
+    sharedRouteControls.classList.add("hidden");
     let draft;
     try {
       draft = JSON.parse(localStorage.getItem(routeStorageKey()) || "null");
@@ -1954,6 +1972,7 @@
   }
 
   function saveRouteDraft() {
+    if (sharedRoute) return;
     try {
       localStorage.setItem(routeStorageKey(), JSON.stringify({ids: routeIds, visible: routeVisible.checked}));
     } catch {
@@ -2208,7 +2227,7 @@
     routeBtn.setAttribute("aria-expanded", String(open));
     if (open) {
       syncRoute();
-      routeSearch.focus();
+      if (focusButton) routeSearch.focus();
     } else if (focusButton) routeBtn.focus({preventScroll: true});
   }
   loadRouteDraft();
@@ -2218,6 +2237,10 @@
     setRouteOpen(true);
   });
   document.getElementById("routeClose").addEventListener("click", () => setRouteOpen(false));
+  document.getElementById("returnToRouteDraft").addEventListener("click", () => {
+    clearSharedRoute();
+    routeSearch.focus();
+  });
   routeSearch.addEventListener("input", renderRouteChoices);
   routeSearch.addEventListener("keydown", event => {
     if (event.isComposing) return;
@@ -4961,12 +4984,102 @@
     const hash = formatMapHash(dim, x, z, zoom);
     try {
       const url = new URL(window.location.href);
-      url.searchParams.delete("collection");
+      for (const key of ATLAS_QUERY_KEYS) url.searchParams.delete(key);
       url.hash = hash;
       return url.toString();
     } catch {
       return window.location.href.split("#")[0] + hash;
     }
+  }
+
+  const ATLAS_VIEW_VERSION = "1";
+  const SHARED_COLLECTION_LIMIT = 48;
+  const ATLAS_QUERY_KEYS = ["atlas", "layers", "collection", "route", "routeVisible"];
+  const ATLAS_LAYERS = [
+    ["elevation", "showElevation", toggleElevationBtn],
+    ["terrain", "showTerrain", toggleTerrainBtn],
+    ["grid", "showGrid", toggleGridBtn],
+    ["trails", "showTrails", toggleTrailsBtn],
+    ["pins", "showPins", togglePinsBtn],
+    ["deaths", "showDeaths", toggleDeathsBtn],
+    ["day-night", "showDayNight", toggleDayNightBtn],
+    ["areas", "showAreas", toggleAreasBtn],
+    ["offline", "showOffline", toggleOfflineBtn],
+  ];
+
+  function syncElevationLayer() {
+    elevationLegendEl.classList.toggle("hidden", !state.showElevation);
+    document.body.classList.toggle("elevation-active", state.showElevation);
+  }
+
+  function setAtlasViewNotice(message) {
+    atlasViewNoticeEl.textContent = message;
+    atlasViewNoticeEl.classList.toggle("hidden", !message);
+    updateNoticesOffset();
+  }
+
+  function buildAtlasViewUrl() {
+    const url = new URL(buildMapUrl(state.activeDimension, state.camera.targetX,
+      state.camera.targetZ, state.camera.targetZoom));
+    const query = url.searchParams;
+    query.set("atlas", ATLAS_VIEW_VERSION);
+    const layers = ATLAS_LAYERS.filter(([, property]) => state[property]).map(([name]) => name);
+    if (state.showMist) layers.push("mist");
+    if (coverageOpen()) layers.push("coverage");
+    query.set("layers", layers.join(","));
+    query.delete("demo");
+    if (state.demoMode) query.set("demo", "1");
+    for (const id of selectedCollections) query.append("collection", id);
+    const availablePins = new Set(state.pins.map(pin => pin.id));
+    const sharedStops = routeIds.map(id => availablePins.has(id) ? id : "");
+    if (sharedStops.some(Boolean)) {
+      for (const id of sharedStops) query.append("route", id);
+      if (!routeVisible.checked) query.set("routeVisible", "0");
+    }
+    return url.href;
+  }
+
+  function restoreAtlasView() {
+    const query = new URLSearchParams(location.search);
+    const version = query.get("atlas");
+    if (version === null) {
+      const legacyCollection = query.get("collection");
+      if (legacyCollection && legacyCollection.length <= 120) pendingCollections = [legacyCollection];
+      return;
+    }
+    if (version !== ATLAS_VIEW_VERSION) return;
+
+    pendingCollections = [...new Set(query.getAll("collection").filter(id => id && id.length <= 120))]
+      .slice(0, SHARED_COLLECTION_LIMIT);
+    if (query.has("layers")) {
+      const layers = new Set(query.get("layers").split(","));
+      for (const [name, property, button] of ATLAS_LAYERS) {
+        state[property] = layers.has(name);
+        syncLayerButton(button, state[property]);
+      }
+      state.showMist = layers.has("mist");
+      unchartedValue.textContent = state.showMist ? "Mist" : "Classic";
+      syncElevationLayer();
+      if (layers.has("coverage")) setCoverageOpen(true, false);
+    }
+
+    const stops = query.getAll("route").slice(0, ROUTE_STOP_LIMIT).map(id => id.length <= 120 ? id : "");
+    if (!stops.some(Boolean)) return;
+    sharedRoute = true;
+    routeIds = stops;
+    routeVisible.checked = query.get("routeVisible") !== "0";
+    sharedRouteControls.classList.remove("hidden");
+    if (!coverageOpen()) setRouteOpen(true, false);
+  }
+
+  function clearSharedRoute() {
+    if (!sharedRoute) return;
+    const url = new URL(location.href);
+    url.searchParams.delete("route");
+    url.searchParams.delete("routeVisible");
+    history.replaceState(null, "", url);
+    loadRouteDraft();
+    syncRoute();
   }
 
   function flushHashSync() {
@@ -5433,8 +5546,7 @@
       syncLayerButton(toggleTerrainBtn, true);
     }
     syncLayerButton(toggleElevationBtn, state.showElevation);
-    elevationLegendEl.classList.toggle("hidden", !state.showElevation);
-    document.body.classList.toggle("elevation-active", state.showElevation);
+    syncElevationLayer();
   });
 
   toggleTrailsBtn.addEventListener("click", () => {
@@ -5507,14 +5619,9 @@
   });
 
   copyLinkBtn.addEventListener("click", () => {
-    const url = buildMapUrl(
-      state.activeDimension,
-      state.camera.targetX,
-      state.camera.targetZ,
-      state.camera.targetZoom
-    );
+    const url = buildAtlasViewUrl();
     const labelEl = copyLinkBtn.querySelector(".dock-link-label");
-    copyTextWithFeedback(url, "Copy shareable map link:", () => {
+    copyTextWithFeedback(url, "Copy atlas view link:", () => {
       copyLinkBtn.classList.add("copied");
       if (labelEl) labelEl.textContent = "Copied";
       if (state.linkCopiedTimer) clearTimeout(state.linkCopiedTimer);
@@ -5819,6 +5926,7 @@
     }
     state.camera.initialized = true;
   }
+  restoreAtlasView();
   setSidebarOpen(state.sidebarOpen);
   resizeCanvas();
   renderPinCategoryChips();
