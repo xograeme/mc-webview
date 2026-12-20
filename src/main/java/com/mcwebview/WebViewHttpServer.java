@@ -51,9 +51,9 @@ public final class WebViewHttpServer {
 
     private HttpServer server;
     private ExecutorService executor;
-    private WebViewConfig activeConfig;
-    private OpsExperiments experiments;
-    private ExtendedHistory history;
+    private volatile WebViewConfig activeConfig;
+    private volatile OpsExperiments experiments;
+    private volatile ExtendedHistory history;
     private volatile MinecraftServer minecraftServer;
 
     private record StaticAsset(byte[] bytes, String contentType) {}
@@ -1287,6 +1287,8 @@ public final class WebViewHttpServer {
             }
 
             sendJsonError(exchange, 405, "Method Not Allowed");
+        } catch (PinStore.PinStorageException e) {
+            sendJsonError(exchange, 503, e.getMessage());
         } finally {
             exchange.close();
         }
@@ -1499,9 +1501,14 @@ public final class WebViewHttpServer {
         for (String pair : rawQuery.split("&")) {
             int eq = pair.indexOf('=');
             if (eq > 0) {
-                String k = URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8);
-                String v = URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
-                map.put(k, v);
+                try {
+                    String k = URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8);
+                    String v = URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+                    map.put(k, v);
+                } catch (IllegalArgumentException ignored) {
+                    // Malformed percent-encoding: keep raw pair invalid so validators return 400.
+                    map.put(pair.substring(0, eq), pair.substring(eq + 1));
+                }
             }
         }
         return map;

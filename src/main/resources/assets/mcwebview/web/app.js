@@ -8,7 +8,7 @@
 
   const PIN_CATEGORIES = [
     { id: "base", label: "Base", color: "#22c55e" },
-    { id: "portal", label: "Portal", color: "#a855f7" },
+    { id: "portal", label: "Portal", color: "#c084fc" },
     { id: "town", label: "Town", color: "#38bdf8" },
     { id: "farm", label: "Farm", color: "#eab308" },
     { id: "poi", label: "POI", color: "#f97316" },
@@ -65,7 +65,7 @@
     "minecraft:the_end": {
       label: "The End",
       short: "The End",
-      color: "#a855f7",
+      color: "#c084fc",
       gridMajor: "rgba(186, 148, 255, 0.16)",
       gridMinor: "rgba(186, 148, 255, 0.055)",
       bg: "#141020",
@@ -516,7 +516,7 @@
       y: 66,
       z: -64,
       note: "Main portal linked 1:8 directly to the Nether Roof Hub.",
-      color: "#a855f7",
+      color: "#c084fc",
       createdBy: "Alex",
       createdAt: Date.now() - 86400000 * 4,
       updatedAt: Date.now() - 86400000 * 4,
@@ -531,7 +531,7 @@
       y: 118,
       z: -8,
       note: "Ice boat highways N/S/E/W. Paired with Overworld Hub Portal.",
-      color: "#a855f7",
+      color: "#c084fc",
       createdBy: "NetherRunner",
       createdAt: Date.now() - 86400000 * 4,
       updatedAt: Date.now() - 86400000 * 3,
@@ -932,7 +932,11 @@
 
   function setDemoMode(enabled) {
     state.demoMode = enabled;
-    if (!enabled) exitDemoPortalTour();
+    if (!enabled) {
+      pendingDemoTour = false;
+      exitDemoPortalTour();
+      demoCollections = createDemoCollections();
+    }
     coverageAreaSelect.value = "";
     resetCoverageData();
     clearSharedRoute();
@@ -1633,10 +1637,14 @@
   const collectionError = document.getElementById("collectionError");
   const collectionNew = document.getElementById("collectionNew");
   const collectionBadge = document.getElementById("collectionFilterBadge");
-  const demoCollections = [
+  const DEFAULT_DEMO_COLLECTIONS = [
     { id: "demo-hub-tour", name: "Hub tour", pinIds: ["demo-spawn-town", "demo-ow-portal"] },
     { id: "demo-portal-tour", name: "Cross-Portal Landmark Tour", pinIds: ["demo-spawn-town", "demo-ow-portal", "demo-nether-portal", "demo-nether-bastion"] },
   ];
+  function createDemoCollections() {
+    return DEFAULT_DEMO_COLLECTIONS.map((group) => ({ ...group, pinIds: [...group.pinIds] }));
+  }
+  let demoCollections = createDemoCollections();
   let collections = [];
   let selectedCollections = new Set();
   let visibleCollectionPins = null;
@@ -1669,7 +1677,10 @@
     selectedCollections = new Set(active.map(group => group.id));
     visibleCollectionPins = active.length ? new Set(active.flatMap(group => group.pinIds)) : null;
     collectionBadge.classList.toggle("hidden", !active.length);
-    collectionBadge.textContent = active.length === 1 ? "1 collection" : `${active.length} collections`;
+    const badgeLabel = active.length === 1 ? "1 collection" : `${active.length} collections`;
+    const badgeSpan = collectionBadge.querySelector(".ctrl-label");
+    if (badgeSpan) badgeSpan.textContent = badgeLabel;
+    else collectionBadge.textContent = badgeLabel;
     document.getElementById("collectionClear").disabled = !active.length;
     if (state.selectedPinId && visibleCollectionPins && !visibleCollectionPins.has(state.selectedPinId)) clearSelection();
     renderPinsSidebar();
@@ -1729,7 +1740,11 @@
     const url = new URL(location.href);
     if (url.searchParams.has("collection")) {
       url.searchParams.delete("collection");
-      history.replaceState(null, "", url);
+      try {
+        history.replaceState(null, "", url);
+      } catch {
+        // Ignore restricted history environments
+      }
     }
     syncCollectionFilter();
   }
@@ -1754,6 +1769,7 @@
       check.addEventListener("change", () => {
         if (check.checked) selectedCollections.add(group.id);
         else selectedCollections.delete(group.id);
+        setAtlasViewNotice("");
         collectionStatus.textContent = selectedCollections.size ? "Showing places in the selected collections." : "Showing all places.";
         syncCollectionFilter();
       });
@@ -1882,7 +1898,7 @@
           headers: {"Content-Type": "application/json"},
           body: deleting ? undefined : JSON.stringify(record),
         });
-        const data = await response.json();
+        const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.error || "Could not save collection.");
         if (!deleting) saved = data;
       }
@@ -1962,21 +1978,39 @@
   }
 
   function portalRecord(id) {
-    return state.portalPairs?.find(pair => pair.overworldId === id || pair.netherId === id);
+    if (!Array.isArray(state.portalPairs)) return undefined;
+    let first = undefined;
+    for (const pair of state.portalPairs) {
+      if (pair.overworldId !== id && pair.netherId !== id) continue;
+      if (!first) first = pair;
+      if (validPortalPair(pair)) return pair;
+    }
+    return first;
   }
 
-  function confirmedPortal(pin) {
-    const pair = portalRecord(pin.id);
+  function validPortalPair(pair) {
     if (!pair) return null;
     const ow = state.pins.find(place => place.id === pair.overworldId);
     const nether = state.pins.find(place => place.id === pair.netherId);
     if (!portalEndpoint(ow, "minecraft:overworld") || !portalEndpoint(nether, "minecraft:the_nether")) return null;
-    return pin.id === pair.overworldId ? nether : ow;
+    return { pair, ow, nether };
+  }
+
+  function confirmedPortal(pin) {
+    if (!pin || !Array.isArray(state.portalPairs)) return null;
+    for (const pair of state.portalPairs) {
+      if (pair.overworldId !== pin.id && pair.netherId !== pin.id) continue;
+      const valid = validPortalPair(pair);
+      if (valid) return pin.id === pair.overworldId ? valid.nether : valid.ow;
+    }
+    return null;
   }
 
   function matchingPortalPair(a, b) {
-    const pair = portalRecord(a);
-    return pair && (pair.overworldId === a ? pair.netherId === b : pair.overworldId === b);
+    if (!Array.isArray(state.portalPairs)) return false;
+    return state.portalPairs.some(pair =>
+      (pair.overworldId === a && pair.netherId === b) || (pair.overworldId === b && pair.netherId === a)
+    );
   }
 
   function routeStorageKey() {
@@ -2272,7 +2306,7 @@
   const demoTourPrevBtn = document.getElementById("demoTourPrevBtn");
   const demoTourNextBtn = document.getElementById("demoTourNextBtn");
   let demoTourStep = -1;
-  let pendingDemoTour = new URLSearchParams(window.location.search).get("tour") === "1";
+  let pendingDemoTour = state.demoMode && new URLSearchParams(window.location.search).get("tour") === "1";
 
   function syncDemoTourBar() {
     demoTourBar.classList.toggle("hidden", !state.demoMode);
@@ -2347,6 +2381,10 @@
   });
   routeVisible.addEventListener("change", saveRouteDraft);
   routeClear.addEventListener("click", () => {
+    if (demoTourStep >= 0) {
+      demoTourStep = -1;
+      syncDemoTourBar();
+    }
     routeIds = [];
     saveRouteDraft();
     syncRoute();
@@ -3076,8 +3114,12 @@
     }
   }
 
+  const workspaceEl = document.querySelector(".workspace");
+  let modalPrevFocus = null;
+
   function openPinModal(options = {}) {
     if (!canEditPins()) return;
+    modalPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const isEdit = options.mode === "edit" && options.pin;
     state.modal.open = true;
     state.modal.mode = isEdit ? "edit" : "add";
@@ -3112,6 +3154,7 @@
     }
 
     renderModalCategories();
+    if (workspaceEl) workspaceEl.inert = true;
     pinModalBackdropEl.classList.remove("hidden");
     setTimeout(() => pinNameInputEl.focus(), 0);
   }
@@ -3121,6 +3164,11 @@
     state.modal.submitting = false;
     pinModalBackdropEl.classList.add("hidden");
     pinModalErrorEl.classList.add("hidden");
+    if (workspaceEl) workspaceEl.inert = false;
+    if (modalPrevFocus && modalPrevFocus.isConnected) {
+      modalPrevFocus.focus({ preventScroll: true });
+    }
+    modalPrevFocus = null;
   }
 
   function showModalError(msg) {
@@ -3198,6 +3246,7 @@
       }
       state.pins = demoPins.map((p) => ({ ...p }));
       closePinModal();
+      if (!inCollectionView(saved)) showAllCollections("Showing all places so your new pin is visible.");
       focusPin(saved.id, true);
       return;
     }
@@ -3227,6 +3276,7 @@
         if (idx >= 0) state.pins[idx] = body;
         else state.pins.push(body);
         closePinModal();
+        if (!inCollectionView(body)) showAllCollections("Showing all places so your new pin is visible.");
         focusPin(body.id, true);
       } else {
         closePinModal();
@@ -3551,8 +3601,11 @@
     ctx.fillRect(0, 0, width, height);
   }
 
+  let renderFrameSeq = 0;
+
   function renderFrame(now) {
-    const dt = Math.min(0.1, (now - state.lastFrameTime) / 1000);
+    renderFrameSeq++;
+    const dt = Math.max(0, Math.min(0.1, (now - state.lastFrameTime) / 1000));
     state.lastFrameTime = now;
 
     const dpr = window.devicePixelRatio || 1;
@@ -3800,6 +3853,18 @@
     }, 180);
   }
 
+  const MAX_TILE_CACHE = 160;
+
+  function pruneTileCache() {
+    if (state.tileCache.size <= MAX_TILE_CACHE) return;
+    for (const [key, entry] of state.tileCache) {
+      if (state.tileCache.size <= MAX_TILE_CACHE) break;
+      if (!entry.pending && entry.lastUsedFrame < renderFrameSeq - 1) {
+        state.tileCache.delete(key);
+      }
+    }
+  }
+
   function getOrFetchTile(dimId, rx, rz, rev) {
     const elev = state.showElevation;
     const cacheKey = elev ? `${dimId}|elev|${rx},${rz}` : `${dimId}|${rx},${rz}`;
@@ -3815,7 +3880,12 @@
 
     let entry = state.tileCache.get(cacheKey);
     if (!entry) {
-      entry = { img: null, revision: -1, requestedRev: -1, pending: false, retryAt: 0 };
+      entry = { img: null, revision: -1, requestedRev: -1, pending: false, retryAt: 0, lastUsedFrame: renderFrameSeq };
+      state.tileCache.set(cacheKey, entry);
+      pruneTileCache();
+    } else {
+      entry.lastUsedFrame = renderFrameSeq;
+      state.tileCache.delete(cacheKey);
       state.tileCache.set(cacheKey, entry);
     }
 
@@ -3996,13 +4066,29 @@
     // Collect drawable tiles first so we avoid unnecessary offscreen clears
     const drawList = [];
     let retrying = false;
-    for (let rz = minRz; rz <= maxRz; rz++) {
-      for (let rx = minRx; rx <= maxRx; rx++) {
-        const rev = dimTiles[`${rx},${rz}`];
-        if (rev === undefined) continue;
-        const tile = getOrFetchTile(state.activeDimension, rx, rz, rev);
+    const tileKeys = Object.keys(dimTiles);
+    const gridArea = (maxRx - minRx + 1) * (maxRz - minRz + 1);
+    if (gridArea > tileKeys.length) {
+      for (let i = 0; i < tileKeys.length; i++) {
+        const key = tileKeys[i];
+        const comma = key.indexOf(",");
+        if (comma === -1) continue;
+        const rx = Number(key.slice(0, comma));
+        const rz = Number(key.slice(comma + 1));
+        if (rx < minRx || rx > maxRx || rz < minRz || rz > maxRz) continue;
+        const tile = getOrFetchTile(state.activeDimension, rx, rz, dimTiles[key]);
         if (tile.retryAt) retrying = true;
         if (tile.img) drawList.push({ rx, rz, tileDrawable: tile.img });
+      }
+    } else {
+      for (let rz = minRz; rz <= maxRz; rz++) {
+        for (let rx = minRx; rx <= maxRx; rx++) {
+          const rev = dimTiles[`${rx},${rz}`];
+          if (rev === undefined) continue;
+          const tile = getOrFetchTile(state.activeDimension, rx, rz, rev);
+          if (tile.retryAt) retrying = true;
+          if (tile.img) drawList.push({ rx, rz, tileDrawable: tile.img });
+        }
       }
     }
     if (drawList.length === 0) return retrying;
@@ -4440,6 +4526,68 @@
     c.restore();
   }
 
+  const MAX_PIN_SPRITES = 128;
+  const pinSpriteCache = new Map();
+
+  function getPinSprite(category, color, isSelected, isHovered) {
+    const key = `${category || "other"}|${color}|${isSelected ? 1 : 0}|${isHovered ? 1 : 0}`;
+    let sprite = pinSpriteCache.get(key);
+    if (sprite) {
+      pinSpriteCache.delete(key);
+      pinSpriteCache.set(key, sprite);
+      return sprite;
+    }
+    const scale = 2;
+    const headR = isSelected ? 14.5 : isHovered ? 13.5 : 12;
+    const headY = -(headR + 7);
+    const padX = 28;
+    const padTop = headR * 2 + 24;
+    const padBottom = 16;
+    const w = padX * 2;
+    const h = padTop + padBottom;
+    const c = document.createElement("canvas");
+    c.width = Math.ceil(w * scale);
+    c.height = Math.ceil(h * scale);
+    const sctx = c.getContext("2d");
+    sctx.scale(scale, scale);
+    sctx.translate(padX, padTop);
+
+    if (isSelected) {
+      sctx.strokeStyle = hexToRgba(color, 0.75);
+      sctx.lineWidth = 2;
+      sctx.beginPath();
+      sctx.arc(0, headY, headR + 5, 0, Math.PI * 2);
+      sctx.stroke();
+    }
+
+    sctx.save();
+    sctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+    sctx.shadowBlur = 9;
+    sctx.shadowOffsetX = 0;
+    sctx.shadowOffsetY = 3;
+    sctx.fillStyle = color;
+    sctx.strokeStyle = isSelected ? "#ffffff" : "rgba(10, 13, 18, 0.85)";
+    sctx.lineWidth = isSelected ? 2 : 1.5;
+    sctx.beginPath();
+    sctx.moveTo(0, 0);
+    sctx.bezierCurveTo(-headR * 0.6, headY + headR * 0.75, -headR, headY + headR * 0.35, -headR, headY);
+    sctx.arc(0, headY, headR, Math.PI, 0, false);
+    sctx.bezierCurveTo(headR, headY + headR * 0.35, headR * 0.6, headY + headR * 0.75, 0, 0);
+    sctx.closePath();
+    sctx.fill();
+    sctx.stroke();
+    sctx.restore();
+
+    drawPinSymbol(sctx, category, 0, headY, headR * 0.62);
+
+    sprite = { canvas: c, w, h, anchorX: padX, anchorY: padTop };
+    if (pinSpriteCache.size >= MAX_PIN_SPRITES) {
+      pinSpriteCache.delete(pinSpriteCache.keys().next().value);
+    }
+    pinSpriteCache.set(key, sprite);
+    return sprite;
+  }
+
   function drawPins(width, height) {
     const dimPins = getVisibleDimensionPins();
     if (dimPins.length === 0) return;
@@ -4459,42 +4607,11 @@
       const isHovered = pin.id === state.hoveredPinId;
       const headR = isSelected ? 14.5 : isHovered ? 13.5 : 12;
       const headY = -(headR + 7);
+      const sprite = getPinSprite(pin.category, color, isSelected, isHovered);
 
       ctx.save();
       ctx.translate(pos.x, pos.y);
-
-      // Subtle anchor pulse / selection ring
-      if (isSelected) {
-        ctx.strokeStyle = hexToRgba(color, 0.75);
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(0, headY, headR + 5, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
-      // Drop shadow for pin marker
-      ctx.save();
-      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
-      ctx.shadowBlur = 9;
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = 3;
-
-      // Teardrop / map pin silhouette anchored at (0, 0)
-      ctx.fillStyle = color;
-      ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(10, 13, 18, 0.85)";
-      ctx.lineWidth = isSelected ? 2 : 1.5;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.bezierCurveTo(-headR * 0.6, headY + headR * 0.75, -headR, headY + headR * 0.35, -headR, headY);
-      ctx.arc(0, headY, headR, Math.PI, 0, false);
-      ctx.bezierCurveTo(headR, headY + headR * 0.35, headR * 0.6, headY + headR * 0.75, 0, 0);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
-
-      // Inner crisp vector symbol
-      drawPinSymbol(ctx, pin.category, 0, headY, headR * 0.62);
+      ctx.drawImage(sprite.canvas, -sprite.anchorX, -sprite.anchorY, sprite.w, sprite.h);
 
       // Small lock indicator badge if locked
       if (pin.locked) {
@@ -5085,7 +5202,7 @@
 
   const ATLAS_VIEW_VERSION = "1";
   const SHARED_COLLECTION_LIMIT = 48;
-  const ATLAS_QUERY_KEYS = ["atlas", "layers", "collection", "route", "routeVisible"];
+  const ATLAS_QUERY_KEYS = ["atlas", "layers", "collection", "route", "routeVisible", "tour"];
   const ATLAS_LAYERS = [
     ["elevation", "showElevation", toggleElevationBtn],
     ["terrain", "showTerrain", toggleTerrainBtn],
@@ -5139,6 +5256,7 @@
       return;
     }
     if (version !== ATLAS_VIEW_VERSION) return;
+    pendingDemoTour = false;
 
     pendingCollections = [...new Set(query.getAll("collection").filter(id => id && id.length <= 120))]
       .slice(0, SHARED_COLLECTION_LIMIT);
@@ -5168,7 +5286,11 @@
     const url = new URL(location.href);
     url.searchParams.delete("route");
     url.searchParams.delete("routeVisible");
-    history.replaceState(null, "", url);
+    try {
+      history.replaceState(null, "", url);
+    } catch {
+      // Ignore restricted history environments
+    }
     loadRouteDraft();
     syncRoute();
   }
@@ -5597,11 +5719,12 @@
       const [remaining] = activePointers.values();
       lastPtrX = remaining.x;
       lastPtrY = remaining.y;
+      panSamples = [];
       isDragging = true;
       dragMoved = true;
       canvas.classList.add("dragging");
     } else if (activePointers.size === 0) {
-      if (isDragging && dragMoved && !prefersReducedMotion() && panSamples.length >= 2) {
+      if (e.type === "pointerup" && isDragging && dragMoved && !prefersReducedMotion() && panSamples.length >= 2) {
         const last = panSamples[panSamples.length - 1];
         const first = panSamples[0];
         const elapsed = last.t - first.t;
@@ -6041,14 +6164,6 @@
 
   window.addEventListener("keydown", (e) => {
     if (collectionDialog.open) return;
-    if (e.key === "Escape" && coverageOpen()) {
-      setCoverageOpen(false);
-      return;
-    }
-    if (e.key === "Escape" && !routePanel.classList.contains("hidden")) {
-      setRouteOpen(false);
-      return;
-    }
     if (e.key === "Escape") {
       if (state.modal.open) {
         closePinModal();
@@ -6057,6 +6172,14 @@
       if (!atlasSearchPanel.classList.contains("hidden")) {
         e.preventDefault();
         setAtlasSearchOpen(false);
+        return;
+      }
+      if (coverageOpen()) {
+        setCoverageOpen(false);
+        return;
+      }
+      if (!routePanel.classList.contains("hidden")) {
+        setRouteOpen(false);
         return;
       }
       if (state.sidebarOpen && window.innerWidth <= 960) {

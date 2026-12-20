@@ -51,7 +51,7 @@ public final class ServerStateSnapshotter {
     private volatile Path lastSeenFile;
 
     private final AtomicReference<byte[]> latestJsonBytes = new AtomicReference<>(
-        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"offlinePlayers\":[],\"voiceChatAvailable\":false,\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0,\"renderTotal\":0,\"renderDone\":0},\"pins\":[],\"pinsEnabled\":true,\"activityEnabled\":true,\"activity\":[],\"leaderboards\":{\"playtime\":[],\"distance\":[],\"deaths\":[]},\"updatedAt\":0}".getBytes(StandardCharsets.UTF_8)
+        "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"offlinePlayers\":[],\"voiceChatAvailable\":false,\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0,\"renderTotal\":0,\"renderDone\":0},\"pins\":[],\"portalPairs\":[],\"pinsEnabled\":true,\"activityEnabled\":true,\"activity\":[],\"leaderboards\":{\"playtime\":[],\"distance\":[],\"deaths\":[]},\"updatedAt\":0}".getBytes(StandardCharsets.UTF_8)
     );
 
     public void capture(MinecraftServer server, WebViewConfig config, TerrainTileManager tileManager) {

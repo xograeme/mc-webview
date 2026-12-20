@@ -1,15 +1,17 @@
 :root {
+  color-scheme: dark;
+  --safe-top: max(14px, env(safe-area-inset-top));
   --bg: #121821;
   --surface: #11161f;
   --surface-elevated: rgba(16, 20, 29, 0.94);
   --surface-glass: rgba(16, 20, 29, 0.80);
-  --surface-chrome: rgba(26, 31, 42, 0.72);
+  --surface-chrome: rgba(26, 31, 42, 0.80);
   --surface-hover: rgba(255, 255, 255, 0.08);
   --border: rgba(255, 255, 255, 0.09);
   --border-strong: rgba(255, 255, 255, 0.16);
   --text: #f5f7fa;
   --text-muted: rgba(235, 240, 248, 0.72);
-  --text-dim: rgba(215, 224, 240, 0.48);
+  --text-dim: rgba(215, 224, 240, 0.62);
   --accent: #22c55e;
   --accent-soft: rgba(34, 197, 94, 0.16);
   --accent-glow: rgba(34, 197, 94, 0.42);
@@ -31,9 +33,9 @@ body[data-dimension="minecraft:the_nether"] {
 
 body[data-dimension="minecraft:the_end"] {
   --bg: #141020;
-  --accent: #a855f7;
-  --accent-soft: rgba(168, 85, 247, 0.17);
-  --accent-glow: rgba(168, 85, 247, 0.4);
+  --accent: #c084fc;
+  --accent-soft: rgba(192, 132, 252, 0.17);
+  --accent-glow: rgba(192, 132, 252, 0.4);
 }
 
 body[data-dimension="custom"] {
@@ -319,7 +321,7 @@ html, body {
 /* Floating Top Islands */
 .hud-top {
   position: absolute;
-  top: max(14px, env(safe-area-inset-top));
+  top: var(--safe-top);
   left: max(14px, env(safe-area-inset-left));
   right: max(14px, env(safe-area-inset-right));
   z-index: 20;
@@ -422,7 +424,7 @@ html, body {
 .dim-tab.active {
   color: var(--text);
   background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.36);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
@@ -583,7 +585,7 @@ html, body {
 
 .atlas-search-panel {
   position: absolute;
-  top: 66px;
+  top: calc(var(--safe-top) + 52px);
   right: max(14px, env(safe-area-inset-right));
   z-index: 28;
   display: flex;
@@ -720,11 +722,11 @@ html, body {
 
 @media (max-width: 960px) {
   .atlas-search-panel {
-    top: 118px;
-    right: 10px;
+    top: calc(var(--safe-top) + 108px);
+    right: max(10px, env(safe-area-inset-right));
     width: min(360px, calc(100% - 20px));
-    max-height: min(460px, calc(100vh - 128px));
-    max-height: min(460px, calc(100dvh - 128px));
+    max-height: min(460px, calc(100vh - var(--safe-top) - 118px));
+    max-height: min(460px, calc(100dvh - var(--safe-top) - 118px));
   }
 }
 
@@ -735,8 +737,8 @@ html, body {
   }
 
   .atlas-search-panel {
-    top: 122px;
-    max-height: min(420px, calc(100dvh - 132px));
+    top: calc(var(--safe-top) + 112px);
+    max-height: min(420px, calc(100dvh - var(--safe-top) - 122px));
   }
 
   #atlasSearchInput {
@@ -752,7 +754,7 @@ html, body {
 /* Top-Center Notice & Render Progress Stack */
 .hud-top-notices {
   position: absolute;
-  top: 68px;
+  top: calc(var(--safe-top) + 54px);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -827,7 +829,7 @@ body.elevation-active {
 
 .player-card {
   position: absolute;
-  top: calc(68px + var(--hud-notices-h, 0px));
+  top: calc(var(--safe-top) + 54px + var(--hud-notices-h, 0px));
   left: max(14px, env(safe-area-inset-left));
   width: 280px;
   border-radius: 20px;
@@ -911,6 +913,10 @@ body.elevation-active {
   font-size: 20px;
   line-height: 1;
   cursor: pointer;
+  min-width: 32px;
+  min-height: 32px;
+  display: inline-grid;
+  place-items: center;
   padding: 2px 5px;
   border-radius: 6px;
 }
@@ -1275,6 +1281,10 @@ body.elevation-active {
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
   transition: background 0.15s ease-out, border-color 0.15s ease-out, transform 0.15s ease-out;
+}
+
+.dock-coords-btn:focus-visible {
+  outline-offset: -1px;
 }
 
 @media (hover: hover) {
@@ -1708,6 +1718,7 @@ body.elevation-active {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.16);
   border: none;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.36);
   position: relative;
   flex-shrink: 0;
   transition: background 0.2s cubic-bezier(0.22, 1, 0.36, 1);
@@ -1727,7 +1738,7 @@ body.elevation-active {
 }
 
 .layer-item.active .layer-switch {
-  background: var(--accent);
+  background: #15803d;
 }
 
 .layer-item.active .layer-switch::after {
@@ -1738,7 +1749,7 @@ body.elevation-active {
 /* Floating Glass Sidebar Drawer (Collapsible on Desktop & Mobile) */
 .sidebar {
   position: absolute;
-  top: 68px;
+  top: calc(var(--safe-top) + 54px);
   right: max(14px, env(safe-area-inset-right));
   bottom: max(14px, env(safe-area-inset-bottom));
   width: 312px;
@@ -1809,7 +1820,7 @@ body.elevation-active {
 
 .sidebar-tab {
   appearance: none;
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
   font-family: var(--sans);
@@ -1835,6 +1846,7 @@ body.elevation-active {
 .sidebar-tab.active {
   color: var(--text);
   background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.36);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
@@ -2510,7 +2522,7 @@ body.elevation-active {
 
 .lb-rank.top-1 { color: #fbbf24; }
 .lb-rank.top-2 { color: #cbd5e1; }
-.lb-rank.top-3 { color: #d97706; }
+.lb-rank.top-3 { color: #fb923c; }
 
 .lb-name-wrap {
   position: relative;
@@ -2610,8 +2622,12 @@ body.elevation-active {
 }
 
 @media (max-width: 960px) {
+  :root {
+    --safe-top: max(10px, env(safe-area-inset-top));
+  }
+
   .hud-top {
-    top: max(10px, env(safe-area-inset-top));
+    top: var(--safe-top);
     left: max(10px, env(safe-area-inset-left));
     right: max(10px, env(safe-area-inset-right));
     display: grid;
@@ -2643,21 +2659,21 @@ body.elevation-active {
   }
 
   .hud-top-notices {
-    top: 116px;
+    top: calc(var(--safe-top) + 106px);
     max-width: calc(100% - 20px);
   }
 
   .player-card,
   .pin-card {
-    top: calc(116px + var(--hud-notices-h, 0px));
-    left: 10px;
+    top: calc(var(--safe-top) + 106px + var(--hud-notices-h, 0px));
+    left: max(10px, env(safe-area-inset-left));
     width: min(300px, calc(100vw - 78px));
-    max-height: calc(100vh - 220px - var(--hud-notices-h, 0px) - var(--hud-elev-h, 0px));
-    max-height: calc(100dvh - 220px - var(--hud-notices-h, 0px) - var(--hud-elev-h, 0px));
+    max-height: calc(100vh - var(--safe-top) - 210px - var(--hud-notices-h, 0px) - var(--hud-elev-h, 0px));
+    max-height: calc(100dvh - var(--safe-top) - 210px - var(--hud-notices-h, 0px) - var(--hud-elev-h, 0px));
   }
 
   .sidebar {
-    top: 116px;
+    top: calc(var(--safe-top) + 106px);
     right: max(10px, env(safe-area-inset-right));
     bottom: max(10px, env(safe-area-inset-bottom));
     width: min(320px, calc(100% - 20px));
@@ -2737,7 +2753,7 @@ body.elevation-active {
   }
 
   .hud-top-notices {
-    top: 118px;
+    top: calc(var(--safe-top) + 108px);
   }
 
   .banner-notice {
@@ -2750,9 +2766,9 @@ body.elevation-active {
   }
 
   .sidebar {
-    top: 118px;
-    left: 10px;
-    right: 10px;
+    top: calc(var(--safe-top) + 108px);
+    left: max(10px, env(safe-area-inset-left));
+    right: max(10px, env(safe-area-inset-right));
     width: auto;
   }
 
@@ -2761,13 +2777,14 @@ body.elevation-active {
   }
 
   #playerSearch,
-  #pinSearch {
+  #pinSearch,
+  .form-field :is(input, select, textarea) {
     font-size: 16px;
   }
 
   .player-card,
   .pin-card {
-    top: calc(118px + var(--hud-notices-h, 0px));
+    top: calc(var(--safe-top) + 108px + var(--hud-notices-h, 0px));
     width: min(312px, calc(100vw - 78px));
   }
 
@@ -2845,6 +2862,26 @@ body.elevation-active {
   .map-ctrl-btn {
     width: 38px;
     height: 38px;
+  }
+
+  .route-planner,
+  .coverage-panel,
+  .layers-popover {
+    right: calc(100% + 8px);
+    bottom: 0;
+    max-height: calc(100dvh - var(--safe-top) - 124px);
+    box-sizing: border-box;
+  }
+
+  .route-planner,
+  .coverage-panel {
+    width: min(312px, calc(100vw - 74px));
+  }
+}
+
+@media (max-width: 390px) {
+  .status-row:has(.tps-badge:not(.hidden)) #worldClock {
+    display: none;
   }
 }
 
@@ -2931,7 +2968,7 @@ body.elevation-active {
 
   .route-planner,
   .coverage-panel {
-    width: min(300px, calc(100vw - 20px));
+    width: min(296px, calc(100vw - 72px));
   }
 }
 
@@ -2961,6 +2998,12 @@ body.elevation-active {
 
   .conn-pill.live .conn-dot {
     animation: none;
+  }
+
+  .layer-switch,
+  .layer-switch::after,
+  .health-bar-fill {
+    transition-duration: 0.01ms;
   }
 }
 
@@ -3018,6 +3061,8 @@ body.elevation-active {
   .elevation-legend {
     background: #151b26;
     border-color: rgba(255, 255, 255, 0.42);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 
   .sidebar,
@@ -3030,6 +3075,18 @@ body.elevation-active {
   .modal-card {
     background: #0d1118;
     border-color: rgba(255, 255, 255, 0.42);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .dim-tab.active,
+  .sidebar-tab.active {
+    background: #1e293b;
+    border-color: rgba(255, 255, 255, 0.55);
+  }
+
+  .layer-switch {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
   }
 }
 
@@ -3053,8 +3110,9 @@ body.admin-body {
 }
 
 .topbar {
-  height: 60px;
-  padding-block: 0;
+  min-height: calc(60px + env(safe-area-inset-top));
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: 0;
   padding-inline: max(18px, env(safe-area-inset-left)) max(18px, env(safe-area-inset-right));
   background: var(--surface-chrome);
   backdrop-filter: blur(24px) saturate(200%);
@@ -3080,6 +3138,7 @@ body.admin-body {
 .topbar-right {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
 }
@@ -3212,6 +3271,7 @@ body.admin-body {
 
 .ops-nav {
   justify-content: flex-start;
+  gap: 3px;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -3247,7 +3307,7 @@ body.admin-body {
 .ops-nav button[aria-current="page"] {
   color: var(--text);
   background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.36);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
@@ -3381,7 +3441,7 @@ body.admin-body {
 }
 #historyRanges button[aria-pressed="true"] {
   background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.36);
   color: var(--text);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
@@ -3432,6 +3492,7 @@ body.admin-body {
   flex-shrink: 0;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.36);
   transition: background 0.2s cubic-bezier(0.22, 1, 0.36, 1);
   order: 2;
 }
@@ -3457,10 +3518,14 @@ body.admin-body {
 #experimentHistory li.meta-subtle { white-space: normal; color: var(--text-muted); }
 .ops-card { min-width: 0; }
 
-@media (max-width: 640px) {
-  .admin-body .topbar { height: auto; padding: 12px max(12px, env(safe-area-inset-right)) 12px max(12px, env(safe-area-inset-left)); flex-wrap: wrap; }
-  .ops-nav { border-radius: 16px; width: 100%; flex-wrap: wrap; gap: 2px; }
+@media (max-width: 700px) {
+  .ops-nav { border-radius: 16px; width: 100%; flex-wrap: wrap; gap: 3px; }
   .ops-nav button { padding: 8px 10px; }
+}
+
+@media (max-width: 640px) {
+  html:has(body.admin-body) { scroll-padding-top: 112px; }
+  .admin-body .topbar { height: auto; min-height: calc(60px + env(safe-area-inset-top)); padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 12px max(12px, env(safe-area-inset-left)); flex-wrap: wrap; }
   .ops-form .ops-form-row { grid-template-columns: 1fr; }
   .ops-card .action-btn { margin-top: 5px; }
   #adminTokenInput, .ops-select, .ops-form input { font-size: 16px; }
@@ -3845,6 +3910,12 @@ body.admin-body {
   #demoNotice {
     background: #0d1118;
     border-color: rgba(255, 255, 255, 0.42);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .ops-switch::before {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
   }
 
   .ops-nav button[aria-current="page"],

@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import java.io.IOException;
 import java.lang.reflect.Type;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -19,6 +20,7 @@ final class WaypointCollections {
     private static final Type LIST_TYPE = new TypeToken<List<Collection>>() {}.getType();
     static final int MAX_COLLECTIONS = 48;
     static final int MAX_MEMBERS = 500;
+    private static final long MAX_FILE_BYTES = 4L * 1024L * 1024L;
     record Collection(String id, String name, List<String> pinIds) {}
 
     private volatile List<Collection> current = List.of();
@@ -27,6 +29,9 @@ final class WaypointCollections {
     synchronized void start(Path file) throws IOException {
         stop();
         if (Files.exists(file)) {
+            if (Files.size(file) > MAX_FILE_BYTES) {
+                throw new IOException("Waypoint collections file exceeds size limit");
+            }
             List<Collection> loaded;
             try {
                 loaded = GSON.fromJson(Files.readString(file), LIST_TYPE);
@@ -60,6 +65,9 @@ final class WaypointCollections {
     synchronized Collection save(String id, String name, List<String> requested, Set<String> validPins) throws IOException {
         if (requested.size() > MAX_MEMBERS) throw new IllegalArgumentException("Collections can contain up to 500 places");
         var pinIds = new LinkedHashSet<>(requested);
+        if (pinIds.stream().anyMatch(pinId -> pinId == null || pinId.length() > 80)) {
+            throw new IllegalArgumentException("Invalid waypoint ID");
+        }
         if (!validPins.containsAll(pinIds)) throw new IllegalArgumentException("One or more waypoints no longer exist");
         var next = new ArrayList<>(current);
         int index = indexOf(id);
@@ -97,10 +105,15 @@ final class WaypointCollections {
 
     private void persist(List<Collection> next) throws IOException {
         if (file == null) throw new IOException("Collection storage is unavailable");
+        if (file.getParent() != null) Files.createDirectories(file.getParent());
         Path temp = Files.createTempFile(file.getParent(), "mcwebview-collections", ".tmp");
         try {
             Files.writeString(temp, GSON.toJson(next));
-            Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException ex) {
+                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
             current = List.copyOf(next);
         } finally {
             Files.deleteIfExists(temp);

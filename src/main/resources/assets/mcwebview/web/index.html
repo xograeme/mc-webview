@@ -292,7 +292,7 @@
       <div id="mapControls" class="hud-bottom-right" role="toolbar" aria-label="Map controls">
         <button id="routePlannerBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" aria-label="Plan route" aria-expanded="false" aria-controls="routePlanner" title="Plan route">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18h6a3 3 0 0 0 0-6h-2a3 3 0 0 1 0-6h6"/></svg>
-          <span>Route</span>
+          <span class="ctrl-label">Route</span>
         </button>
         <section id="routePlanner" class="route-planner hidden" aria-labelledby="routePlannerTitle">
           <div class="route-heading">
@@ -332,7 +332,7 @@
         </section>
         <button id="coverageBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" aria-label="Exploration coverage" aria-expanded="false" aria-controls="coveragePanel" title="Exploration coverage">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h18v18H3z"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>
-          <span>Coverage</span>
+          <span class="ctrl-label">Coverage</span>
         </button>
         <section id="coveragePanel" class="coverage-panel hidden" aria-labelledby="coverageTitle">
           <div class="coverage-heading">
@@ -355,7 +355,10 @@
           <p id="coverageDetail" class="coverage-note"></p>
           <p class="coverage-note">A rendered tile can still contain unmapped sections.</p>
         </section>
-        <button id="collectionFilterBadge" class="map-ctrl-btn map-ctrl-labeled hidden" type="button" title="Manage visible collections">Collections</button>
+        <button id="collectionFilterBadge" class="map-ctrl-btn map-ctrl-labeled hidden" type="button" title="Manage visible collections">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span class="ctrl-label">Collections</span>
+        </button>
         <div class="layers-control-wrap">
           <button id="layersBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="layersPopover" title="Toggle map layers">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

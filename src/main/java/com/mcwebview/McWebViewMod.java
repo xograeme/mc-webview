@@ -410,7 +410,7 @@ public final class McWebViewMod implements ModInitializer {
                 false
             );
             return 1;
-        } catch (PinStore.PinLimitReachedException | IllegalArgumentException e) {
+        } catch (PinStore.PinLimitReachedException | PinStore.PinStorageException | IllegalArgumentException e) {
             source.sendError(Text.literal("Could not add pin: " + e.getMessage()));
             return 0;
         }
@@ -465,6 +465,9 @@ public final class McWebViewMod implements ModInitializer {
         } catch (PinStore.PinNotFoundException e) {
             source.sendError(Text.literal("Pin '" + name + "' no longer exists."));
             return 0;
+        } catch (PinStore.PinStorageException e) {
+            source.sendError(Text.literal(e.getMessage()));
+            return 0;
         }
     }
 
@@ -480,6 +483,9 @@ public final class McWebViewMod implements ModInitializer {
                 true
             );
             return 1;
+        } catch (PinStore.PinStorageException e) {
+            source.sendError(Text.literal(e.getMessage()));
+            return 0;
         } catch (IllegalArgumentException e) {
             source.sendError(Text.literal("No pin found matching '" + name + "'."));
             return 0;

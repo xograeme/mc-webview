@@ -3,6 +3,7 @@ package com.mcwebview;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -15,6 +16,7 @@ import java.util.UUID;
 final class PortalPairs {
     private static final Gson GSON = new Gson();
     private static final int MAX_PAIRS = 128;
+    private static final long MAX_FILE_BYTES = 512L * 1024L;
     static final String OVERWORLD = "minecraft:overworld";
     static final String NETHER = "minecraft:the_nether";
     record Pair(String id, String overworldId, String netherId) {}
@@ -24,6 +26,9 @@ final class PortalPairs {
     synchronized void start(Path file) throws IOException {
         stop();
         if (Files.exists(file)) {
+            if (Files.size(file) > MAX_FILE_BYTES) {
+                throw new IOException("Portal pairs file exceeds size limit");
+            }
             try {
                 List<Pair> loaded = GSON.fromJson(Files.readString(file), new TypeToken<List<Pair>>() {}.getType());
                 if (loaded == null || loaded.size() > MAX_PAIRS) throw new IllegalArgumentException();
@@ -86,10 +91,15 @@ final class PortalPairs {
 
     private void save(List<Pair> next) throws IOException {
         if (file == null) throw new IOException("Portal pair storage unavailable");
+        if (file.getParent() != null) Files.createDirectories(file.getParent());
         Path temp = Files.createTempFile(file.getParent(), "mcwebview-portals", ".tmp");
         try {
             Files.writeString(temp, GSON.toJson(next));
-            Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException ex) {
+                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
             pairs = List.copyOf(next);
         } finally {
             Files.deleteIfExists(temp);

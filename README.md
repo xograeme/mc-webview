@@ -19,61 +19,21 @@ These screenshots use the built-in demo with simulated players and server metric
 | **24-hour performance history** | **Experiments** |
 | [![Six performance charts with a gap in sampling and the loaded-chunk heatmap](docs/screenshots/performance.png)](docs/screenshots/performance.png) | [![Extended history and tick budget switches with the admin change log](docs/screenshots/experiments.png)](docs/screenshots/experiments.png) |
 
-## Apple Design Server Ops in v1.9.8
+## What's New in v2.0.0 — Atlas & Exploration
 
-Brought the `/admin` Server Ops panel into the same Apple Design Liquid Glass system as the live map: sticky frosted topbar, ambient depth backdrop, macOS-style segmented pill navigation and history range picker, frosted glass metric/ops cards with concentric inner wells, iOS-style experiment toggle switches, subtle view transitions, and full `prefers-reduced-motion`, `prefers-reduced-transparency`, and `prefers-contrast` support. Also removed the remaining `outline: none` overrides on form inputs and added `aria-pressed`, `aria-invalid`, list-item, and portal-pair removal label accessibility fixes.
+`v2.0.0` completes the Atlas & Exploration suite alongside the Apple Design Liquid Glass redesign for both the live map (`/`) and Server Ops (`/admin`):
 
-## Atlas release testing & UI redesign in v1.9.7
+- **Atlas Tools (`v1.9.1`–`v1.9.6`):** Cross-dimension **Find places** search, **Waypoint collections** (`<world>/mcwebview-collections.json`), client-side **Route planner** with charted/uncharted coverage lines, operator-confirmed **Portal pairs** (`<world>/mcwebview-portal-pairs.json`), **Exploration coverage** overlay (never loads or generates chunks), and **Shareable atlas views** (`?atlas=1` via **Link**).
+- **Apple Design Liquid Glass UI (`v1.9.7`–`v1.9.8`, polished in `v2.0.0`):** Two-tier frosted glass chrome/sheets, segmented pill controls, iOS-style switches, interruptible momentum pan and swipe-to-dismiss drawer, plus `v2.0.0` WCAG 2.2 AA contrast polish (`--text-dim`, `--surface-chrome`, `#c084fc` End/Portal accent, `#fb923c` bronze rank, `#15803d` active switch track), safe-area layout fixes, mobile icon-rail label & panel clipping fixes, `660px` `.ops-nav` wrapping, modal `inert` focus trapping, top-most `Escape` closing order, `tour=1` stripping from shared links, and full `prefers-reduced-motion`, `prefers-reduced-transparency`, and `prefers-contrast: more` parity.
+- **Performance & Hardening (`v2.0.0`):** Tile cache pruning targets 160 entries while retaining pending and recently used tiles. Zoomed-out views can scan the sparse terrain index, and cached pin sprites avoid per-frame shadows. Atlas stores use size limits and temporary-file replacement. If the pin file cannot be loaded, pin edits are rejected and the original file is preserved. HTTP config snapshots are volatile, and malformed query strings return HTTP `400`.
 
-Refined the floating HUD into a two-tier Liquid Glass surface system (lighter frosted pill chrome for top/bottom islands, deeper frosted sheets for panels and drawers), segmented pill controls for dimensions and sidebar tabs, iOS-style layer switches, optical typography tracking, scroll edge fade masks, materialize panel entrances, instant `0.97` pointer-down feedback, and full `prefers-reduced-motion` / `prefers-reduced-transparency` / `prefers-contrast` support.
-
-Map panning now supports interruptible Apple-style momentum glide with velocity handoff, and the sidebar drawer supports 1:1 swipe-to-dismiss with soft rubber-band resistance. Demo Preview also includes a 4-stop **Cross-Portal Landmark Tour** (**Route → Start Portal Tour**, or `?demo=1&tour=1`) that steps from Overworld through a confirmed portal pair into the Nether.
-
-## Shareable atlas views in v1.9.6
-
-Use **Link** on the map to copy the current dimension, position, zoom, visible layers, and any selected collections or route. The link works in a fresh browser session. Shared routes resolve stops from the receiving map’s current waypoint records, and the viewer can return to their saved route from the route planner.
-
-Existing coordinate and collection links still work. If a shared collection becomes unavailable, the view keeps its map position and explains which places are shown.
-
-## Exploration coverage in v1.9.5
-
-Open **Coverage** to see which tiles have rendered map data, which contain known queued chunks, and where the map has gaps. Select a named area to count the cached tiles that intersect its boundary. A rendered tile can still contain unmapped sections. Use **Refresh view** to update the queue snapshot.
-
-Coverage reads existing tile index entries, queued jobs, and named area records. It never requests terrain images, loads or generates chunks, or starts a scan. The view covers up to 16 × 16 tiles at a time and flags incomplete queue reads. Demo Preview uses its existing sample tile index.
-
-## Portal pairs in v1.9.4
-
-Create a **Portal** waypoint in the Overworld and another in the Nether, then link them under **Server Ops → Portal pairs**. Pairing uses the actual waypoint coordinates, including portals offset from the usual 1:8 estimate. Add the two endpoints consecutively in either order to connect a cross-dimension route leg. A confirmed hop has no walking distance.
-
-A paired portal card jumps to its saved partner. An unpaired portal card offers an estimated location. If a waypoint is deleted or stops being a portal in the expected dimension, its pair is marked broken until an operator removes it. Removing a pair leaves both waypoints intact. Pairs are saved separately in `<world>/mcwebview-portal-pairs.json`.
-
-## Route planner in v1.9.3
-
-Open **Route** on the live map or **Plan route** in the Pins panel. Add waypoints or named areas in the order you want to visit them. Move stops up or down to explore a different plan, or select a stop to jump to its location. The planner shows straight-line distances for same-dimension legs. Connections between dimensions are flagged as open legs.
-
-Use **Show route on map** to hide or reveal the numbered stops and route lines. Solid cyan shows coverage the browser has verified from existing terrain tiles. Dashed amber shows uncharted or unverified sections, including very long legs that exceed the coverage sampling limit. Editing a route does not load Minecraft chunks, start a scan, or request extra tiles.
-
-The current draft is saved in the browser for this map. Demo Preview has its own draft. If a waypoint is deleted, the planner marks the missing stop so the two neighbouring legs do not silently join.
-
-## Waypoint collections in v1.9.2
-
-Open **Pins → Collections** to group existing waypoints and named areas. Select one or more collections to show their combined places on the map and in the Pins list. **Show all places** clears the filter. **Copy link** opens the shared collection at one of its places.
-
-Collections use the server's existing web pin editing setting. They are stored separately in `<world>/mcwebview-collections.json`. Existing pins are kept as they are, including when a collection is deleted. A missing shared collection falls back to showing all places.
-
-## Find places in v1.9.1
-
-Select **Find places** on the live map to search existing waypoints and named areas across dimensions. Enter a name, category, dimension, or a combination. Results show the dimension and coordinates, so you can distinguish places with the same name. Choose a result to open it on the map, or use **Copy link** to share its location.
-
-The search stays available while a waypoint card is open. On a keyboard, use the arrow keys to move through results, Enter to open a place, and Escape to close the panel.
+See the [v2.0.0 release validation](docs/release-testing-v2.0.0.md) for the live upgrade, Atlas journey, responsive/a11y checks, and measured performance results. Earlier release testing is documented in [v1.9.0 release validation](docs/release-testing-v1.9.0.md).
 
 ## Server Ops in v1.9.0
 
-Open `/admin` for Overview, Performance, Players, Rendering, and Experiments. In **Demo Preview**, choose **Investigate a slowdown** to follow a low-TPS alert through the incident timeline and the reduced render budget. **Show recovery** advances the same scenario until TPS and rendering return to normal. The walkthrough uses simulated data.
+Open `/admin` for Overview, Performance, Players, Rendering, Portal pairs, and Experiments. In **Demo Preview**, choose **Investigate a slowdown** to follow a low-TPS alert through the incident timeline and the reduced render budget. **Show recovery** advances the same scenario until TPS and rendering return to normal. The walkthrough uses simulated data.
 
 All Server Ops experiments remain opt-in. Upgrading preserves the switches already saved by the server. A new installation leaves automation and Discord alert delivery off. To investigate lag without changing server behaviour, first enable **Incident capture**, **Server alerts → Low TPS**, and **Adaptive rendering**. The Rendering panel will show what the throttle would do. Enable **Automatic throttling** or **Discord notifications** individually when you want to apply them.
-
-See the [v1.9.0 release validation](docs/release-testing-v1.9.0.md) for the live upgrade, slowdown, and recovery results.
 
 Example settings to merge into an existing `config/mcwebview.json`:
 
@@ -90,9 +50,9 @@ Example settings to merge into an existing `config/mcwebview.json`:
 
 ### Upgrade and rollback
 
-1. Stop the server and back up the world plus `config/mcwebview.json` and `config/mcwebview-experiments.json` if present.
-2. Replace the old MC WebView JAR with v1.9.0 and start the server. Check `/webview status` and sign into `/admin`.
-3. To roll back, stop the server, restore the prior JAR and its config backup, then restart. Keep the world backup available. A rollback to a version before v1.8.6 cannot enforce the saved render pause.
+1. Stop the server and back up the world (including `mcwebview-pins.json`, `mcwebview-collections.json`, and `mcwebview-portal-pairs.json` if present) plus `config/mcwebview.json` and `config/mcwebview-experiments.json`.
+2. Replace the old MC WebView JAR with `mc-webview-2.0.0.jar` and start the server. Check `/webview status` and sign into `/admin`.
+3. To roll back, stop the server, restore the prior JAR and its config/world backups, then restart. `v1.9.0` safely ignores `mcwebview-collections.json` and `mcwebview-portal-pairs.json`. A rollback to a version before `v1.8.6` cannot enforce the saved render pause. See [v2.0.0 release validation](docs/release-testing-v2.0.0.md) for compatibility notes.
 
 ### Extended history in v1.8.3
 
@@ -323,7 +283,7 @@ Requires **Java 21+**.
 .\gradlew.bat build
 ```
 
-The compiled mod JAR is output to `build/libs/mc-webview-1.9.8.jar`.
+The compiled mod JAR is output to `build/libs/mc-webview-2.0.0.jar`.
 
 ---
 
@@ -337,6 +297,8 @@ mc-webview/
 │   ├── DiscordWebhookBridge.java     # Async rate-limited Discord webhook sender
 │   ├── PlayerAvatarManager.java      # Async GameProfile skin fetcher, 64x64 face+hat compositor & disk cache
 │   ├── PinStore.java                 # Thread-safe atomic JSON waypoint store (<world>/mcwebview-pins.json)
+│   ├── WaypointCollections.java      # Waypoint collection store (<world>/mcwebview-collections.json)
+│   ├── PortalPairs.java              # Confirmed Overworld/Nether portal pairs (<world>/mcwebview-portal-pairs.json)
 │   ├── VoiceChatHook.java            # Optional Simple Voice Chat plugin hook (soft dependency)
 │   ├── ServerOpsTracker.java         # 10m metrics ring buffer, C2ME-safe chunk tracker & player inspector
 │   ├── TerrainTileManager.java       # C2ME-safe dynamic-height terrain/elevation sampler, biome grid & PNG store
@@ -347,7 +309,7 @@ mc-webview/
     ├── fabric.mod.json               # Fabric 1.21.11 mod metadata & optional voicechat entrypoint
     └── assets/mcwebview/web/
         ├── index.html                # Dashboard, sidebar tabs, elevation legend, pin details card & modal
-        ├── style.css                 # Responsive dark cartographic theme (shared with /admin)
+        ├── style.css                 # Apple Design Liquid Glass theme (shared with /admin)
         ├── app.js                    # Canvas terrain/elevation, voice indicators, biome inspect & polling
         ├── admin.html                # Token-gated Admin & Server Ops Panel markup
         └── admin.js                  # Sparklines, loaded-chunk heatmap, render controls & player table

@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonIOException;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.server.MinecraftServer;
@@ -17,6 +18,7 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
@@ -33,6 +35,7 @@ public final class PinStore {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Pattern HEX_COLOR_PATTERN = Pattern.compile("^#[0-9a-fA-F]{6}$");
+    private static final long MAX_STORAGE_BYTES = 8L * 1024L * 1024L;
 
     public static final int MAX_NAME_LENGTH = 48;
     public static final int MAX_NOTE_LENGTH = 160;
@@ -87,9 +90,16 @@ public final class PinStore {
         }
     }
 
+    public static final class PinStorageException extends IllegalStateException {
+        private PinStorageException(String message) {
+            super(message);
+        }
+    }
+
     private final Object lock = new Object();
-    private final Map<String, Pin> pinsById = new LinkedHashMap<>();
+    private Map<String, Pin> pinsById = new LinkedHashMap<>();
     private Path storageFile;
+    private boolean storageReady;
     final WaypointCollections collections = new WaypointCollections();
     final PortalPairs portalPairs = new PortalPairs();
 
@@ -100,9 +110,9 @@ public final class PinStore {
 
     public void start(Path filePath) {
         synchronized (lock) {
-            this.storageFile = filePath;
+            this.storageFile = filePath.toAbsolutePath();
             this.pinsById.clear();
-            loadFromDiskLocked();
+            storageReady = loadFromDiskLocked();
             try {
                 collections.start(filePath.toAbsolutePath().resolveSibling("mcwebview-collections.json"));
             } catch (IOException ex) {
@@ -120,6 +130,7 @@ public final class PinStore {
     public void stop() {
         synchronized (lock) {
             this.storageFile = null;
+            storageReady = false;
             collections.stop();
             portalPairs.stop();
             this.pinsById.clear();
@@ -242,6 +253,7 @@ public final class PinStore {
         int cleanRadius = normalizeRadius(radius);
 
         synchronized (lock) {
+            requireWritableStorage();
             int limit = Math.max(1, maxPins);
             if (pinsById.size() >= limit) {
                 throw new PinLimitReachedException("Maximum pin limit (" + limit + ") reached");
@@ -264,8 +276,7 @@ public final class PinStore {
                 false,
                 cleanRadius
             );
-            pinsById.put(id, pin);
-            saveToDiskLocked();
+            persistPinChange(id, pin);
             return pin;
         }
     }
@@ -304,6 +315,7 @@ public final class PinStore {
             throw new IllegalArgumentException("Pin id is required");
         }
         synchronized (lock) {
+            requireWritableStorage();
             Pin existing = pinsById.get(id.trim());
             if (existing == null) {
                 throw new PinNotFoundException("Pin not found: " + id);
@@ -349,8 +361,7 @@ public final class PinStore {
                 nextLocked,
                 nextRadius
             );
-            pinsById.put(existing.id(), updated);
-            saveToDiskLocked();
+            persistPinChange(existing.id(), updated);
             return updated;
         }
     }
@@ -360,6 +371,7 @@ public final class PinStore {
             throw new IllegalArgumentException("Pin id is required");
         }
         synchronized (lock) {
+            requireWritableStorage();
             Pin existing = pinsById.get(id.trim());
             if (existing == null) {
                 throw new PinNotFoundException("Pin not found: " + id);
@@ -367,8 +379,7 @@ public final class PinStore {
             if (existing.locked() && !isAdmin) {
                 throw new PinLockedException("Pin '" + existing.name() + "' is locked by an admin");
             }
-            pinsById.remove(existing.id());
-            saveToDiskLocked();
+            persistPinChange(existing.id(), null);
             return existing;
         }
     }
@@ -379,6 +390,7 @@ public final class PinStore {
         }
         String key = idOrName.trim();
         synchronized (lock) {
+            requireWritableStorage();
             Pin existing = pinsById.get(key);
             if (existing == null) {
                 for (Pin candidate : pinsById.values()) {
@@ -407,8 +419,7 @@ public final class PinStore {
                 locked,
                 existing.radius()
             );
-            pinsById.put(existing.id(), updated);
-            saveToDiskLocked();
+            persistPinChange(existing.id(), updated);
             return updated;
         }
     }
@@ -466,9 +477,17 @@ public final class PinStore {
         return "pin_" + Long.toHexString(System.nanoTime());
     }
 
-    private void loadFromDiskLocked() {
-        if (storageFile == null || !Files.exists(storageFile)) {
-            return;
+    private boolean loadFromDiskLocked() {
+        try {
+            if (Files.size(storageFile) > MAX_STORAGE_BYTES) {
+                LOGGER.warn("MC WebView pin store file exceeds {} bytes. Pin writes disabled for {}", MAX_STORAGE_BYTES, storageFile);
+                return false;
+            }
+        } catch (NoSuchFileException e) {
+            return true;
+        } catch (IOException e) {
+            LOGGER.warn("Failed to inspect pin store {}. Pin writes disabled", storageFile, e);
+            return false;
         }
         try (Reader reader = Files.newBufferedReader(storageFile, StandardCharsets.UTF_8)) {
             JsonElement parsed = JsonParser.parseReader(reader);
@@ -482,7 +501,7 @@ public final class PinStore {
                 }
             }
             if (arr == null) {
-                return;
+                throw new IOException("Expected a pin array");
             }
             long now = System.currentTimeMillis();
             for (JsonElement el : arr) {
@@ -516,36 +535,55 @@ public final class PinStore {
                     LOGGER.warn("Skipping invalid pin entry in {}: {}", storageFile, e.getMessage());
                 }
             }
-        } catch (Exception e) {
-            LOGGER.error("Failed to load pins from {}", storageFile, e);
+        } catch (IOException | RuntimeException e) {
+            pinsById.clear();
+            LOGGER.error("Failed to load pins from {}. Pin writes disabled", storageFile, e);
+            return false;
+        }
+        return true;
+    }
+
+    private void requireWritableStorage() {
+        if (!storageReady) {
+            throw new PinStorageException("Pin storage is unavailable. Check the server log and restart after recovering the pin file.");
         }
     }
 
-    private void saveToDiskLocked() {
-        if (storageFile == null) {
-            return;
+    private void persistPinChange(String id, Pin pin) {
+        Map<String, Pin> next = new LinkedHashMap<>(pinsById);
+        if (pin == null) {
+            next.remove(id);
+        } else {
+            next.put(id, pin);
+        }
+        JsonArray arr = new JsonArray();
+        for (Pin entry : next.values()) {
+            arr.add(toJsonObject(entry));
         }
         try {
             Path parent = storageFile.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-            Path tempFile = storageFile.resolveSibling(storageFile.getFileName().toString() + ".tmp");
-            JsonArray arr = new JsonArray();
-            for (Pin pin : pinsById.values()) {
-                arr.add(toJsonObject(pin));
-            }
-            try (Writer writer = Files.newBufferedWriter(tempFile, StandardCharsets.UTF_8)) {
-                GSON.toJson(arr, writer);
-            }
+            Files.createDirectories(parent);
+            Path tempFile = Files.createTempFile(parent, "mcwebview-pins", ".tmp");
             try {
-                Files.move(tempFile, storageFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tempFile, storageFile, StandardCopyOption.REPLACE_EXISTING);
+                try (Writer writer = Files.newBufferedWriter(tempFile, StandardCharsets.UTF_8)) {
+                    GSON.toJson(arr, writer);
+                }
+                if (Files.size(tempFile) > MAX_STORAGE_BYTES) {
+                    throw new PinStorageException("The change would exceed the 8 MiB pin storage limit.");
+                }
+                try {
+                    Files.move(tempFile, storageFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(tempFile, storageFile, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(tempFile);
             }
-        } catch (IOException e) {
+        } catch (IOException | JsonIOException e) {
             LOGGER.error("Failed to save pins to {}", storageFile, e);
+            throw new PinStorageException("Could not save pins. Check the server log.");
         }
+        pinsById = next;
     }
 
     private static String validateName(String name) {
