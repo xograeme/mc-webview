@@ -538,6 +538,21 @@
       locked: false,
     },
     {
+      id: "demo-nether-bastion",
+      name: "Basalt Bridge Outpost",
+      category: "poi",
+      dimension: "minecraft:the_nether",
+      x: 92,
+      y: 118,
+      z: -74,
+      note: "Packed-ice highway terminus beyond the Nether Roof Hub.",
+      color: "#f97316",
+      createdBy: "NetherRunner",
+      createdAt: Date.now() - 86400000 * 3,
+      updatedAt: Date.now() - 86400000 * 2,
+      locked: false,
+    },
+    {
       id: "demo-iron-farm",
       name: "Iron & Villager Farm",
       category: "farm",
@@ -732,6 +747,11 @@
       setAddPinMode(false);
     }
     updatePinEditControls();
+    syncDemoTourBar();
+    if (pendingDemoTour && state.demoMode) {
+      pendingDemoTour = false;
+      startDemoPortalTour();
+    }
 
     // Apply initial deep-link (wins over default spawn-center) or initialize on world spawn
     const dims = getAvailableDimensions(snapshot);
@@ -912,6 +932,7 @@
 
   function setDemoMode(enabled) {
     state.demoMode = enabled;
+    if (!enabled) exitDemoPortalTour();
     coverageAreaSelect.value = "";
     resetCoverageData();
     clearSharedRoute();
@@ -922,6 +943,7 @@
     state.renderCache = { dimTabs: "", sidebar: "", pins: "", activity: "", leaderboards: "" };
     clearSelection();
     state.consecutiveFailures = 0;
+    syncDemoTourBar();
     pollStatus();
   }
 
@@ -1402,6 +1424,7 @@
       if (state.addPinMode) {
         state.addPinMode = false;
         addPinModeBtn.classList.remove("active");
+        addPinModeBtn.setAttribute("aria-pressed", "false");
       }
       setLayersOpen(false);
       state.hoveredUuid = null;
@@ -1430,6 +1453,7 @@
     }
     state.addPinMode = enabled;
     addPinModeBtn.classList.toggle("active", enabled);
+    addPinModeBtn.setAttribute("aria-pressed", String(enabled));
     canvas.classList.toggle("crosshair", state.addPinMode || state.measureMode);
     syncModeBanner();
   }
@@ -1609,7 +1633,10 @@
   const collectionError = document.getElementById("collectionError");
   const collectionNew = document.getElementById("collectionNew");
   const collectionBadge = document.getElementById("collectionFilterBadge");
-  const demoCollections = [{ id: "demo-hub-tour", name: "Hub tour", pinIds: ["demo-spawn-town", "demo-ow-portal"] }];
+  const demoCollections = [
+    { id: "demo-hub-tour", name: "Hub tour", pinIds: ["demo-spawn-town", "demo-ow-portal"] },
+    { id: "demo-portal-tour", name: "Cross-Portal Landmark Tour", pinIds: ["demo-spawn-town", "demo-ow-portal", "demo-nether-portal", "demo-nether-bastion"] },
+  ];
   let collections = [];
   let selectedCollections = new Set();
   let visibleCollectionPins = null;
@@ -2237,6 +2264,70 @@
     setRouteOpen(true);
   });
   document.getElementById("routeClose").addEventListener("click", () => setRouteOpen(false));
+  const DEMO_TOUR_STOPS = ["demo-spawn-town", "demo-ow-portal", "demo-nether-portal", "demo-nether-bastion"];
+  const demoTourBar = document.getElementById("demoTourBar");
+  const demoTourStartWrap = document.getElementById("demoTourStartWrap");
+  const demoTourActiveWrap = document.getElementById("demoTourActiveWrap");
+  const demoTourStepLabel = document.getElementById("demoTourStepLabel");
+  const demoTourPrevBtn = document.getElementById("demoTourPrevBtn");
+  const demoTourNextBtn = document.getElementById("demoTourNextBtn");
+  let demoTourStep = -1;
+  let pendingDemoTour = new URLSearchParams(window.location.search).get("tour") === "1";
+
+  function syncDemoTourBar() {
+    demoTourBar.classList.toggle("hidden", !state.demoMode);
+    const active = state.demoMode && demoTourStep >= 0;
+    demoTourStartWrap.classList.toggle("hidden", active);
+    demoTourActiveWrap.classList.toggle("hidden", !active);
+    if (!active) return;
+    const stop = state.pins.find(pin => pin.id === DEMO_TOUR_STOPS[demoTourStep]);
+    demoTourStepLabel.textContent = `Stop ${demoTourStep + 1} of ${DEMO_TOUR_STOPS.length} · ${stop ? stop.name : "Landmark"}`;
+    demoTourPrevBtn.disabled = demoTourStep === 0;
+    demoTourNextBtn.disabled = demoTourStep >= DEMO_TOUR_STOPS.length - 1;
+  }
+
+  function startDemoPortalTour() {
+    if (!state.demoMode) return;
+    if (!collections.length) collections = demoCollections;
+    selectedCollections = new Set(["demo-portal-tour"]);
+    syncCollectionFilter();
+    sharedRoute = true;
+    routeIds = [...DEMO_TOUR_STOPS];
+    routeVisible.checked = true;
+    sharedRouteControls.classList.add("hidden");
+    demoTourStep = 0;
+    syncRoute();
+    setRouteOpen(true, false);
+    focusPin(DEMO_TOUR_STOPS[0], true);
+    syncDemoTourBar();
+  }
+
+  function stepDemoPortalTour(delta) {
+    if (demoTourStep < 0) return;
+    demoTourStep = Math.max(0, Math.min(DEMO_TOUR_STOPS.length - 1, demoTourStep + delta));
+    focusPin(DEMO_TOUR_STOPS[demoTourStep], true);
+    syncDemoTourBar();
+  }
+
+  function exitDemoPortalTour() {
+    if (demoTourStep < 0) {
+      syncDemoTourBar();
+      return;
+    }
+    demoTourStep = -1;
+    loadRouteDraft();
+    syncRoute();
+    if (selectedCollections.size === 1 && selectedCollections.has("demo-portal-tour")) {
+      showAllCollections("Showing all places.");
+    }
+    syncDemoTourBar();
+  }
+
+  document.getElementById("demoTourStartBtn").addEventListener("click", startDemoPortalTour);
+  demoTourPrevBtn.addEventListener("click", () => stepDemoPortalTour(-1));
+  demoTourNextBtn.addEventListener("click", () => stepDemoPortalTour(1));
+  document.getElementById("demoTourExitBtn").addEventListener("click", exitDemoPortalTour);
+
   document.getElementById("returnToRouteDraft").addEventListener("click", () => {
     clearSharedRoute();
     routeSearch.focus();
@@ -5280,6 +5371,19 @@
     state.camera.targetZoom = 1.0;
   }
 
+  // Apple fluid physics helpers (exponential momentum projection + soft rubber-banding)
+  function projectMomentum(velocityPxPerSec, decel = 0.995) {
+    return (velocityPxPerSec / 1000) * decel / (1 - decel);
+  }
+
+  function rubberband(overshoot, dim, constant = 0.55) {
+    return (overshoot * dim * constant) / (dim + constant * Math.abs(overshoot));
+  }
+
+  function prefersReducedMotion() {
+    return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+  }
+
   // Pointer & Wheel Interactions
   let isDragging = false;
   let dragMoved = false;
@@ -5287,6 +5391,7 @@
   let downPtrY = 0;
   let lastPtrX = 0;
   let lastPtrY = 0;
+  let panSamples = [];
   let activePointers = new Map();
   let lastPinchDist = null;
   let lastPinchMidX = null;
@@ -5317,6 +5422,11 @@
     canvas.setPointerCapture(e.pointerId);
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (activePointers.size === 1) {
+      // Interrupt any in-flight glide immediately from the live presentation value
+      state.camera.targetX = state.camera.x;
+      state.camera.targetZ = state.camera.z;
+      state.camera.targetZoom = state.camera.zoom;
+      panSamples = [{ x: e.clientX, y: e.clientY, t: performance.now() }];
       isDragging = true;
       dragMoved = false;
       downPtrX = lastPtrX = e.clientX;
@@ -5400,6 +5510,11 @@
         state.camera.targetZ -= dy / state.camera.zoom;
         state.camera.x = state.camera.targetX;
         state.camera.z = state.camera.targetZ;
+      }
+      const now = performance.now();
+      panSamples.push({ x: e.clientX, y: e.clientY, t: now });
+      while (panSamples.length > 2 && now - panSamples[0].t > 90) {
+        panSamples.shift();
       }
       lastPtrX = e.clientX;
       lastPtrY = e.clientY;
@@ -5486,10 +5601,101 @@
       dragMoved = true;
       canvas.classList.add("dragging");
     } else if (activePointers.size === 0) {
+      if (isDragging && dragMoved && !prefersReducedMotion() && panSamples.length >= 2) {
+        const last = panSamples[panSamples.length - 1];
+        const first = panSamples[0];
+        const elapsed = last.t - first.t;
+        if (elapsed > 4 && performance.now() - last.t <= 60) {
+          const vx = ((last.x - first.x) / elapsed) * 1000;
+          const vy = ((last.y - first.y) / elapsed) * 1000;
+          if (Math.hypot(vx, vy) > 80) {
+            state.camera.targetX = clampCoord(state.camera.x - projectMomentum(vx, 0.994) / state.camera.zoom);
+            state.camera.targetZ = clampCoord(state.camera.z - projectMomentum(vy, 0.994) / state.camera.zoom);
+          }
+        }
+      }
+      panSamples = [];
       isDragging = false;
       canvas.classList.remove("dragging");
     }
   }
+
+  // Swipe-to-dismiss sidebar drawer (1:1 tracking, rubber-band left pull, momentum release)
+  (() => {
+    let swipeId = null;
+    let startX = 0;
+    let startY = 0;
+    let committed = false;
+    let samples = [];
+
+    const resetSwipe = () => {
+      swipeId = null;
+      committed = false;
+      samples = [];
+      sidebarEl.classList.remove("dragging-drawer");
+      sidebarEl.style.transform = "";
+      sidebarEl.style.opacity = "";
+    };
+
+    sidebarEl.addEventListener("pointerdown", (e) => {
+      if (!state.sidebarOpen || e.button > 0) return;
+      if (!e.target.closest(".sidebar-tabs, .sidebar-header")) return;
+      if (e.target.closest("input, select, textarea")) return;
+      swipeId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      committed = false;
+      samples = [{ x: e.clientX, t: performance.now() }];
+    });
+
+    sidebarEl.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== swipeId) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!committed) {
+        if (Math.hypot(dx, dy) < 10) return;
+        if (Math.abs(dy) >= Math.abs(dx)) {
+          swipeId = null;
+          return;
+        }
+        committed = true;
+        sidebarEl.classList.add("dragging-drawer");
+        try { sidebarEl.setPointerCapture(e.pointerId); } catch {}
+      }
+      const w = sidebarEl.offsetWidth || 312;
+      const offset = dx >= 0 ? dx : -rubberband(-dx, w, 0.55);
+      sidebarEl.style.transform = `translateX(${offset}px)`;
+      sidebarEl.style.opacity = dx >= 0 ? String(Math.max(0.25, 1 - (dx / w) * 0.45)) : "1";
+      const now = performance.now();
+      samples.push({ x: e.clientX, t: now });
+      while (samples.length > 2 && now - samples[0].t > 90) samples.shift();
+    });
+
+    const finishSwipe = (e) => {
+      if (e.pointerId !== swipeId) return;
+      const wasCommitted = committed;
+      const dx = e.clientX - startX;
+      const w = sidebarEl.offsetWidth || 312;
+      let projected = dx;
+      if (wasCommitted && !prefersReducedMotion() && samples.length >= 2) {
+        const last = samples[samples.length - 1];
+        const first = samples[0];
+        const dt = last.t - first.t;
+        if (dt > 4 && performance.now() - last.t <= 60) {
+          projected = dx + projectMomentum(((last.x - first.x) / dt) * 1000, 0.993);
+        }
+      }
+      resetSwipe();
+      if (wasCommitted && projected > w * 0.35) {
+        setSidebarOpen(false);
+      }
+    };
+
+    sidebarEl.addEventListener("pointerup", finishSwipe);
+    sidebarEl.addEventListener("pointercancel", (e) => {
+      if (e.pointerId === swipeId) resetSwipe();
+    });
+  })();
 
   canvas.addEventListener("pointerup", endPointer);
   canvas.addEventListener("pointercancel", endPointer);

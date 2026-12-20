@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>MC WebView — Live Server Map</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -199,9 +199,9 @@
         <div id="pinCardError" class="inline-error hidden"></div>
       </aside>
 
-      <aside id="deathCard" class="pin-card death-card hidden" aria-label="Death marker details">
-        <div class="card-header">
-          <div class="card-player-meta">
+      <aside id="deathCard" class="player-card pin-card death-card hidden" aria-label="Death marker details">
+        <div class="player-card-header">
+          <div class="player-card-identity">
             <img id="deathCardAvatar" class="card-avatar" src="" alt="" width="38" height="38">
             <div class="pin-card-title-wrap">
               <div class="card-name-row">
@@ -302,6 +302,20 @@
           <div id="sharedRouteControls" class="hidden">
             <p class="route-note">Shared route. Changes stay in this tab.</p>
             <button id="returnToRouteDraft" class="action-btn" type="button">Return to saved route</button>
+          </div>
+          <div id="demoTourBar" class="demo-tour-bar hidden">
+            <div id="demoTourStartWrap">
+              <p class="route-note">4-stop Overworld → Nether tour</p>
+              <button id="demoTourStartBtn" class="action-btn primary" type="button">Start Portal Tour</button>
+            </div>
+            <div id="demoTourActiveWrap" class="hidden">
+              <p id="demoTourStepLabel" class="demo-tour-step" role="status" aria-live="polite"></p>
+              <div class="demo-tour-actions">
+                <button id="demoTourPrevBtn" class="action-btn" type="button">Prev</button>
+                <button id="demoTourNextBtn" class="action-btn primary" type="button">Next</button>
+                <button id="demoTourExitBtn" class="action-btn" type="button">Exit</button>
+              </div>
+            </div>
           </div>
           <label for="routeSearch">Find a stop</label>
           <input id="routeSearch" type="search" placeholder="Waypoint or area" autocomplete="off">
@@ -459,6 +473,8 @@
           </div>
         </div>
 
+        <div class="ctrl-divider" aria-hidden="true"></div>
+
         <button id="measureModeBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" title="Measure Distance (click two points on map)" aria-pressed="false">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.4 2.4 0 0 1 0-3.4l2.6-2.6a2.4 2.4 0 0 1 3.4 0Z"></path>
@@ -470,7 +486,7 @@
           <span class="ctrl-label">Measure</span>
         </button>
 
-        <button id="addPinModeBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" title="Add Pin Mode (click map to place pin)">
+        <button id="addPinModeBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" title="Add Pin Mode (click map to place pin)" aria-pressed="false">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
             <line x1="12" y1="7" x2="12" y2="13"></line>
@@ -519,7 +535,7 @@
                 <circle cx="11" cy="11" r="8"></circle>
                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
               </svg>
-              <input id="playerSearch" type="search" placeholder="Search players…" autocomplete="off">
+              <input id="playerSearch" type="search" aria-label="Search players" placeholder="Search players…" autocomplete="off">
             </div>
           </div>
 
@@ -534,7 +550,7 @@
                   <circle cx="11" cy="11" r="8"></circle>
                   <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
                 </svg>
-                <input id="pinSearch" type="search" placeholder="Search pins…" autocomplete="off">
+                <input id="pinSearch" type="search" aria-label="Search waypoints and areas" placeholder="Search pins…" autocomplete="off">
               </div>
               <button id="addPinBtn" class="add-pin-btn" type="button" title="Create a new waypoint pin">+ Add Pin</button>
             </div>
