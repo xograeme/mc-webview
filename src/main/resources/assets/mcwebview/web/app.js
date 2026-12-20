@@ -131,6 +131,14 @@
   const pinSearchEl = document.getElementById("pinSearch");
   const addPinBtn = document.getElementById("addPinBtn");
   const pinCategoryChipsEl = document.getElementById("pinCategoryChips");
+  const atlasSearchBtn = document.getElementById("atlasSearchBtn");
+  const atlasSearchPanel = document.getElementById("atlasSearchPanel");
+  const atlasSearchInput = document.getElementById("atlasSearchInput");
+  const atlasSearchResults = document.getElementById("atlasSearchResults");
+  const atlasSearchStatus = document.getElementById("atlasSearchStatus");
+  const atlasSearchCloseBtn = document.getElementById("atlasSearchCloseBtn");
+  const ATLAS_RESULT_LIMIT = 30;
+  let atlasResultsSignature = null;
   const pinListEl = document.getElementById("pinList");
   const lastUpdatedEl = document.getElementById("lastUpdated");
   const demoToggleBtn = document.getElementById("demoToggleBtn");
@@ -1432,7 +1440,147 @@
     }
   }
 
+  function normalizeAtlasQuery(value) {
+    return String(value ?? "").normalize("NFD").replace(/\p{M}/gu, "")
+      .toLowerCase().replace(/[:_/-]/g, " ").replace(/\s+/g, " ").trim();
+  }
+
+  function getAtlasResults(query) {
+    const terms = query.split(" ");
+    const matches = [];
+    for (const pin of state.pins) {
+      const name = normalizeAtlasQuery(pin.name);
+      const category = getPinCategory(pin.category).label;
+      const dimension = getDimMeta(pin.dimension).label;
+      const kind = pin.radius > 0 ? "Area" : "Waypoint";
+      const searchText = normalizeAtlasQuery(`${pin.name} ${category} ${dimension} ${pin.dimension} ${kind}`);
+      if (!terms.every((term) => searchText.includes(term))) continue;
+      const rank = name === query ? 0 : name.startsWith(query) ? 1 : name.includes(query) ? 2 : 3;
+      matches.push({ pin, category, dimension, kind, rank });
+    }
+    matches.sort((a, b) =>
+      a.rank - b.rank ||
+      a.pin.name.localeCompare(b.pin.name) ||
+      a.dimension.localeCompare(b.dimension) ||
+      String(a.pin.id).localeCompare(String(b.pin.id))
+    );
+    return matches;
+  }
+
+  function renderAtlasSearch() {
+    if (atlasSearchPanel.classList.contains("hidden")) return;
+    const query = normalizeAtlasQuery(atlasSearchInput.value);
+    const matches = query ? getAtlasResults(query) : [];
+    const visible = matches.slice(0, ATLAS_RESULT_LIMIT);
+    const signature = JSON.stringify([query, matches.length, visible.map(({ pin, category, dimension, kind }) =>
+      [pin.id, pin.name, category, dimension, pin.dimension, kind, pin.x, pin.z]
+    )]);
+    if (signature === atlasResultsSignature) return;
+    atlasResultsSignature = signature;
+    const active = document.activeElement;
+    const focusedId = atlasSearchResults.contains(active) ? active.dataset.atlasId : null;
+    const focusedAction = active?.dataset.atlasAction;
+    const buttons = [];
+    const rows = visible.map(({ pin, category, dimension, kind }) => {
+      const row = document.createElement("div");
+      row.className = "atlas-search-result";
+      const metadata = `${kind} · ${category} · ${dimension} · X ${Math.round(pin.x)}, Z ${Math.round(pin.z)}`;
+
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "atlas-search-result-open";
+      open.dataset.atlasId = String(pin.id);
+      open.dataset.atlasAction = "open";
+      const name = document.createElement("span");
+      name.className = "atlas-search-result-name";
+      name.textContent = pin.name;
+      const meta = document.createElement("span");
+      meta.className = "atlas-search-result-meta";
+      meta.textContent = metadata;
+      open.append(name, meta);
+      open.addEventListener("click", () => {
+        setAtlasSearchOpen(false);
+        if (state.sidebarOpen && window.innerWidth <= 960) setSidebarOpen(false);
+        focusPin(pin.id, true);
+        if (!pinCardEl.classList.contains("hidden")) pinCardCloseBtn.focus({ preventScroll: true });
+      });
+
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "atlas-search-result-copy";
+      copy.dataset.atlasId = String(pin.id);
+      copy.dataset.atlasAction = "copy";
+      copy.textContent = "Copy link";
+      copy.setAttribute("aria-label", `Copy link to ${pin.name}, ${metadata}`);
+      copy.addEventListener("click", () => {
+        const url = buildMapUrl(pin.dimension, pin.x, pin.z, 1.5);
+        copyTextWithFeedback(url, "Copy place map link:", () => {
+          if (!copy.isConnected || atlasSearchPanel.classList.contains("hidden")) return;
+          copy.textContent = "Copied";
+          atlasSearchStatus.textContent = `Link copied for ${pin.name}.`;
+          setTimeout(() => {
+            if (copy.isConnected) copy.textContent = "Copy link";
+          }, 1400);
+        });
+      });
+      buttons.push(open, copy);
+      row.append(open, copy);
+      return row;
+    });
+    atlasSearchResults.replaceChildren(...rows);
+    const count = matches.length;
+    atlasSearchStatus.textContent = !query ? "Search by name, category, or dimension."
+      : count === 0 ? "No places match your search."
+        : count > ATLAS_RESULT_LIMIT ? `Showing ${ATLAS_RESULT_LIMIT} of ${count} places. Refine your search to see more.`
+          : `${count} ${count === 1 ? "place" : "places"} found.`;
+    if (focusedId) {
+      const replacement = buttons.find((button) =>
+        button.dataset.atlasId === focusedId && button.dataset.atlasAction === focusedAction);
+      (replacement || atlasSearchInput).focus({ preventScroll: true });
+    }
+  }
+
+  function setAtlasSearchOpen(open, restoreFocus = true) {
+    atlasSearchPanel.classList.toggle("hidden", !open);
+    atlasSearchBtn.setAttribute("aria-expanded", String(open));
+    if (open) {
+      atlasResultsSignature = null;
+      renderAtlasSearch();
+      atlasSearchInput.focus();
+    } else if (restoreFocus) {
+      atlasSearchBtn.focus({ preventScroll: true });
+    }
+  }
+
+  atlasSearchBtn.addEventListener("click", () => setAtlasSearchOpen(atlasSearchPanel.classList.contains("hidden")));
+  atlasSearchCloseBtn.addEventListener("click", () => setAtlasSearchOpen(false));
+  atlasSearchInput.addEventListener("input", renderAtlasSearch);
+  atlasSearchPanel.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    const buttons = Array.from(atlasSearchResults.querySelectorAll(".atlas-search-result-open"));
+    if (!buttons.length) return;
+    if (event.key === "Enter" && event.target === atlasSearchInput) {
+      event.preventDefault();
+      buttons[0].click();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const index = buttons.indexOf(event.target);
+    if (index < 0 && event.target !== atlasSearchInput) return;
+    event.preventDefault();
+    const next = event.key === "ArrowDown" ? Math.min(index + 1, buttons.length - 1)
+      : index < 0 ? buttons.length - 1 : index - 1;
+    (buttons[next] || atlasSearchInput).focus();
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!atlasSearchPanel.classList.contains("hidden")
+      && !atlasSearchPanel.contains(event.target) && !atlasSearchBtn.contains(event.target)) {
+      setAtlasSearchOpen(false, false);
+    }
+  });
+
   function renderPinsSidebar() {
+    renderAtlasSearch();
     const pins = state.pins || [];
     sidebarPinsCountEl.textContent = String(pins.length);
 
@@ -3886,7 +4034,7 @@
     if (!rawDim) return null;
 
     const dimension = DIM_HASH_ALIASES[rawDim.toLowerCase()] || rawDim;
-    if (!/^[a-z0-9_.-]+(?::[a-z0-9_.-]+)?$/i.test(dimension)) return null;
+    if (!/^(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+$/i.test(dimension)) return null;
 
     if (parts[1] === "" || parts[2] === "") return null;
     const rawX = Number(parts[1]);
@@ -3912,7 +4060,7 @@
     const clamped = clampZoom(Number.isFinite(zoom) ? zoom : 1);
     const decimals = clamped < 0.1 ? 3 : 2;
     const rzoom = Number(clamped.toFixed(decimals));
-    return `#${safeDim}/${rx}/${rz}/${rzoom}`;
+    return `#${safeDim.replace(/\//g, "%2F")}/${rx}/${rz}/${rzoom}`;
   }
 
   function buildMapUrl(dim, x, z, zoom) {
@@ -4692,6 +4840,11 @@
     if (e.key === "Escape") {
       if (state.modal.open) {
         closePinModal();
+        return;
+      }
+      if (!atlasSearchPanel.classList.contains("hidden")) {
+        e.preventDefault();
+        setAtlasSearchOpen(false);
         return;
       }
       if (state.sidebarOpen && window.innerWidth <= 960) {

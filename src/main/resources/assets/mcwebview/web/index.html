@@ -46,6 +46,13 @@
         <nav id="dimensionTabs" class="hud-island hud-island-dims dimension-tabs" aria-label="Dimensions"></nav>
 
         <div class="hud-island hud-island-actions">
+          <button id="atlasSearchBtn" class="atlas-search-trigger" type="button" aria-label="Find places" aria-controls="atlasSearchPanel" aria-expanded="false" title="Find places">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <circle cx="10.5" cy="10.5" r="6.5"></circle>
+              <path d="m15.5 15.5 4 4"></path>
+            </svg>
+            <span>Find places</span>
+          </button>
           <button id="toggleSidebarBtn" class="sidebar-pill-btn" type="button" aria-label="Toggle sidebar panel" aria-expanded="false" title="Toggle panel (B)">
             <span class="online-dot" aria-hidden="true"></span>
             <span id="onlineCount" class="pill-count">0</span>
@@ -59,6 +66,17 @@
           <a href="/admin" class="hud-admin-link" title="Server Ops &amp; Admin Panel">Admin</a>
         </div>
       </header>
+
+      <section id="atlasSearchPanel" class="atlas-search-panel hidden" role="search" aria-labelledby="atlasSearchHeading">
+        <div class="atlas-search-heading">
+          <h2 id="atlasSearchHeading">Find places</h2>
+          <button id="atlasSearchCloseBtn" class="card-close" type="button" aria-label="Close place search">&times;</button>
+        </div>
+        <label class="atlas-search-label" for="atlasSearchInput">Name, category, or dimension</label>
+        <input id="atlasSearchInput" type="search" placeholder="Search waypoints and areas" autocomplete="off" spellcheck="false" aria-controls="atlasSearchResults">
+        <p id="atlasSearchStatus" class="atlas-search-status" role="status" aria-atomic="true"></p>
+        <div id="atlasSearchResults" class="atlas-search-results"></div>
+      </section>
 
       <div id="hudTopNotices" class="hud-top-notices">
         <div id="bannerNotice" class="banner-notice hidden" role="status">
