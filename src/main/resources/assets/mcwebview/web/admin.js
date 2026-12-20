@@ -155,6 +155,7 @@
     connPillEl.className = "conn-pill " + mode;
     connLabelEl.textContent = label;
     demoBtn.classList.toggle("active", state.demoMode);
+    demoBtn.setAttribute("aria-pressed", String(state.demoMode));
     logoutBtn.classList.toggle("hidden", state.demoMode || !state.unlocked);
   }
 
@@ -166,8 +167,11 @@
     if (errorMsg) {
       gateErrorEl.textContent = errorMsg;
       gateErrorEl.classList.remove("hidden");
+      tokenInputEl.setAttribute("aria-invalid", "true");
+      tokenInputEl.focus();
     } else {
       gateErrorEl.classList.add("hidden");
+      tokenInputEl.removeAttribute("aria-invalid");
     }
   }
 
@@ -176,6 +180,7 @@
     gateEl.classList.add("hidden");
     dashboardEl.classList.remove("hidden");
     gateErrorEl.classList.add("hidden");
+    tokenInputEl.removeAttribute("aria-invalid");
     setConnState(state.demoMode ? "demo" : "live", state.demoMode ? "DEMO" : "LIVE");
   }
 
@@ -394,9 +399,15 @@
       remove.type = "button";
       remove.className = "action-btn danger";
       remove.textContent = "Remove pair";
+      const owLabel = labelPortal(ow);
+      const netherLabel = labelPortal(nether);
+      remove.setAttribute("aria-label", `Remove pair ${owLabel} and ${netherLabel}`);
       remove.addEventListener("click", () => {
         if (remove.textContent === "Confirm removal") changePortalPair(pair.id);
-        else remove.textContent = "Confirm removal";
+        else {
+          remove.textContent = "Confirm removal";
+          remove.setAttribute("aria-label", `Confirm removal of portal pair ${owLabel} and ${netherLabel}`);
+        }
       });
       row.append(detail, remove);
       return row;
@@ -1168,7 +1179,10 @@
     const history = el("experimentHistory");
     history.replaceChildren();
     if (!settings?.changes.length) {
-      history.textContent = settings ? "No changes yet." : "Settings unavailable. Check the server log.";
+      const empty = document.createElement("li");
+      empty.className = "meta-subtle";
+      empty.textContent = settings ? "No changes yet." : "Settings unavailable. Check the server log.";
+      history.append(empty);
     } else for (const change of settings.changes) {
       const row = document.createElement("li");
       const name = experimentNames[change.id] || change.id;
@@ -1553,7 +1567,7 @@
     metricTpsSubEl.textContent = `${history.length} samples · target 20.0`;
 
     metricMsptValEl.textContent = `${mspt.toFixed(1)} ms`;
-    metricMsptValEl.style.color = mspt > 50 ? "#f87171" : mspt > 35 ? "#fbbf24" : "#eef2f7";
+    metricMsptValEl.style.color = mspt > 50 ? "#f87171" : mspt > 35 ? "#fbbf24" : "";
     metricMsptSubEl.textContent = "50.0 ms tick budget";
 
     metricRamValEl.textContent = `${ramUsed.toLocaleString()} MB`;
@@ -1670,12 +1684,11 @@
 
     c.save();
     c.scale(dpr, dpr);
-    c.fillStyle = "#070a0f";
-    c.fillRect(0, 0, w, h);
+    c.clearRect(0, 0, w, h);
 
     if (chunks.length === 0 && !activity?.cells.length) {
       state.chunkBounds = null;
-      c.fillStyle = "#64748b";
+      c.fillStyle = "#94a3b8";
       c.font = '12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       c.textAlign = "center";
       c.textBaseline = "middle";
@@ -1860,12 +1873,18 @@
   }
 
   // Events
+  tokenInputEl.addEventListener("input", () => {
+    tokenInputEl.removeAttribute("aria-invalid");
+  });
+
   gateFormEl.addEventListener("submit", async (e) => {
     e.preventDefault();
     const tok = tokenInputEl.value.trim();
     if (!tok) {
       gateErrorEl.textContent = "Please enter your adminToken.";
       gateErrorEl.classList.remove("hidden");
+      tokenInputEl.setAttribute("aria-invalid", "true");
+      tokenInputEl.focus();
       return;
     }
     state.demoMode = false;

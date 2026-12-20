@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>MC WebView — Admin &amp; Server Ops</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v1.9.7</span>
+          <span class="version-badge">v1.9.8</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -32,7 +32,7 @@
     </div>
 
     <div class="topbar-right">
-      <button id="adminDemoBtn" class="demo-toggle" type="button" title="Preview with simulated server metrics">Demo Preview</button>
+      <button id="adminDemoBtn" class="demo-toggle" type="button" aria-pressed="false" title="Preview with simulated server metrics">Demo Preview</button>
       <button id="adminLogoutBtn" class="topbar-link hidden" type="button" title="Clear saved admin token">Sign Out</button>
       <a href="/" class="topbar-link" title="Return to Live Map">Live Map</a>
     </div>
@@ -45,7 +45,7 @@
       <form id="adminGateForm" class="admin-gate-form" novalidate>
         <div class="form-field">
           <label for="adminTokenInput">Admin Token</label>
-          <input id="adminTokenInput" type="password" placeholder="Paste X-Admin-Token…" autocomplete="off" required>
+          <input id="adminTokenInput" type="password" placeholder="Paste X-Admin-Token…" autocomplete="off" aria-describedby="adminGateError" required>
         </div>
         <div id="adminGateError" class="inline-error hidden" role="alert"></div>
         <div class="admin-gate-actions">
