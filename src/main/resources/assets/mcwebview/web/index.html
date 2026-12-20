@@ -288,6 +288,28 @@
       </div>
 
       <div id="mapControls" class="hud-bottom-right" role="toolbar" aria-label="Map controls">
+        <button id="routePlannerBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" aria-label="Plan route" aria-expanded="false" aria-controls="routePlanner" title="Plan route">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18h6a3 3 0 0 0 0-6h-2a3 3 0 0 1 0-6h6"/></svg>
+          <span>Route</span>
+        </button>
+        <section id="routePlanner" class="route-planner hidden" aria-labelledby="routePlannerTitle">
+          <div class="route-heading">
+            <h2 id="routePlannerTitle">Route planner</h2>
+            <button id="routeClose" class="card-close" type="button" aria-label="Close route planner">&times;</button>
+          </div>
+          <label for="routeSearch">Find a stop</label>
+          <input id="routeSearch" type="search" placeholder="Waypoint or area" autocomplete="off">
+          <div id="routeChoices" class="route-choices" role="group" aria-label="Matching places"></div>
+          <p id="routeStatus" class="route-status" role="status"></p>
+          <ol id="routeStops" class="route-stops" aria-label="Ordered route stops"></ol>
+          <div class="route-footer">
+            <strong id="routeTotal">0 blocks</strong>
+            <button id="routeClear" class="action-btn" type="button" disabled>Clear route</button>
+          </div>
+          <label class="route-visibility"><input id="routeVisible" type="checkbox" checked> Show route on map</label>
+          <p class="route-legend"><span>Solid · Rendered coverage</span><span>Dashed · Uncharted or unverified</span></p>
+          <p class="route-note">Straight-line estimates. Cross-dimension legs need a portal connection.</p>
+        </section>
         <button id="collectionFilterBadge" class="map-ctrl-btn map-ctrl-labeled hidden" type="button" title="Manage visible collections">Collections</button>
         <div class="layers-control-wrap">
           <button id="layersBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="layersPopover" title="Toggle map layers">
@@ -486,6 +508,7 @@
               <button id="addPinBtn" class="add-pin-btn" type="button" title="Create a new waypoint pin">+ Add Pin</button>
             </div>
             <div id="pinCategoryChips" class="category-chips" role="group" aria-label="Filter pins by category"></div>
+            <button id="routeSidebarBtn" class="action-btn" type="button">Plan route</button>
             <details id="collectionPanel" class="collection-panel">
               <summary>Collections <span id="collectionCount"></span></summary>
               <div class="collection-controls">

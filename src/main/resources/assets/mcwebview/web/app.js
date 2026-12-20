@@ -906,6 +906,7 @@
 
   function setDemoMode(enabled) {
     state.demoMode = enabled;
+    loadRouteDraft();
     resetCollections();
     state.trackedPlayers.clear();
     state.avatarCache.clear();
@@ -1877,9 +1878,324 @@
     }
   });
 
+  // Route drafts are local to the browser. The planner never requests terrain.
+  const ROUTE_STOP_LIMIT = 20;
+  const ROUTE_GRID = 16;
+  const ROUTE_GRID_LIMIT = 1024;
+  const routeBtn = document.getElementById("routePlannerBtn");
+  const routePanel = document.getElementById("routePlanner");
+  const routeSearch = document.getElementById("routeSearch");
+  const routeChoices = document.getElementById("routeChoices");
+  const routeStopList = document.getElementById("routeStops");
+  const routeVisible = document.getElementById("routeVisible");
+  const routeStatus = document.getElementById("routeStatus");
+  const routeClear = document.getElementById("routeClear");
+  const routeMaskCache = new WeakMap();
+  let routeMaskCanvas;
+  let routeIds = [];
+  let routeStops = [];
+  let routeLegs = [];
+  let routeGeometryKey = "";
+  let routeChoicesKey = "";
+
+  function routeStorageKey() {
+    return "mcwebview_route_v1_" + (state.demoMode ? "demo" : "live");
+  }
+
+  function loadRouteDraft() {
+    let draft;
+    try {
+      draft = JSON.parse(localStorage.getItem(routeStorageKey()) || "null");
+    } catch {
+      // Storage can be denied by the browser.
+    }
+    routeIds = Array.isArray(draft?.ids) ? draft.ids.filter(id => typeof id === "string" && id.length <= 120)
+      .slice(0, ROUTE_STOP_LIMIT) : [];
+    routeVisible.checked = draft?.visible !== false;
+    routeGeometryKey = routeChoicesKey = "";
+  }
+
+  function saveRouteDraft() {
+    try {
+      localStorage.setItem(routeStorageKey(), JSON.stringify({ids: routeIds, visible: routeVisible.checked}));
+    } catch {
+      // The route stays usable for the current tab.
+    }
+  }
+
+  function traceRouteLeg(from, to) {
+    const crossesX = Math.abs(Math.floor(to.x / ROUTE_GRID) - Math.floor(from.x / ROUTE_GRID));
+    const crossesZ = Math.abs(Math.floor(to.z / ROUTE_GRID) - Math.floor(from.z / ROUTE_GRID));
+    if (crossesX + crossesZ > ROUTE_GRID_LIMIT) return [{start: 0, end: 1, cell: null}];
+    const cuts = [0, 1];
+    for (const axis of ["x", "z"]) {
+      const a = from[axis];
+      const b = to[axis];
+      const min = Math.min(a, b);
+      const max = Math.max(a, b);
+      for (let crossing = (Math.floor(min / ROUTE_GRID) + 1) * ROUTE_GRID; crossing < max; crossing += ROUTE_GRID) {
+        cuts.push((crossing - a) / (b - a));
+      }
+    }
+    cuts.sort((a, b) => a - b);
+    const spans = [];
+    for (let i = 1; i < cuts.length; i++) {
+      const start = cuts[i - 1];
+      const end = cuts[i];
+      if (end - start < 1e-12) continue;
+      const t = (start + end) / 2;
+      spans.push({start, end, cell: {
+        x: Math.floor((from.x + (to.x - from.x) * t) / ROUTE_GRID),
+        z: Math.floor((from.z + (to.z - from.z) * t) / ROUTE_GRID),
+      }});
+    }
+    return spans;
+  }
+
+  function routeMask(image, chunksPerTile) {
+    const cached = routeMaskCache.get(image);
+    if (cached?.size === chunksPerTile) return cached.data;
+    let data = null;
+    try {
+      routeMaskCanvas ||= document.createElement("canvas");
+      if (routeMaskCanvas.width !== chunksPerTile || routeMaskCanvas.height !== chunksPerTile) {
+        routeMaskCanvas.width = routeMaskCanvas.height = chunksPerTile;
+      }
+      const mask = routeMaskCanvas.getContext("2d", {willReadFrequently: true});
+      mask.imageSmoothingEnabled = false;
+      mask.clearRect(0, 0, chunksPerTile, chunksPerTile);
+      mask.drawImage(image, 0, 0, chunksPerTile, chunksPerTile);
+      data = mask.getImageData(0, 0, chunksPerTile, chunksPerTile).data;
+    } catch {
+      // Unknown coverage stays dashed if a tile cannot be sampled.
+    }
+    routeMaskCache.set(image, {size: chunksPerTile, data});
+    return data;
+  }
+
+  function routeCellCharted(dim, cell, checkedTiles) {
+    const size = state.tileSize / ROUTE_GRID;
+    if (!cell || !Number.isInteger(size) || size < 1 || size > 128) return false;
+    const rx = Math.floor(cell.x / size);
+    const rz = Math.floor(cell.z / size);
+    const region = `${rx},${rz}`;
+    if (!checkedTiles.has(region)) {
+      const rev = state.data?.tiles?.[dim]?.[region];
+      const cache = state.demoMode ? state.demoTileCache : state.tileCache;
+      const layers = state.showElevation ? ["|elev|", "|"] : ["|", "|elev|"];
+      const entry = rev === undefined ? null : layers.map(layer => cache.get(dim + layer + region))
+        .find(tile => tile?.img && (state.demoMode || tile.revision === rev));
+      checkedTiles.set(region, entry ? routeMask(entry.img, size) : null);
+    }
+    const mask = checkedTiles.get(region);
+    const x = cell.x - rx * size;
+    const z = cell.z - rz * size;
+    return Boolean(mask?.[(z * size + x) * 4 + 3]);
+  }
+
+  function drawRoute(width, height) {
+    if (!routeVisible.checked || !routeStops.length) return;
+    const dim = state.activeDimension;
+    const checkedTiles = new Map();
+    const charted = new Path2D();
+    const uncharted = new Path2D();
+    for (const leg of routeLegs) {
+      if (leg?.from.dimension !== dim) continue;
+      const a = worldToScreen(leg.from.x, leg.from.z);
+      const b = worldToScreen(leg.to.x, leg.to.z);
+      if (Math.max(a.x, b.x) < 0 || Math.min(a.x, b.x) > width
+        || Math.max(a.y, b.y) < 0 || Math.min(a.y, b.y) > height) continue;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      let currentPath = null;
+      for (const span of leg.spans) {
+        const path = routeCellCharted(dim, span.cell, checkedTiles) ? charted : uncharted;
+        if (path !== currentPath) path.moveTo(a.x + span.start * dx, a.y + span.start * dy);
+        path.lineTo(a.x + span.end * dx, a.y + span.end * dy);
+        currentPath = path;
+      }
+    }
+    ctx.save();
+    ctx.lineCap = "round";
+    for (const [path, color, dash] of [[charted, "#67e8f9", []], [uncharted, "#fbbf24", [8, 6]]]) {
+      ctx.setLineDash(dash);
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = "#0b1322";
+      ctx.stroke(path);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = color;
+      ctx.stroke(path);
+    }
+    ctx.setLineDash([]);
+    ctx.font = "bold 10px system-ui";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    routeStops.forEach((pin, index) => {
+      if (pin?.dimension !== dim) return;
+      const pos = worldToScreen(pin.x, pin.z);
+      if (pos.x < -24 || pos.x > width + 24 || pos.y < -24 || pos.y > height + 24) return;
+      ctx.beginPath();
+      ctx.arc(pos.x + 13, pos.y + 12, 9, 0, Math.PI * 2);
+      ctx.fillStyle = "#0b1322";
+      ctx.fill();
+      ctx.strokeStyle = "#67e8f9";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.fillStyle = "#e3fcff";
+      ctx.fillText(String(index + 1), pos.x + 13, pos.y + 12);
+    });
+    ctx.restore();
+  }
+
+  function routeAction(label, action, disabled = false) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "action-btn";
+    button.textContent = label;
+    button.disabled = disabled;
+    button.addEventListener("click", action);
+    return button;
+  }
+
+  function moveRouteStop(index, delta) {
+    const target = index + delta;
+    if (target < 0 || target >= routeIds.length) return;
+    [routeIds[index], routeIds[target]] = [routeIds[target], routeIds[index]];
+    saveRouteDraft();
+    syncRoute();
+    const row = routeStopList.children[target];
+    const sameAction = row?.querySelector(delta < 0 ? ".route-up" : ".route-down");
+    (sameAction && !sameAction.disabled ? sameAction : row?.querySelector(".route-stop-name"))?.focus();
+  }
+
+  function syncRoute() {
+    const pins = new Map(state.pins.map(pin => [pin.id, pin]));
+    const stops = routeIds.map(id => pins.get(id) || null);
+    const key = JSON.stringify(stops.map((pin, index) => pin ? [pin.id, pin.name, pin.dimension, pin.x, pin.z] : [routeIds[index]]));
+    if (key !== routeGeometryKey) {
+      routeGeometryKey = key;
+      routeStops = stops;
+      routeLegs = stops.slice(1).map((to, i) => {
+        const from = stops[i];
+        if (!from || !to || from.dimension !== to.dimension) return null;
+        return {from, to, distance: Math.hypot(to.x - from.x, to.z - from.z), spans: traceRouteLeg(from, to)};
+      });
+      const focus = routeStopList.contains(document.activeElement) ? document.activeElement.dataset.routeFocus : null;
+      routeStopList.replaceChildren(...stops.map((pin, i) => renderRouteStop(pin, i)));
+      if (focus) [...routeStopList.querySelectorAll("[data-route-focus]")]
+        .find(button => button.dataset.routeFocus === focus && !button.disabled)?.focus({preventScroll: true});
+      const total = routeLegs.reduce((sum, leg) => sum + (leg?.distance || 0), 0);
+      const gaps = routeLegs.filter(leg => !leg).length;
+      document.getElementById("routeTotal").textContent = `${Math.round(total).toLocaleString()} blocks${gaps ? ` · ${gaps} open ${gaps === 1 ? "leg" : "legs"}` : ""}`;
+      routeClear.disabled = !routeIds.length;
+    }
+    if (!routePanel.classList.contains("hidden")) renderRouteChoices();
+  }
+
+  function renderRouteStop(pin, index) {
+    const row = document.createElement("li");
+    const name = routeAction(pin?.name || "Missing waypoint", () => {
+      if (!pin) return;
+      if (!inCollectionView(pin)) showAllCollections();
+      focusPin(pin.id, true);
+      setRouteOpen(false);
+      if (!pinCardEl.classList.contains("hidden")) pinCardCloseBtn.focus({preventScroll: true});
+    }, !pin);
+    name.classList.add("route-stop-name");
+    name.dataset.routeFocus = index + ":jump";
+    const meta = document.createElement("span");
+    meta.className = "route-stop-meta";
+    const leg = routeLegs[index - 1];
+    let detail = index ? "Leg unavailable" : "Start";
+    if (leg) detail = `${Math.round(leg.distance).toLocaleString()} blocks from previous stop`;
+    else if (index && pin && routeStops[index - 1]) detail = "Portal connection needed";
+    meta.textContent = pin ? `${getDimMeta(pin.dimension).label} · ${detail}` : "This place is no longer available.";
+    const actions = document.createElement("div");
+    actions.className = "route-stop-actions";
+    const up = routeAction("Move up", () => moveRouteStop(index, -1), index === 0);
+    const down = routeAction("Move down", () => moveRouteStop(index, 1), index === routeIds.length - 1);
+    const remove = routeAction("Remove", () => {
+      routeIds.splice(index, 1);
+      saveRouteDraft();
+      syncRoute();
+      (routeStopList.children[index]?.querySelector(".route-stop-name:not(:disabled)") || routeSearch).focus();
+    });
+    up.classList.add("route-up");
+    down.classList.add("route-down");
+    for (const [button, action] of [[up, "up"], [down, "down"], [remove, "remove"]]) {
+      button.dataset.routeFocus = index + ":" + action;
+      button.setAttribute("aria-label", `${button.textContent} stop ${index + 1}`);
+    }
+    actions.append(up, down, remove);
+    row.append(name, meta, actions);
+    return row;
+  }
+
+  function renderRouteChoices() {
+    const query = normalizeAtlasQuery(routeSearch.value);
+    const matches = query ? getAtlasResults(query) : [];
+    const shown = matches.slice(0, 16);
+    const limited = routeIds.length >= ROUTE_STOP_LIMIT;
+    const signature = JSON.stringify([query, matches.length, limited, shown.map(({pin}) => [pin.id, pin.name, pin.dimension, pin.x, pin.z])]);
+    if (signature === routeChoicesKey) return;
+    routeChoicesKey = signature;
+    routeChoices.replaceChildren(...shown.map(({pin, dimension}) => routeAction(
+      `Add ${pin.name} · ${dimension} · ${pin.x}, ${pin.z}`,
+      () => {
+        if (routeIds.length >= ROUTE_STOP_LIMIT) return;
+        routeIds.push(pin.id);
+        saveRouteDraft();
+        routeSearch.value = "";
+        syncRoute();
+        routeStatus.textContent = `Added ${pin.name} as stop ${routeIds.length}.`;
+        routeSearch.focus();
+      }, limited)));
+    routeStatus.textContent = limited ? "Route limit reached. Remove a stop to add another."
+      : !query ? "Search by name, category, or dimension."
+        : matches.length ? `Showing ${shown.length} of ${matches.length} matches.` : "No matching places.";
+  }
+
+  function setRouteOpen(open) {
+    routePanel.classList.toggle("hidden", !open);
+    routeBtn.setAttribute("aria-expanded", String(open));
+    if (open) {
+      syncRoute();
+      routeSearch.focus();
+    } else routeBtn.focus({preventScroll: true});
+  }
+  loadRouteDraft();
+  routeBtn.addEventListener("click", () => setRouteOpen(routePanel.classList.contains("hidden")));
+  document.getElementById("routeSidebarBtn").addEventListener("click", () => {
+    if (window.innerWidth <= 960) setSidebarOpen(false);
+    setRouteOpen(true);
+  });
+  document.getElementById("routeClose").addEventListener("click", () => setRouteOpen(false));
+  routeSearch.addEventListener("input", renderRouteChoices);
+  routeSearch.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    const first = routeChoices.querySelector("button:not(:disabled)");
+    if (!first) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      first.focus();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      first.click();
+    }
+  });
+  routeVisible.addEventListener("change", saveRouteDraft);
+  routeClear.addEventListener("click", () => {
+    routeIds = [];
+    saveRouteDraft();
+    syncRoute();
+    routeStatus.textContent = "Route cleared.";
+    routeSearch.focus();
+  });
+
   function renderPinsSidebar() {
     renderAtlasSearch();
     renderCollectionPanel();
+    syncRoute();
     const pins = state.pins || [];
     sidebarPinsCountEl.textContent = String(pins.length);
 
@@ -2903,6 +3219,7 @@
     if (state.showAreas) {
       drawAreas(width, height);
     }
+    drawRoute(width, height);
     if (state.showGrid) {
       drawGridLabels(width, height);
     }
@@ -5140,6 +5457,10 @@
 
   window.addEventListener("keydown", (e) => {
     if (collectionDialog.open) return;
+    if (e.key === "Escape" && !routePanel.classList.contains("hidden")) {
+      setRouteOpen(false);
+      return;
+    }
     if (e.key === "Escape") {
       if (state.modal.open) {
         closePinModal();
