@@ -19,6 +19,20 @@ These screenshots use the built-in demo with simulated players and server metric
 | **24-hour performance history** | **Experiments** |
 | [![Six performance charts with a gap in sampling and the loaded-chunk heatmap](docs/screenshots/performance.png)](docs/screenshots/performance.png) | [![Extended history and tick budget switches with the admin change log](docs/screenshots/experiments.png)](docs/screenshots/experiments.png) |
 
+## Discord event notifications in v2.0.5
+
+Set `discordWebhookUrl` in `config/mcwebview.json` and run `/webview reload`. Open **Server Ops → Community → Discord event notifications** to preview a sample. **Send test notification** queues that sample even when automatic notices are off. Demo Preview only simulates the test.
+
+Enable the public Community panel and choose any of the three options. All start off and are saved per world.
+
+- **Announcements** post when you publish an event or change its start time.
+- **Reminders** queue once per scheduled start, 15 minutes beforehand or at the next check if the event is already within that window. Changing the start time resets the reminder.
+- **Cancellations** post when you cancel a published event. Cancelling suppresses pending reminders and retries even if cancellation notices are off.
+
+Event messages include the title, a Discord timestamp in the reader’s time zone, and an event link when a public HTTPS `publicUrl` is configured. They omit hunt clues and checkpoint details. Discord mentions are disabled.
+
+Delivery is best effort. The server records queued reminders in `mcwebview-community.json` to prevent repeats after restart. A shutdown before delivery can lose a queued message. The webhook worker retries HTTP 429 and 5xx responses once for event notices. Run `./gradlew checkEventNotifications` to exercise delivery on loopback without contacting Discord.
+
 ## Scavenger hunts, Whitelist/Blacklist & Multi-State Block Button in v2.0.4
 
 - **Scavenger Hunts:** Turn any route event into a scavenger hunt in **Server Ops → Community** with per-stage clues, an operator **Stage preview** selector, and a toggle requiring players to complete each stage in order before the next clue unlocks. Public `/api/community` responses and shared `/?event=<id>` links never expose unreleased checkpoints or coordinates; in-game `/tour status` and check-in prompts reveal only unlocked clues.
@@ -304,7 +318,7 @@ Requires **Java 21+**.
 .\gradlew.bat build
 ```
 
-The compiled mod JAR is output to `build/libs/mc-webview-2.0.4.jar`.
+The compiled mod JAR is output to `build/libs/mc-webview-2.0.5.jar`.
 
 ---
 

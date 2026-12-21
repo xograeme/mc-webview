@@ -53,3 +53,17 @@ jar {
         rename { "${it}_${project.base.archivesName.get()}" }
     }
 }
+
+sourceSets {
+    integration {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+    }
+}
+
+// Explicit integration check using an ephemeral loopback webhook. No Discord account needed.
+tasks.register('checkEventNotifications', JavaExec) {
+    dependsOn integrationClasses
+    classpath = sourceSets.integration.runtimeClasspath
+    mainClass = 'com.mcwebview.EventNotificationsCheck'
+}

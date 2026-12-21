@@ -5160,6 +5160,15 @@ body.holiday-mode .sidebar-count {
   }
 }
 
+/* Discord event notifications */
+#communityNotifyPreview {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  line-height: 1.55;
+}
+
 /* ==========================================================================
    v2.0.4 Multi-Surface Controls
    Scavenger Hunts, Recent Players, Whitelist/Blacklist, Multi-State Block Button

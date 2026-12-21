@@ -508,6 +508,13 @@
   const communityFeaturedCount = el("communityFeaturedCount");
   const communityFeaturedSave = el("communityFeaturedSave");
   const communityFeaturedFeedback = el("communityFeaturedFeedback");
+  const communityNotifyAnnouncements = el("communityNotifyAnnouncements");
+  const communityNotifyReminders = el("communityNotifyReminders");
+  const communityNotifyCancellations = el("communityNotifyCancellations");
+  const communityNotifyStatus = el("communityNotifyStatus");
+  const communityNotifyPreview = el("communityNotifyPreview");
+  const communityNotifyTest = el("communityNotifyTest");
+  const communityNotifyFeedback = el("communityNotifyFeedback");
   const eventForm = el("eventForm");
   const eventFormHeading = el("eventFormHeading");
   const eventTitle = el("eventTitle");
@@ -561,12 +568,14 @@
   const COMMUNITY_EVENT_ROUTE_MIN = 2;
   const COMMUNITY_EVENT_ROUTE_MAX = 20;
   const COMMUNITY_EVENT_CLUE_MAX = 300;
+  const DEMO_NOTIFY_PREVIEW = "Sample event: Lantern Walk starts in 15 minutes at Spawn Plaza.\nThis is a fictitious demo event. No Discord message is sent.";
   const ACCESS_NAME_MAX = 32;
   const ACCESS_REASON_MAX = 200;
   const ACCESS_DEFAULT_BLOCK_REASON = "Blocked via MC WebView Admin";
   const ACCESS_REFRESH_MS = 5000;
   const BLOCK_SUCCESS_SETTLE_MS = 900;
   const COMMUNITY_MAX_EXPIRY_MILLIS = 253402300799999;
+  const COMMUNITY_NOTIFICATION_PREVIEW_FALLBACK = "Announcement: Community Build Night starts at Spawn Plaza. (Fictitious sample event.)";
   const COMMUNITY_STATUS_LABELS = {
     draft: "Draft",
     scheduled: "Scheduled",
@@ -767,10 +776,21 @@
     const featuredCollectionIds = Array.isArray(raw?.featuredCollectionIds)
       ? raw.featuredCollectionIds.filter(id => id !== null && id !== undefined)
       : [];
+    const notificationsRaw = raw?.notifications && typeof raw.notifications === "object"
+      ? raw.notifications
+      : {};
+    const notifications = {
+      announcements: Boolean(notificationsRaw.announcements),
+      reminders: Boolean(notificationsRaw.reminders),
+      cancellations: Boolean(notificationsRaw.cancellations),
+      configured: Boolean(notificationsRaw.configured),
+      preview: toText(notificationsRaw.preview),
+    };
     return {
       enabled: Boolean(raw?.enabled),
       holidayMode: Boolean(raw?.holidayMode),
       announcements,
+      notifications,
       featuredCollectionIds,
       collections,
       events,
@@ -825,6 +845,13 @@
     return {
       enabled: false,
       holidayMode: false,
+      notifications: {
+        announcements: false,
+        reminders: false,
+        cancellations: false,
+        configured: true,
+        preview: DEMO_NOTIFY_PREVIEW,
+      },
       announcements: [
         {
           id: "demo-announcement-welcome",
@@ -1014,6 +1041,27 @@
       data.enabled = Boolean(action.enabled);
     } else if (action.action === "setHolidayMode") {
       data.holidayMode = Boolean(action.enabled);
+    } else if (action.action === "setNotifications") {
+      for (const key of ["announcements", "reminders", "cancellations"]) {
+        if (typeof action[key] !== "boolean") {
+          throw new Error(`Field '${key}' must be a boolean.`);
+        }
+      }
+      const notifications = data.notifications || (data.notifications = {
+        announcements: false,
+        reminders: false,
+        cancellations: false,
+        configured: true,
+        preview: DEMO_NOTIFY_PREVIEW,
+      });
+      notifications.announcements = action.announcements;
+      notifications.reminders = action.reminders;
+      notifications.cancellations = action.cancellations;
+      if (!notifications.preview) notifications.preview = DEMO_NOTIFY_PREVIEW;
+    } else if (action.action === "testNotifications") {
+      if (!data.notifications?.configured) {
+        throw new Error("Discord webhook is not configured. Cannot queue a test notification.");
+      }
     } else if (action.action === "setFeatured") {
       if (!Array.isArray(action.collectionIds) || action.collectionIds.length > COMMUNITY_MAX_FEATURED) {
         throw new Error(`Choose up to ${COMMUNITY_MAX_FEATURED} featured collections.`);
@@ -1436,6 +1484,28 @@
     holidayModeToggle.setAttribute("aria-checked", String(holidayMode));
   }
 
+  function renderCommunityNotifications(data) {
+    const loaded = Boolean(data);
+    const notifications = data?.notifications || {};
+    const busy = !loaded || communityBusy;
+    if (!communityBusy) {
+      communityNotifyAnnouncements.checked = loaded && Boolean(notifications.announcements);
+      communityNotifyReminders.checked = loaded && Boolean(notifications.reminders);
+      communityNotifyCancellations.checked = loaded && Boolean(notifications.cancellations);
+    }
+    for (const checkbox of [communityNotifyAnnouncements, communityNotifyReminders, communityNotifyCancellations]) {
+      checkbox.disabled = busy;
+    }
+    const configured = loaded && Boolean(notifications.configured);
+    communityNotifyStatus.textContent = state.demoMode ? "Demo only" : configured ? "Configured" : "Not configured";
+    communityNotifyTest.textContent = state.demoMode ? "Simulate test notification" : "Send test notification";
+    communityNotifyPreview.textContent = loaded
+      ? (notifications.preview || COMMUNITY_NOTIFICATION_PREVIEW_FALLBACK)
+      : "Loading preview…";
+    communityNotifyTest.disabled = busy || !configured;
+    communityNotifyTest.title = configured ? "" : "Discord webhook is not configured.";
+  }
+
   function renderCommunityControls(data) {
     const loaded = Boolean(data);
     communityEnabledToggle.disabled = !loaded || communityBusy;
@@ -1443,6 +1513,7 @@
     communityEnabledToggle.textContent = enabled ? "On" : "Off";
     communityEnabledToggle.setAttribute("aria-checked", String(enabled));
     renderHolidayModeControl(data);
+    renderCommunityNotifications(data);
     clearCommunityLoadError();
     communityStatus.textContent = loaded
       ? enabled
@@ -2347,6 +2418,7 @@
     } else {
       communityEnabledToggle.disabled = true;
       renderHolidayModeControl(null);
+      renderCommunityNotifications(null);
       communityFeaturedSave.disabled = true;
     }
     syncCommunityFormControls();
@@ -2507,10 +2579,12 @@
     resetCommunityForm();
     resetEventForm();
     setCommunityFeedback(communityFeedback, "", false);
+    setCommunityFeedback(communityNotifyFeedback, "", false);
     setCommunityFeedback(communityListFeedback, "", false);
     setCommunityFeedback(communityFeaturedFeedback, "", false);
     setCommunityFeedback(eventFormFeedback, "", false);
     setCommunityFeedback(eventListFeedback, "", false);
+    renderCommunityNotifications(null);
     communityCount.textContent = `0 / ${COMMUNITY_MAX_ANNOUNCEMENTS}`;
     communityFeaturedCount.textContent = `0 / ${COMMUNITY_MAX_FEATURED}`;
     eventCount.textContent = `0 / ${COMMUNITY_EVENT_MAX}`;
@@ -2552,6 +2626,40 @@
       { action: "setHolidayMode", enabled: next },
       next ? "Holiday Mode enabled." : "Holiday Mode disabled.",
       holidayModeFeedback
+    );
+  });
+
+  async function onCommunityNotificationToggle() {
+    if (!communityData || communityBusy) {
+      if (communityData) renderCommunityNotifications(communityData);
+      return;
+    }
+    await performCommunityAction(
+      {
+        action: "setNotifications",
+        announcements: communityNotifyAnnouncements.checked,
+        reminders: communityNotifyReminders.checked,
+        cancellations: communityNotifyCancellations.checked,
+      },
+      "Discord event notification settings saved.",
+      communityNotifyFeedback
+    );
+  }
+
+  for (const checkbox of [communityNotifyAnnouncements, communityNotifyReminders, communityNotifyCancellations]) {
+    checkbox.addEventListener("change", onCommunityNotificationToggle);
+  }
+
+  communityNotifyTest.addEventListener("click", async () => {
+    if (!communityData || communityBusy) return;
+    if (!state.demoMode && !communityData.notifications?.configured) {
+      setCommunityFeedback(communityNotifyFeedback, "Discord webhook is not configured. Cannot queue a test notification.", true);
+      return;
+    }
+    await performCommunityAction(
+      { action: "testNotifications" },
+      state.demoMode ? "Test notification simulated." : "Test notification queued.",
+      communityNotifyFeedback
     );
   });
 

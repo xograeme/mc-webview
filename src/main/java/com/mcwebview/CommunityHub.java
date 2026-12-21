@@ -31,6 +31,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Per-world optional Community Hub state. Drafts stay private: only explicitly
@@ -132,8 +135,32 @@ public final class CommunityHub {
         boolean holidayMode,
         List<Announcement> announcements,
         List<String> featuredCollectionIds,
-        List<MapEvent> events
+        List<MapEvent> events,
+        Notifications notifications
     ) {}
+
+    private record Notifications(boolean announcements, boolean reminders, boolean cancellations, Set<String> reminded) {
+        static Notifications settings(JsonObject obj, Set<String> reminded) {
+            return new Notifications(requireBoolean(obj, "announcements"), requireBoolean(obj, "reminders"),
+                requireBoolean(obj, "cancellations"), Set.copyOf(reminded));
+        }
+
+        Notifications withReminded(Set<String> ids) {
+            return new Notifications(announcements, reminders, cancellations, Set.copyOf(ids));
+        }
+
+        JsonObject settingsJson() {
+            JsonObject obj = new JsonObject();
+            obj.addProperty("announcements", announcements);
+            obj.addProperty("reminders", reminders);
+            obj.addProperty("cancellations", cancellations);
+            return obj;
+        }
+    }
+
+    private static final Notifications OFF = new Notifications(false, false, false, Set.of());
+    private volatile DiscordWebhookBridge bridge;
+    private ScheduledExecutorService scheduler;
 
     private final Object lock = new Object();
     private volatile State current = emptyState();
@@ -163,6 +190,9 @@ public final class CommunityHub {
 
     public void stop() {
         synchronized (lock) {
+            if (scheduler != null) scheduler.shutdownNow();
+            scheduler = null;
+            bridge = null;
             this.storageFile = null;
             this.storageReady = false;
             this.current = emptyState();
@@ -170,7 +200,7 @@ public final class CommunityHub {
     }
 
     private static State emptyState() {
-        return new State(false, false, List.of(), List.of(), List.of());
+        return new State(false, false, List.of(), List.of(), List.of(), OFF);
     }
 
     public JsonObject publicJson(long now, List<CollectionInfo> collections) {
@@ -270,6 +300,12 @@ public final class CommunityHub {
         result.addProperty("enabled", state.enabled());
         result.addProperty("holidayMode", state.holidayMode());
 
+        JsonObject notifications = state.notifications().settingsJson();
+        DiscordWebhookBridge sender = bridge;
+        notifications.addProperty("configured", sender != null && sender.isConfigured());
+        notifications.addProperty("preview", sampleMessage());
+        result.add("notifications", notifications);
+
         List<Announcement> sorted = new ArrayList<>(state.announcements());
         sorted.sort(Comparator.comparingLong(Announcement::publishedAt).reversed());
         JsonArray announcements = new JsonArray();
@@ -364,26 +400,37 @@ public final class CommunityHub {
             requireWritableStorage();
             State state = current;
             switch (action) {
+                case "setNotifications": {
+                    Notifications settings = Notifications.settings(body, state.notifications().reminded());
+                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(),
+                        state.featuredCollectionIds(), state.events(), settings), safeCollections, safePins);
+                }
+                case "testNotifications": {
+                    if (bridge == null || !bridge.sendEventNotice(sampleMessage(), () -> true)) {
+                        throw new IllegalArgumentException("Check the Discord webhook configuration or try again later.");
+                    }
+                    return adminJson(safeCollections, safePins);
+                }
                 case "setEnabled": {
                     boolean enabled = requireBoolean(body, "enabled");
                     if (enabled == state.enabled()) {
                         return adminJson(safeCollections, safePins);
                     }
-                    return commit(new State(enabled, state.holidayMode(), state.announcements(), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                    return commit(new State(enabled, state.holidayMode(), state.announcements(), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
                 }
                 case "setHolidayMode": {
                     boolean enabled = requireBoolean(body, "enabled");
                     if (enabled == state.holidayMode()) {
                         return adminJson(safeCollections, safePins);
                     }
-                    return commit(new State(state.enabled(), enabled, state.announcements(), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), enabled, state.announcements(), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
                 }
                 case "setFeatured": {
                     List<String> requested = parseCollectionIds(body, safeCollections);
                     if (requested.equals(state.featuredCollectionIds())) {
                         return adminJson(safeCollections, safePins);
                     }
-                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), requested, state.events()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), requested, state.events(), state.notifications()), safeCollections, safePins);
                 }
                 case "save": {
                     String id = optionalString(body, "id");
@@ -431,7 +478,7 @@ public final class CommunityHub {
                             expiresAt
                         ));
                     }
-                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
                 }
                 case "publish": {
                     String id = requireId(body);
@@ -454,7 +501,7 @@ public final class CommunityHub {
                         now,
                         existing.expiresAt()
                     ));
-                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
                 }
                 case "expire": {
                     String id = requireId(body);
@@ -475,7 +522,7 @@ public final class CommunityHub {
                         existing.publishedAt(),
                         now
                     ));
-                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
                 }
                 case "delete": {
                     String id = requireId(body);
@@ -485,7 +532,7 @@ public final class CommunityHub {
                         throw new IllegalArgumentException("Announcement not found: " + id);
                     }
                     next.remove(index);
-                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
                 }
                 case "saveEvent": {
                     String id = optionalString(body, "id");
@@ -569,7 +616,7 @@ public final class CommunityHub {
                             clues
                         ));
                     }
-                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
+                    return commitEvents(state, id, next, safeCollections, safePins);
                 }
                 case "publishEvent": {
                     String id = requireId(body);
@@ -597,7 +644,7 @@ public final class CommunityHub {
                         existing.sequentialClues(),
                         existing.clues()
                     ));
-                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
+                    return commitEvents(state, id, next, safeCollections, safePins);
                 }
                 case "cancelEvent": {
                     String id = requireId(body);
@@ -627,7 +674,7 @@ public final class CommunityHub {
                         existing.sequentialClues(),
                         existing.clues()
                     ));
-                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
+                    return commitEvents(state, id, next, safeCollections, safePins);
                 }
                 case "deleteEvent": {
                     String id = requireId(body);
@@ -637,11 +684,111 @@ public final class CommunityHub {
                         throw new IllegalArgumentException("Event not found: " + id);
                     }
                     next.remove(index);
-                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
+                    return commitEvents(state, id, next, safeCollections, safePins);
                 }
                 default:
                     throw new IllegalArgumentException("Unknown community action: " + action);
             }
+        }
+    }
+
+    void startNotifications(DiscordWebhookBridge sender) {
+        synchronized (lock) {
+            bridge = sender;
+            scheduler = Executors.newSingleThreadScheduledExecutor(
+                Thread.ofPlatform().daemon().name("mc-webview-reminders").factory());
+            scheduler.scheduleWithFixedDelay(() -> {
+                try {
+                    checkReminders(System.currentTimeMillis());
+                } catch (RuntimeException ex) {
+                    LOGGER.warn("Could not schedule event reminders", ex);
+                }
+            }, 1, 10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static String sampleMessage() {
+        return "[Test] Event announced · Community build night · Saturday at 18:00 UTC";
+    }
+
+    private enum Notice {
+        PUBLISH("Event announced"), RESCHEDULE("Event rescheduled"),
+        CANCEL("Event cancelled"), REMIND("Event starting soon");
+
+        final String label;
+        Notice(String label) { this.label = label; }
+
+        boolean enabled(Notifications settings) {
+            return switch (this) {
+                case CANCEL -> settings.cancellations();
+                case REMIND -> settings.reminders();
+                default -> settings.announcements();
+            };
+        }
+    }
+
+    private JsonObject commitEvents(State before, String id, List<MapEvent> events,
+                                    List<CollectionInfo> collections, List<PinInfo> pins) {
+        // New events are always drafts. Only explicit transitions of existing events send notices.
+        MapEvent prior = findEventById(id);
+        int index = indexOfEvent(events, id);
+        MapEvent event = index < 0 ? null : events.get(index);
+        Notifications settings = before.notifications();
+        if (prior != null && (event == null || prior.startsAt() != event.startsAt())) {
+            Set<String> reminded = new HashSet<>(settings.reminded());
+            reminded.remove(id);
+            settings = settings.withReminded(reminded);
+        }
+        State next = new State(before.enabled(), before.holidayMode(), before.announcements(),
+            before.featuredCollectionIds(), List.copyOf(events), settings);
+        JsonObject result = commit(next, collections, pins);
+        if (prior != null && event != null && event.publishedAt() > 0) {
+            if (event.cancelledAt() > 0) {
+                if (prior.cancelledAt() == 0) enqueueNotice(event, Notice.CANCEL);
+            } else if (prior.publishedAt() == 0 || prior.cancelledAt() > 0) {
+                enqueueNotice(event, Notice.PUBLISH);
+            } else if (prior.startsAt() != event.startsAt()) {
+                enqueueNotice(event, Notice.RESCHEDULE);
+            }
+        }
+        return result;
+    }
+
+    private boolean enqueueNotice(MapEvent event, Notice notice) {
+        if (bridge == null || !current.enabled() || !notice.enabled(current.notifications())) return false;
+        String link = bridge.eventLink(event.id());
+        String message = notice.label + " · " + event.title() + " · <t:" + event.startsAt() / 1000 + ":F>"
+            + (link.isEmpty() ? "" : "\n" + link);
+        return bridge.sendEventNotice(message, () -> {
+            synchronized (lock) {
+                MapEvent latest = findEventById(event.id());
+                return current.enabled() && notice.enabled(current.notifications()) && latest != null
+                    && latest.publishedAt() > 0 && latest.startsAt() == event.startsAt()
+                    && (latest.cancelledAt() > 0) == (notice == Notice.CANCEL)
+                    // The queue worker acquires this lock after checkReminders persists the batch.
+                    && (notice != Notice.REMIND || (current.notifications().reminded().contains(event.id())
+                        && latest.startsAt() > System.currentTimeMillis()));
+            }
+        });
+    }
+
+    void checkReminders(long now) {
+        synchronized (lock) {
+            Notifications settings = current.notifications();
+            if (!current.enabled() || !settings.reminders() || bridge == null || !bridge.isConfigured()) return;
+            Set<String> reminded = new HashSet<>(settings.reminded());
+            for (MapEvent event : current.events()) {
+                if (event.publishedAt() > 0 && event.cancelledAt() == 0 && event.startsAt() > now
+                    && event.startsAt() - now <= TimeUnit.MINUTES.toMillis(15)
+                    && !reminded.contains(event.id()) && enqueueNotice(event, Notice.REMIND)) {
+                    reminded.add(event.id());
+                }
+            }
+            if (reminded.size() == settings.reminded().size()) return;
+            State next = new State(current.enabled(), current.holidayMode(), current.announcements(),
+                current.featuredCollectionIds(), current.events(), settings.withReminded(reminded));
+            persist(next);
+            current = next;
         }
     }
 
@@ -787,12 +934,22 @@ public final class CommunityHub {
                 }
             }
 
+            Notifications notifications = OFF;
+            if (root.has("notifications")) {
+                JsonObject obj = root.getAsJsonObject("notifications");
+                Set<String> reminded = new HashSet<>();
+                for (JsonElement entry : obj.getAsJsonArray("reminded")) {
+                    String id = entry.getAsString();
+                    if (indexOfEvent(events, id) >= 0) reminded.add(id);
+                }
+                notifications = Notifications.settings(obj, reminded);
+            }
             current = new State(
                 enabled,
                 holidayMode,
                 List.copyOf(announcements),
                 List.copyOf(featuredCollectionIds),
-                List.copyOf(events)
+                List.copyOf(events), notifications
             );
             return true;
         } catch (NoSuchFileException e) {
@@ -844,6 +1001,9 @@ public final class CommunityHub {
         JsonObject root = new JsonObject();
         root.addProperty("enabled", state.enabled());
         root.addProperty("holidayMode", state.holidayMode());
+        JsonObject settings = state.notifications().settingsJson();
+        settings.add("reminded", GSON.toJsonTree(state.notifications().reminded()));
+        root.add("notifications", settings);
         JsonArray announcements = new JsonArray();
         for (Announcement announcement : state.announcements()) {
             announcements.add(toJson(announcement));

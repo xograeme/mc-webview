@@ -36,7 +36,7 @@ public final class DiscordWebhookBridge {
     private static final long MIN_INTERVAL_MS = 1200L;
     private static final long MAX_RETRY_AFTER_MS = 10_000L;
     private static final long AVATAR_FETCH_TIMEOUT_MS = 2000L;
-    private static final String USER_AGENT = "MC-WebView/2.0.4";
+    private static final String USER_AGENT = "MC-WebView/2.0.5";
     private static final String AVATAR_FILENAME = "avatar.png";
     private static final String ATTACHMENT_AVATAR_URL = "attachment://" + AVATAR_FILENAME;
 
@@ -52,11 +52,17 @@ public final class DiscordWebhookBridge {
         boolean attachAvatar,
         boolean warmPublicHash,
         PayloadBuilder builder,
-        java.util.function.BooleanSupplier allowed
+        java.util.function.BooleanSupplier allowed,
+        boolean retryServerErrors
     ) {
         WebhookJob(WebViewConfig config, String playerUuid, String playerName, boolean attachAvatar,
                    boolean warmPublicHash, PayloadBuilder builder) {
-            this(config, playerUuid, playerName, attachAvatar, warmPublicHash, builder, () -> true);
+            this(config, playerUuid, playerName, attachAvatar, warmPublicHash, builder, () -> true, false);
+        }
+
+        WebhookJob(WebViewConfig config, String playerUuid, String playerName, boolean attachAvatar,
+                   boolean warmPublicHash, PayloadBuilder builder, java.util.function.BooleanSupplier allowed) {
+            this(config, playerUuid, playerName, attachAvatar, warmPublicHash, builder, allowed, false);
         }
     }
 
@@ -266,6 +272,15 @@ public final class DiscordWebhookBridge {
         String payload = buildEmbedPayload("MC WebView · " + (recovered ? "Recovered · " : "") + title,
             detail, recovered ? 0x22C55E : 0xF59E0B, null, null);
         return queue.offer(new WebhookJob(config, null, null, false, false, (c, u, h, a) -> payload, allowed));
+    }
+
+    boolean sendEventNotice(String message, java.util.function.BooleanSupplier allowed) {
+        if (!running || !isConfigured() || message.isBlank() || message.length() > 2000) return false;
+        JsonObject root = basePayload();
+        root.addProperty("content", cleanText(message, 2000));
+        String payload = GSON.toJson(root);
+        // Check eligibility on dispatch and retry, after the caller commits reminder history.
+        return queue.offer(new WebhookJob(config, null, null, false, false, (c, u, h, a) -> payload, allowed, true));
     }
 
     static String buildChatPayload(WebViewConfig cfg, String playerName, String uuid, String message, String skinHash) {
@@ -546,11 +561,12 @@ public final class DiscordWebhookBridge {
         if (payload == null || payload.isBlank()) {
             return;
         }
-        postToDiscord(activeCfg.discordWebhookUrl.trim(), payload, avatarPng, job.allowed());
+        postToDiscord(activeCfg.discordWebhookUrl.trim(), payload, avatarPng, job.allowed(), job.retryServerErrors());
     }
 
     private void postToDiscord(String webhookUrl, String payload, byte[] avatarPng,
-                               java.util.function.BooleanSupplier allowed) throws InterruptedException {
+                               java.util.function.BooleanSupplier allowed,
+                               boolean retryServerErrors) throws InterruptedException {
         try {
             String contentType;
             byte[] body;
@@ -573,12 +589,14 @@ public final class DiscordWebhookBridge {
 
             if (!allowed.getAsBoolean()) return;
             HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-            if (res.statusCode() == 429) {
-                long waitMs = parseRetryAfterMs(res);
-                Thread.sleep(waitMs);
-                if (allowed.getAsBoolean()) httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-            } else if (res.statusCode() < 200 || res.statusCode() >= 300) {
-                LOGGER.warn("Discord webhook returned HTTP {}", res.statusCode());
+            int status = res.statusCode();
+            if (status == 429 || (retryServerErrors && status >= 500 && status < 600)) {
+                Thread.sleep(status == 429 ? parseRetryAfterMs(res) : MIN_INTERVAL_MS);
+                if (!allowed.getAsBoolean()) return;
+                status = httpClient.send(req, HttpResponse.BodyHandlers.discarding()).statusCode();
+            }
+            if (status < 200 || status >= 300) {
+                LOGGER.warn("Discord webhook returned HTTP {}", status);
             }
         } catch (InterruptedException e) {
             throw e;
@@ -640,6 +658,14 @@ public final class DiscordWebhookBridge {
     private String resolveSkinHash(String canonicalUuid) {
         PlayerAvatarManager mgr = this.avatarManager;
         return (mgr != null && canonicalUuid != null) ? mgr.getAvatarHash(canonicalUuid) : null;
+    }
+
+    String eventLink(String eventId) {
+        WebViewConfig cfg = config;
+        if (cfg == null || eventId == null || eventId.isBlank() || !isPublicHttpsUrl(cfg.publicUrl)) return "";
+        String base = sanitizePublicBaseUrl(cfg.publicUrl, true);
+        if (base == null || base.length() > 1400) return "";
+        return base + "?event=" + URLEncoder.encode(eventId, StandardCharsets.UTF_8);
     }
 
     public static String buildMapDeepLink(WebViewConfig config, String dimension, double x, double z, double zoom) {

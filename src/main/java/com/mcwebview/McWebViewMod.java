@@ -79,6 +79,7 @@ public final class McWebViewMod implements ModInitializer {
             avatarManager.start(server);
             opsTracker.start(server);
             discordBridge.start(this.config);
+            community.startNotifications(discordBridge);
             gatewayBridge.start(server, activityTracker, this.config);
             snapshotter.loadLastSeen(server.getSavePath(net.minecraft.util.WorldSavePath.ROOT).resolve("mcwebview-lastseen.json"));
             playerAccessManager.setMinecraftServer(server);
