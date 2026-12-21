@@ -43,6 +43,7 @@ public final class McWebViewMod implements ModInitializer {
     private ServerOpsTracker opsTracker;
     private DiscordWebhookBridge discordBridge;
     private PlayerAvatarManager avatarManager;
+    private PlayerAccessManager playerAccessManager;
     private WebViewHttpServer httpServer;
     private DiscordGatewayBridge gatewayBridge;
     private int tickCounter = 0;
@@ -62,9 +63,10 @@ public final class McWebViewMod implements ModInitializer {
         this.discordBridge = new DiscordWebhookBridge();
         this.gatewayBridge = new DiscordGatewayBridge();
         this.avatarManager = new PlayerAvatarManager();
+        this.playerAccessManager = new PlayerAccessManager(snapshotter);
         this.opsTracker.setAvatarManager(avatarManager);
         this.discordBridge.setAvatarManager(avatarManager);
-        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore, opsTracker, discordBridge, avatarManager, community, tourProgress);
+        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore, opsTracker, discordBridge, avatarManager, community, tourProgress, playerAccessManager);
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             this.config = WebViewConfig.load(getConfigPath());
@@ -79,6 +81,7 @@ public final class McWebViewMod implements ModInitializer {
             discordBridge.start(this.config);
             gatewayBridge.start(server, activityTracker, this.config);
             snapshotter.loadLastSeen(server.getSavePath(net.minecraft.util.WorldSavePath.ROOT).resolve("mcwebview-lastseen.json"));
+            playerAccessManager.setMinecraftServer(server);
             httpServer.setMinecraftServer(server);
             snapshotter.capture(server, this.config, tileManager, pinStore, activityTracker, avatarManager);
             try {
@@ -101,6 +104,7 @@ public final class McWebViewMod implements ModInitializer {
                 }
             }
             discordBridge.sendServerLifecycle(resolveServerName(server), false);
+            playerAccessManager.setMinecraftServer(null);
             httpServer.setMinecraftServer(null);
             httpServer.stop();
             tileManager.stop();
@@ -695,6 +699,30 @@ public final class McWebViewMod implements ModInitializer {
         Map<String, Long> checkIns = progress == null ? Map.<String, Long>of() : progress.checkIns();
         if (stopIds.isEmpty()) {
             source.sendFeedback(() -> Text.literal(" - No stops configured."), false);
+            return;
+        }
+        if (event.huntMode() && event.sequentialClues()) {
+            List<String> clues = event.clues() == null ? List.of() : event.clues();
+            for (int i = 0; i < stopIds.size(); i++) {
+                String id = stopIds.get(i);
+                CommunityHub.PinInfo pin = pinIndex.get(id);
+                if (checkIns.containsKey(id)) {
+                    String line;
+                    if (pin == null) {
+                        line = " - [x] " + id + " (missing waypoint)";
+                    } else {
+                        line = " - [x] " + pin.name()
+                            + " (" + pin.dimension() + ") at ("
+                            + pin.x() + ", " + pin.y() + ", " + pin.z() + ")";
+                    }
+                    source.sendFeedback(() -> Text.literal(line), false);
+                } else {
+                    String clue = i < clues.size() && clues.get(i) != null ? clues.get(i) : "";
+                    String line = " - [ ] Stage " + (i + 1) + ": " + clue;
+                    source.sendFeedback(() -> Text.literal(line), false);
+                    return;
+                }
+            }
             return;
         }
         for (String id : stopIds) {

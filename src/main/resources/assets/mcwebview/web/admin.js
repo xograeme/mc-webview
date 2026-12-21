@@ -527,6 +527,28 @@
   const eventCount = el("eventCount");
   const eventListFeedback = el("eventListFeedback");
   const eventList = el("eventList");
+  const eventHuntMode = el("eventHuntMode");
+  const eventSequentialClues = el("eventSequentialClues");
+  const eventSequentialRow = el("eventSequentialRow");
+
+  const recentPlayersCard = el("recentPlayersCard");
+  const recentPlayersCount = el("recentPlayersCount");
+  const recentPlayersFeedback = el("recentPlayersFeedback");
+  const recentPlayersList = el("recentPlayersList");
+  const accessControlCard = el("accessControlCard");
+  const whitelistEnabledToggle = el("whitelistEnabledToggle");
+  const accessFeedback = el("accessFeedback");
+  const whitelistCount = el("whitelistCount");
+  const whitelistAddForm = el("whitelistAddForm");
+  const whitelistAddInput = el("whitelistAddInput");
+  const whitelistAddBtn = el("whitelistAddBtn");
+  const whitelistList = el("whitelistList");
+  const blacklistCount = el("blacklistCount");
+  const blacklistAddForm = el("blacklistAddForm");
+  const blacklistAddInput = el("blacklistAddInput");
+  const blacklistReasonInput = el("blacklistReasonInput");
+  const blacklistAddBtn = el("blacklistAddBtn");
+  const blacklistList = el("blacklistList");
 
   const COMMUNITY_TITLE_MAX = 80;
   const COMMUNITY_BODY_MAX = 2000;
@@ -538,6 +560,12 @@
   const COMMUNITY_EVENT_MAX = 50;
   const COMMUNITY_EVENT_ROUTE_MIN = 2;
   const COMMUNITY_EVENT_ROUTE_MAX = 20;
+  const COMMUNITY_EVENT_CLUE_MAX = 300;
+  const ACCESS_NAME_MAX = 32;
+  const ACCESS_REASON_MAX = 200;
+  const ACCESS_DEFAULT_BLOCK_REASON = "Blocked via MC WebView Admin";
+  const ACCESS_REFRESH_MS = 5000;
+  const BLOCK_SUCCESS_SETTLE_MS = 900;
   const COMMUNITY_MAX_EXPIRY_MILLIS = 253402300799999;
   const COMMUNITY_STATUS_LABELS = {
     draft: "Draft",
@@ -572,6 +600,8 @@
   let eventEditingKey = null;
   let eventEditingId = null;
   let eventRouteStopIds = [];
+  let eventRouteClues = [];
+  let eventStagePreview = new Map();
   let eventListSignature = "";
   let eventDeleteConfirmKey = null;
   let eventDeleteConfirmTimer = null;
@@ -598,6 +628,23 @@
       const number = Number(value);
       return Number.isFinite(number) ? number : 0;
     };
+    const parseStops = value => Array.isArray(value) ? value
+      .filter(stop => stop && typeof stop === "object")
+      .map(stop => ({
+        id: toText(stop.id),
+        name: toText(stop.name),
+        dimension: toText(stop.dimension),
+        x: toNumber(stop.x),
+        z: toNumber(stop.z),
+        missing: Boolean(stop.missing),
+      })) : [];
+    const parseFirstStop = value => value && typeof value === "object" ? {
+      id: toText(value.id),
+      name: toText(value.name),
+      dimension: toText(value.dimension),
+      x: toNumber(value.x),
+      z: toNumber(value.z),
+    } : null;
     if (raw.type === "area") {
       return {
         type: "area",
@@ -612,29 +659,27 @@
       };
     }
     if (raw.type === "route") {
-      const stops = Array.isArray(raw.stops) ? raw.stops
-        .filter(stop => stop && typeof stop === "object")
-        .map(stop => ({
-          id: toText(stop.id),
-          name: toText(stop.name),
-          dimension: toText(stop.dimension),
-          x: toNumber(stop.x),
-          z: toNumber(stop.z),
-          missing: Boolean(stop.missing),
-        })) : [];
-      const firstStop = raw.firstStop && typeof raw.firstStop === "object" ? {
-        id: toText(raw.firstStop.id),
-        name: toText(raw.firstStop.name),
-        dimension: toText(raw.firstStop.dimension),
-        x: toNumber(raw.firstStop.x),
-        z: toNumber(raw.firstStop.z),
-      } : null;
+      const stops = parseStops(raw.stops);
       return {
         type: "route",
         available: Boolean(raw.available),
         stopCount: toNumber(raw.stopCount),
         missingStops: toNumber(raw.missingStops),
-        firstStop,
+        firstStop: parseFirstStop(raw.firstStop),
+        stops,
+      };
+    }
+    if (raw.type === "hunt") {
+      const stops = parseStops(raw.stops);
+      return {
+        type: "hunt",
+        available: Boolean(raw.available),
+        stageCount: toNumber(raw.stageCount),
+        sequentialClues: raw.sequentialClues === undefined || raw.sequentialClues === null ? true : Boolean(raw.sequentialClues),
+        firstClue: toText(raw.firstClue),
+        stopCount: toNumber(raw.stopCount) || stops.length,
+        missingStops: toNumber(raw.missingStops),
+        firstStop: parseFirstStop(raw.firstStop),
         stops,
       };
     }
@@ -703,6 +748,13 @@
         areaPinId: toText(item.areaPinId),
         routePinIds: Array.isArray(item.routePinIds)
           ? item.routePinIds.filter(id => id !== null && id !== undefined).map(id => String(id))
+          : [],
+        huntMode: Boolean(item.huntMode),
+        sequentialClues: item.sequentialClues === undefined || item.sequentialClues === null
+          ? true
+          : Boolean(item.sequentialClues),
+        clues: Array.isArray(item.clues)
+          ? item.clues.slice(0, COMMUNITY_EVENT_ROUTE_MAX).map(clue => toText(clue).trim().slice(0, COMMUNITY_EVENT_CLUE_MAX))
           : [],
         publishedAt: toTime(item.publishedAt),
         cancelledAt: toTime(item.cancelledAt),
@@ -814,11 +866,36 @@
           targetType: "route",
           areaPinId: "",
           routePinIds: ["demo-pin-nether-hub", "demo-pin-farm", "demo-pin-market"],
+          huntMode: false,
+          sequentialClues: true,
+          clues: [],
           publishedAt: 0,
           cancelledAt: 0,
           updatedAt: now - 3600000,
           enrolledCount: 0,
           completedCount: 0,
+        },
+        {
+          id: "demo-event-scavenger-hunt",
+          title: "Scavenger Hunt: Hidden Stash",
+          description: "Follow the clues across Spawn Plaza, the Wheat Farm and Market Street to find the hidden stash.",
+          startsAt: now - 900000,
+          endsAt: now + 7200000,
+          targetType: "route",
+          areaPinId: "",
+          routePinIds: ["demo-pin-spawn", "demo-pin-farm", "demo-pin-market"],
+          huntMode: true,
+          sequentialClues: true,
+          clues: [
+            "Start at Spawn Plaza and look for the lectern beside the well.",
+            "Follow the path north to the Wheat Farm and check the hay bales.",
+            "Reach Market Street and open the chest under the blue awning.",
+          ],
+          publishedAt: now - 3600000,
+          cancelledAt: 0,
+          updatedAt: now - 900000,
+          enrolledCount: 3,
+          completedCount: 1,
         },
       ],
       areas: [
@@ -847,6 +924,38 @@
 
   function createDemoTourProgress(now) {
     return {
+      "demo-event-scavenger-hunt": {
+        eventId: "demo-event-scavenger-hunt",
+        enrolledCount: 3,
+        completedCount: 1,
+        totalStops: 3,
+        participants: [
+          {
+            playerUuid: "00000000-0000-0000-0000-000000000001",
+            playerName: "Alex",
+            enrolledAt: now - 800000,
+            completedAt: now - 120000,
+            checkedInCount: 3,
+            totalStops: 3,
+            checkIns: [
+              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 600000 },
+              { pinId: "demo-pin-farm", pinName: "Wheat Farm", checkedInAt: now - 360000 },
+              { pinId: "demo-pin-market", pinName: "Market Street", checkedInAt: now - 120000 },
+            ],
+          },
+          {
+            playerUuid: "00000000-0000-0000-0000-000000000002",
+            playerName: "Steve",
+            enrolledAt: now - 700000,
+            completedAt: 0,
+            checkedInCount: 1,
+            totalStops: 3,
+            checkIns: [
+              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 500000 },
+            ],
+          },
+        ],
+      },
       "demo-event-build-jam": {
         eventId: "demo-event-build-jam",
         enrolledCount: 2,
@@ -986,6 +1095,9 @@
         throw new Error("End time must be after the start time.");
       }
       if (!targetType) throw new Error("Choose an area or route target.");
+      if (action.huntMode && targetType !== "route") {
+        throw new Error("Scavenger hunt mode is only available for routes.");
+      }
       let areaPinId = "";
       let routePinIds = [];
       if (targetType === "area") {
@@ -1003,6 +1115,22 @@
           throw new Error("One or more route stops no longer exist.");
         }
       }
+      const huntMode = targetType === "route" && Boolean(action.huntMode);
+      const sequentialClues = huntMode ? action.sequentialClues !== false : true;
+      let clues = [];
+      if (huntMode) {
+        const requestedClues = Array.isArray(action.clues) ? action.clues : [];
+        if (requestedClues.length > routePinIds.length) {
+          throw new Error("Each clue must correspond to a route stop.");
+        }
+        clues = routePinIds.map((_, index) => {
+          const clue = String(requestedClues[index] ?? "").trim();
+          if (clue.length > COMMUNITY_EVENT_CLUE_MAX) {
+            throw new Error(`Stage ${index + 1} clue must be ${COMMUNITY_EVENT_CLUE_MAX} characters or fewer.`);
+          }
+          return clue;
+        });
+      }
       const existingId = action.id === undefined || action.id === null ? "" : String(action.id).trim();
       if (existingId) {
         const record = events.find(item => String(item.id) === existingId);
@@ -1014,6 +1142,9 @@
         record.targetType = targetType;
         record.areaPinId = areaPinId;
         record.routePinIds = routePinIds;
+        record.huntMode = huntMode;
+        record.sequentialClues = sequentialClues;
+        record.clues = clues;
         record.updatedAt = now;
       } else {
         if (events.length >= COMMUNITY_EVENT_MAX) {
@@ -1028,6 +1159,9 @@
           targetType,
           areaPinId,
           routePinIds,
+          huntMode,
+          sequentialClues,
+          clues,
           publishedAt: 0,
           cancelledAt: 0,
           updatedAt: now,
@@ -1187,7 +1321,7 @@
 
   function eventDestinationHasIssue(destination) {
     if (!destination || !destination.available) return true;
-    return destination.type === "route" && Number(destination.missingStops) > 0;
+    return (destination.type === "route" || destination.type === "hunt") && Number(destination.missingStops) > 0;
   }
 
   function describeEventDestination(destination) {
@@ -1199,6 +1333,16 @@
       }
       const name = destination.name || "Unnamed area";
       return `Area ${name} · ${formatDimName(destination.dimension)} · X ${destination.x}, Z ${destination.z} · radius ${destination.radius}`;
+    }
+    if (destination.type === "hunt") {
+      const stageCount = Math.max(0, Number(destination.stageCount) || Number(destination.stopCount) || 0);
+      const missingStops = Math.max(0, Number(destination.missingStops) || 0);
+      let text = `Scavenger hunt · ${stageCount} stage${stageCount === 1 ? "" : "s"}`;
+      if (destination.sequentialClues === false) text += " · open clues";
+      else text += " · sequential clues";
+      if (missingStops > 0) text += ` · ${missingStops} missing pin${missingStops === 1 ? "" : "s"}`;
+      if (!destination.available) text += " · unavailable";
+      return text;
     }
     if (destination.type === "route") {
       const stopCount = Math.max(0, Number(destination.stopCount) || 0);
@@ -1460,6 +1604,9 @@
     const focus = active && eventRouteStops.contains(active) && active.dataset?.eventStopAction
       ? { action: active.dataset.eventStopAction, id: active.dataset.eventStopId || "" }
       : null;
+    while (eventRouteClues.length < eventRouteStopIds.length) eventRouteClues.push("");
+    if (eventRouteClues.length > eventRouteStopIds.length) eventRouteClues.length = eventRouteStopIds.length;
+    const huntMode = Boolean(eventHuntMode.checked);
     const placeById = new Map((communityData?.places || []).map(item => [String(item.id), item]));
     const rows = eventRouteStopIds.map((id, index) => {
       const key = String(id);
@@ -1493,6 +1640,32 @@
       addStopAction("down", "Move down", `Move down stop ${index + 1}: ${stopName}`, index === eventRouteStopIds.length - 1);
       addStopAction("remove", "Remove", `Remove stop ${index + 1}: ${stopName}`, false);
       row.append(label, actions);
+      if (huntMode) {
+        const clueField = document.createElement("div");
+        clueField.className = "ms-route-clue";
+        const clueInputId = `eventRouteClue${index}`;
+        const clueLabel = document.createElement("label");
+        clueLabel.className = "ms-route-clue-label";
+        clueLabel.setAttribute("for", clueInputId);
+        clueLabel.textContent = `Stage ${index + 1} clue`;
+        const clueInput = document.createElement("input");
+        clueInput.type = "text";
+        clueInput.id = clueInputId;
+        clueInput.maxLength = COMMUNITY_EVENT_CLUE_MAX;
+        clueInput.dataset.eventClueIndex = String(index);
+        clueInput.placeholder = "Clue shown when players reach this stage";
+        clueInput.autocomplete = "off";
+        clueInput.value = eventRouteClues[index] || "";
+        clueInput.disabled = communityBusy;
+        clueInput.setAttribute("aria-label", `Stage ${index + 1} clue for ${stopName}`);
+        clueInput.addEventListener("input", () => {
+          eventRouteClues[index] = clueInput.value;
+          clueInput.removeAttribute("aria-invalid");
+          setCommunityFeedback(eventFormFeedback, "", false);
+        });
+        clueField.append(clueLabel, clueInput);
+        row.append(clueField);
+      }
       return row;
     });
     if (!rows.length) {
@@ -1524,6 +1697,11 @@
     const targetType = eventTargetType.value === "route" ? "route" : "area";
     eventAreaFields.classList.toggle("hidden", targetType !== "area");
     eventRouteFields.classList.toggle("hidden", targetType !== "route");
+    const huntAllowed = targetType === "route";
+    const huntMode = huntAllowed && eventHuntMode.checked;
+    eventHuntMode.disabled = !loaded || communityBusy || !huntAllowed;
+    eventSequentialRow.classList.toggle("hidden", !huntMode);
+    eventSequentialClues.disabled = !loaded || communityBusy || !huntMode;
     const placeExists = (communityData?.places || []).some(item => String(item.id) === eventRoutePlace.value);
     eventRouteAddBtn.disabled = !loaded || communityBusy || !eventRoutePlace.value || !placeExists
       || eventRouteStopIds.length >= COMMUNITY_EVENT_ROUTE_MAX;
@@ -1535,6 +1713,9 @@
     eventEditingKey = null;
     eventEditingId = null;
     eventRouteStopIds = [];
+    eventRouteClues = [];
+    eventHuntMode.checked = false;
+    eventSequentialClues.checked = true;
     eventTitle.value = "";
     eventDescription.value = "";
     eventStartsAt.value = "";
@@ -1559,6 +1740,11 @@
     eventEndsAt.value = toLocalDateTimeValue(record.endsAt);
     eventTargetType.value = record.targetType === "route" ? "route" : "area";
     eventRouteStopIds = Array.isArray(record.routePinIds) ? record.routePinIds.map(id => String(id)) : [];
+    const storedClues = Array.isArray(record.clues) ? record.clues : [];
+    eventRouteClues = eventRouteStopIds.map((_, index) =>
+      typeof storedClues[index] === "string" ? storedClues[index].slice(0, COMMUNITY_EVENT_CLUE_MAX) : "");
+    eventHuntMode.checked = eventTargetType.value === "route" && Boolean(record.huntMode);
+    eventSequentialClues.checked = record.sequentialClues !== false;
     for (const input of [eventTitle, eventDescription, eventStartsAt, eventEndsAt, eventAreaPinId, eventTargetType, eventRoutePlace]) {
       input.removeAttribute("aria-invalid");
     }
@@ -1723,23 +1909,145 @@
     return panel;
   }
 
+  function eventClueAt(item, index) {
+    const clues = Array.isArray(item.clues) ? item.clues : [];
+    const clue = clues[index];
+    return typeof clue === "string" ? clue.trim() : "";
+  }
+
+  function eventStopNameForStage(data, item, index) {
+    const stopIds = Array.isArray(item.routePinIds) ? item.routePinIds : [];
+    const pinId = stopIds[index];
+    if (pinId === undefined || pinId === null) return "";
+    const pin = findEventPin(data, pinId);
+    if (!pin) return `Missing pin (${String(pinId)})`;
+    return (pin.name || "").trim() || `Pin ${String(pin.id)}`;
+  }
+
+  function fillHuntStageOutput(output, item, data, stage) {
+    output.replaceChildren();
+    const stopIds = Array.isArray(item.routePinIds) ? item.routePinIds : [];
+    const stageCount = stopIds.length;
+    if (!stageCount) {
+      const empty = document.createElement("span");
+      empty.className = "meta-subtle";
+      empty.textContent = "No stages to preview yet.";
+      output.append(empty);
+      return;
+    }
+    const sequential = item.sequentialClues !== false;
+    const current = Math.min(Math.max(1, Number(stage) || 1), stageCount);
+    const list = document.createElement("div");
+    list.className = "ms-stage-list";
+    list.setAttribute("role", "list");
+    const addStageRow = (index, completed, isCurrent, showClue) => {
+      const row = document.createElement("div");
+      row.className = "ms-stage-row" + (isCurrent ? " current" : "");
+      row.setAttribute("role", "listitem");
+      const mark = document.createElement("span");
+      mark.className = "ms-stage-mark";
+      mark.textContent = completed ? "[x]" : "[ ]";
+      const title = document.createElement("strong");
+      title.className = "ms-stage-title";
+      const stopName = eventStopNameForStage(data, item, index);
+      title.textContent = `Stage ${index + 1}${stopName ? ` · ${stopName}` : ""}`;
+      row.append(mark, title);
+      if (showClue) {
+        const clueText = eventClueAt(item, index);
+        const clue = document.createElement("span");
+        clue.className = "ms-stage-clue";
+        clue.textContent = clueText ? `Clue: ${clueText}` : "No clue authored for this stage.";
+        row.append(clue);
+      }
+      list.append(row);
+    };
+    if (sequential) {
+      const activeIndex = current - 1;
+      for (let index = 0; index < activeIndex; index++) {
+        addStageRow(index, true, false, false);
+      }
+      addStageRow(activeIndex, false, true, true);
+      if (current < stageCount) {
+        const hidden = document.createElement("div");
+        hidden.className = "ms-stage-hidden-note";
+        const remaining = stageCount - current;
+        hidden.textContent = `${remaining} future stage${remaining === 1 ? "" : "s"} hidden until earlier stages are completed.`;
+        list.append(hidden);
+      }
+    } else {
+      const activeIndex = current - 1;
+      for (let index = 0; index < stageCount; index++) {
+        addStageRow(index, index < activeIndex, index === activeIndex, true);
+      }
+    }
+    output.append(list);
+  }
+
+  function buildHuntStagePreview(item, data, key) {
+    const stopCount = Array.isArray(item.routePinIds) ? item.routePinIds.length : 0;
+    const wrapper = document.createElement("div");
+    wrapper.className = "ms-hunt-preview";
+    wrapper.dataset.eventStagePreview = key;
+    if (!stopCount) {
+      const empty = document.createElement("span");
+      empty.className = "meta-subtle";
+      empty.textContent = "No stages to preview yet.";
+      wrapper.append(empty);
+      return wrapper;
+    }
+    const current = Math.min(Math.max(1, Number(eventStagePreview.get(key)) || 1), stopCount);
+    eventStagePreview.set(key, current);
+    const head = document.createElement("div");
+    head.className = "ms-hunt-preview-head";
+    const label = document.createElement("label");
+    label.className = "ms-preview-label";
+    const labelText = document.createElement("span");
+    labelText.textContent = "Preview stage";
+    const select = document.createElement("select");
+    select.className = "ms-preview-select";
+    select.dataset.eventStageSelect = key;
+    select.setAttribute("aria-label", `Preview stage 1 to ${stopCount} for ${item.title || "event"}`);
+    for (let stage = 1; stage <= stopCount; stage++) {
+      const option = document.createElement("option");
+      option.value = String(stage);
+      option.textContent = `Stage ${stage}`;
+      if (stage === current) option.selected = true;
+      select.append(option);
+    }
+    select.value = String(current);
+    label.append(labelText, select);
+    const modeNote = document.createElement("span");
+    modeNote.className = "ms-hunt-mode-note";
+    modeNote.textContent = item.sequentialClues !== false
+      ? "Sequential preview · completed stages and the active clue only"
+      : "Open preview · all clues are public";
+    head.append(label, modeNote);
+    const output = document.createElement("div");
+    output.dataset.huntStageOutput = key;
+    fillHuntStageOutput(output, item, data, current);
+    wrapper.append(head, output);
+    return wrapper;
+  }
+
   function renderCommunityEvents(data) {
     const now = Date.now();
     const rowsData = (data.events || []).map(item => {
       const status = communityEventStatus(item, now);
       const destination = resolveEventDestination(item, data);
-      return { item, key: String(item.id), status, destination };
+      const hunt = item.targetType === "route" && Boolean(item.huntMode);
+      return { item, key: String(item.id), status, destination, hunt };
     });
     const signature = JSON.stringify([
       communityBusy,
       eventDeleteConfirmKey || "",
       eventProgressRevision,
       [...eventProgressOpen].sort(),
-      rowsData.map(({ item, key, status, destination }) => [
+      rowsData.map(({ item, key, status, destination, hunt }) => [
         key, item.title, item.description, item.startsAt, item.endsAt,
-        item.targetType, item.areaPinId, item.routePinIds, item.publishedAt,
+        item.targetType, item.areaPinId, item.routePinIds, item.huntMode,
+        item.sequentialClues, item.clues, item.publishedAt,
         item.cancelledAt, item.updatedAt, item.enrolledCount, item.completedCount,
-        status, destination,
+        status, destination, hunt,
       ]),
     ]);
     if (signature === eventListSignature) return;
@@ -1750,7 +2058,7 @@
       ? { action: active.dataset.eventAction, id: active.dataset.eventId || "" }
       : null;
 
-    const rows = rowsData.map(({ item, key, status, destination }) => {
+    const rows = rowsData.map(({ item, key, status, destination, hunt }) => {
       const row = document.createElement("li");
       const published = item.publishedAt > 0;
       const detail = document.createElement("div");
@@ -1776,16 +2084,40 @@
       statusPill.style.color = COMMUNITY_STATUS_COLORS[status] || "";
       statusPill.style.whiteSpace = "nowrap";
       heading.append(titleEl, statusPill);
+      if (hunt) {
+        const huntBadge = document.createElement("span");
+        huntBadge.className = "version-badge ms-hunt-badge";
+        huntBadge.textContent = "Scavenger Hunt";
+        huntBadge.style.whiteSpace = "nowrap";
+        heading.append(huntBadge);
+      }
 
       const timeEl = document.createElement("span");
       const endsText = item.endsAt > 0 ? `Ends ${formatEventTime(item.endsAt)}` : "No end time";
       timeEl.textContent = `Starts ${formatEventTime(item.startsAt)} · ${endsText}`;
 
       const destinationEl = document.createElement("span");
-      destinationEl.textContent = describeEventDestination(destination);
-      if (eventDestinationHasIssue(destination)) destinationEl.style.color = "#fbbf24";
+      if (hunt) {
+        const stopCount = Array.isArray(item.routePinIds) ? item.routePinIds.length : 0;
+        const missingStops = Number(destination?.missingStops) || 0;
+        destinationEl.textContent = `Scavenger hunt · ${stopCount} stage${stopCount === 1 ? "" : "s"}`
+          + (missingStops > 0 ? ` · ${missingStops} missing pin${missingStops === 1 ? "" : "s"}` : "")
+          + " · checkpoints hidden from public map";
+        if (missingStops > 0 || !destination?.available) destinationEl.style.color = "#fbbf24";
+      } else {
+        destinationEl.textContent = describeEventDestination(destination);
+        if (eventDestinationHasIssue(destination)) destinationEl.style.color = "#fbbf24";
+      }
 
       detail.append(heading, timeEl, destinationEl);
+      if (hunt) {
+        const modeEl = document.createElement("span");
+        modeEl.className = "ms-hunt-mode-note";
+        modeEl.textContent = item.sequentialClues !== false
+          ? "Sequential clues · players must complete each stage before the next clue unlocks"
+          : "Open clues · all clues are revealed publicly and stages can be visited in any order";
+        detail.append(modeEl);
+      }
       if (published) {
         const countsEl = document.createElement("span");
         countsEl.textContent = `${item.enrolledCount} enrolled · ${item.completedCount} completed`;
@@ -1798,6 +2130,9 @@
         descriptionEl.style.whiteSpace = "pre-wrap";
         descriptionEl.textContent = item.description;
         detail.append(descriptionEl);
+      }
+      if (hunt) {
+        detail.append(buildHuntStagePreview(item, data, key));
       }
 
       const actions = document.createElement("div");
@@ -1970,6 +2305,15 @@
     }
     if (eventDeleteConfirmKey && !data.events.some(item => String(item.id) === eventDeleteConfirmKey)) {
       clearEventDeleteConfirm();
+    }
+    for (const key of [...eventStagePreview.keys()]) {
+      const record = data.events.find(item => String(item.id) === key);
+      const stopCount = record ? (Array.isArray(record.routePinIds) ? record.routePinIds.length : 0) : 0;
+      if (!record || !record.huntMode || stopCount <= 0) {
+        eventStagePreview.delete(key);
+      } else if (eventStagePreview.get(key) > stopCount) {
+        eventStagePreview.set(key, stopCount);
+      }
     }
     const existingIds = new Set(data.collections.map(item => String(item.id)));
     if (!communityFeaturedDirty) {
@@ -2151,6 +2495,8 @@
     eventEditingKey = null;
     eventEditingId = null;
     eventRouteStopIds = [];
+    eventRouteClues = [];
+    eventStagePreview = new Map();
     demoCommunity = null;
     demoTourProgress = null;
     for (const controller of eventProgressRequests.values()) controller.abort();
@@ -2418,6 +2764,9 @@
     }
     let areaPinId = "";
     let routePinIds = [];
+    let huntMode = false;
+    let sequentialClues = true;
+    let clues = [];
     if (targetType === "area") {
       areaPinId = eventAreaPinId.value || "";
       const area = (communityData.areas || []).find(item => String(item.id) === areaPinId && Number(item.radius) > 0);
@@ -2439,12 +2788,39 @@
         markInvalid(eventRoutePlace);
         return;
       }
+      huntMode = Boolean(eventHuntMode.checked);
+      if (huntMode) {
+        sequentialClues = Boolean(eventSequentialClues.checked);
+        for (let index = 0; index < routePinIds.length; index++) {
+          const clue = String(eventRouteClues[index] ?? "").trim();
+          if (clue.length > COMMUNITY_EVENT_CLUE_MAX) {
+            setCommunityFeedback(eventFormFeedback, `Stage ${index + 1} clue must be ${COMMUNITY_EVENT_CLUE_MAX} characters or fewer.`, true);
+            const clueInput = eventRouteStops.querySelector(`input[data-event-clue-index="${index}"]`);
+            if (clueInput) {
+              clueInput.setAttribute("aria-invalid", "true");
+              clueInput.focus();
+            }
+            return;
+          }
+          clues.push(clue);
+        }
+      }
     }
     if (!editing && (communityData.events || []).length >= COMMUNITY_EVENT_MAX) {
       setCommunityFeedback(eventFormFeedback, `You can keep up to ${COMMUNITY_EVENT_MAX} map events. Delete one before creating another.`, true);
       return;
     }
-    const action = { action: "saveEvent", title, description, startsAt, endsAt, targetType };
+    const action = {
+      action: "saveEvent",
+      title,
+      description,
+      startsAt,
+      endsAt,
+      targetType,
+      huntMode,
+      sequentialClues,
+      clues,
+    };
     if (targetType === "area") action.areaPinId = areaPinId;
     else action.routePinIds = routePinIds;
     if (editing) action.id = eventEditingId;
@@ -2460,6 +2836,20 @@
   });
 
   eventTargetType.addEventListener("change", () => {
+    if (eventTargetType.value !== "route") eventHuntMode.checked = false;
+    renderEventRouteStops();
+    syncEventFormControls();
+  });
+
+  eventHuntMode.addEventListener("change", () => {
+    if (!eventHuntMode.checked) eventSequentialClues.checked = true;
+    setCommunityFeedback(eventFormFeedback, "", false);
+    renderEventRouteStops();
+    syncEventFormControls();
+  });
+
+  eventSequentialClues.addEventListener("change", () => {
+    setCommunityFeedback(eventFormFeedback, "", false);
     syncEventFormControls();
   });
 
@@ -2482,6 +2872,7 @@
       return;
     }
     eventRouteStopIds.push(String(placeId));
+    eventRouteClues.push("");
     eventRoutePlace.value = "";
     setCommunityFeedback(eventFormFeedback, "", false);
     renderEventRouteStops();
@@ -2500,17 +2891,39 @@
     if (action === "up") {
       if (index <= 0) return;
       [eventRouteStopIds[index - 1], eventRouteStopIds[index]] = [eventRouteStopIds[index], eventRouteStopIds[index - 1]];
+      while (eventRouteClues.length <= index) eventRouteClues.push("");
+      [eventRouteClues[index - 1], eventRouteClues[index]] = [eventRouteClues[index], eventRouteClues[index - 1]];
     } else if (action === "down") {
       if (index >= eventRouteStopIds.length - 1) return;
       [eventRouteStopIds[index + 1], eventRouteStopIds[index]] = [eventRouteStopIds[index], eventRouteStopIds[index + 1]];
+      while (eventRouteClues.length <= index + 1) eventRouteClues.push("");
+      [eventRouteClues[index + 1], eventRouteClues[index]] = [eventRouteClues[index], eventRouteClues[index + 1]];
     } else if (action === "remove") {
       eventRouteStopIds.splice(index, 1);
+      if (index < eventRouteClues.length) eventRouteClues.splice(index, 1);
     } else {
       return;
     }
     setCommunityFeedback(eventFormFeedback, "", false);
     renderEventRouteStops();
     syncEventFormControls();
+  });
+
+  eventList.addEventListener("change", event => {
+    const select = event.target && event.target.closest
+      ? event.target.closest("select[data-event-stage-select]")
+      : null;
+    if (!select || !eventList.contains(select) || !communityData) return;
+    const key = select.dataset.eventStageSelect || "";
+    const record = findCommunityEvent(key);
+    if (!record || !record.huntMode) return;
+    const stopCount = Array.isArray(record.routePinIds) ? record.routePinIds.length : 0;
+    if (!stopCount) return;
+    const stage = Math.min(Math.max(1, Number(select.value) || 1), stopCount);
+    eventStagePreview.set(key, stage);
+    const preview = select.closest("[data-event-stage-preview]");
+    const output = preview ? preview.querySelector("[data-hunt-stage-output]") : null;
+    if (output) fillHuntStageOutput(output, record, communityData, stage);
   });
 
   for (const input of [eventTitle, eventDescription, eventStartsAt, eventEndsAt, eventTargetType, eventAreaPinId, eventRoutePlace]) {
@@ -2592,6 +3005,826 @@
       );
     }
   });
+
+  // Player access: recent players, multi-state block buttons, whitelist and blacklist
+  let accessData = null;
+  let accessRequest = null;
+  let accessLastRefresh = 0;
+  let accessBusy = false;
+  let accessLoadError = false;
+  let recentPlayersSignature = "";
+  let demoAccessData = null;
+  const blockVisuals = new Map();
+  const blockSettleTimers = new Set();
+
+  function normalizeAccessData(raw) {
+    const toText = value => typeof value === "string" ? value : String(value ?? "");
+    const toNumber = value => {
+      const number = Number(value);
+      return Number.isFinite(number) ? number : 0;
+    };
+    const whitelist = Array.isArray(raw?.whitelist) ? raw.whitelist
+      .filter(item => item && typeof item === "object")
+      .map(item => ({
+        name: toText(item.name),
+        uuid: toText(item.uuid),
+      })) : [];
+    const blacklist = Array.isArray(raw?.blacklist) ? raw.blacklist
+      .filter(item => item && typeof item === "object")
+      .map(item => ({
+        name: toText(item.name),
+        uuid: toText(item.uuid),
+        reason: toText(item.reason),
+      })) : [];
+    const recentPlayers = Array.isArray(raw?.recentPlayers) ? raw.recentPlayers
+      .filter(item => item && typeof item === "object")
+      .map(item => ({
+        name: toText(item.name),
+        uuid: toText(item.uuid),
+        online: Boolean(item.online),
+        lastSeen: toNumber(item.lastSeen),
+        dimension: toText(item.dimension) || "minecraft:overworld",
+        whitelisted: Boolean(item.whitelisted),
+        blacklisted: Boolean(item.blacklisted),
+      })) : [];
+    return {
+      whitelistEnabled: Boolean(raw?.whitelistEnabled),
+      whitelist,
+      blacklist,
+      recentPlayers,
+    };
+  }
+
+  function createDemoAccessData() {
+    const now = Date.now();
+    return {
+      whitelistEnabled: false,
+      whitelist: [
+        { name: "Alex", uuid: "00000000-0000-0000-0000-000000000001" },
+        { name: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003" },
+      ],
+      blacklist: [
+        { name: "Griefer", uuid: "00000000-0000-0000-0000-000000000005", reason: ACCESS_DEFAULT_BLOCK_REASON },
+      ],
+      recentPlayers: [
+        {
+          name: "Alex",
+          uuid: "00000000-0000-0000-0000-000000000001",
+          online: true,
+          lastSeen: now,
+          dimension: "minecraft:overworld",
+          whitelisted: true,
+          blacklisted: false,
+        },
+        {
+          name: "Steve",
+          uuid: "00000000-0000-0000-0000-000000000002",
+          online: true,
+          lastSeen: now,
+          dimension: "minecraft:overworld",
+          whitelisted: false,
+          blacklisted: false,
+        },
+        {
+          name: "KaiBuilder",
+          uuid: "00000000-0000-0000-0000-000000000003",
+          online: false,
+          lastSeen: now - 720000,
+          dimension: "minecraft:overworld",
+          whitelisted: true,
+          blacklisted: false,
+        },
+        {
+          name: "NetherRunner",
+          uuid: "00000000-0000-0000-0000-000000000004",
+          online: false,
+          lastSeen: now - 7200000,
+          dimension: "minecraft:the_nether",
+          whitelisted: false,
+          blacklisted: false,
+        },
+        {
+          name: "Griefer",
+          uuid: "00000000-0000-0000-0000-000000000005",
+          online: false,
+          lastSeen: now - 86400000,
+          dimension: "minecraft:overworld",
+          whitelisted: false,
+          blacklisted: true,
+        },
+      ],
+    };
+  }
+
+  function ensureDemoAccessData() {
+    if (!demoAccessData) demoAccessData = createDemoAccessData();
+    return demoAccessData;
+  }
+
+  function accessEntryMatches(entry, name, uuid) {
+    if (!entry) return false;
+    const wantedUuid = String(uuid || "").trim().toLowerCase();
+    const entryUuid = String(entry.uuid || "").trim().toLowerCase();
+    if (wantedUuid && entryUuid && wantedUuid === entryUuid) return true;
+    const wantedName = String(name || "").trim().toLowerCase();
+    const entryName = String(entry.name || "").trim().toLowerCase();
+    return Boolean(wantedName) && wantedName === entryName;
+  }
+
+  function demoAccessAction(action) {
+    const data = ensureDemoAccessData();
+    const now = Date.now();
+    const name = String(action.name ?? "").trim();
+    const uuid = action.uuid === undefined || action.uuid === null ? "" : String(action.uuid).trim();
+    if (action.action === "setWhitelistEnabled") {
+      data.whitelistEnabled = Boolean(action.enabled);
+    } else if (action.action === "whitelistAdd") {
+      if (!name && !uuid) throw new Error("Enter a player name to whitelist.");
+      if (name.length > ACCESS_NAME_MAX) {
+        throw new Error(`Player names must be ${ACCESS_NAME_MAX} characters or fewer.`);
+      }
+      const existing = data.whitelist.find(item => accessEntryMatches(item, name, uuid));
+      if (existing) {
+        if (name) existing.name = name;
+        if (uuid) existing.uuid = uuid;
+      } else {
+        data.whitelist.push({ name, uuid });
+      }
+      for (const player of data.recentPlayers) {
+        if (!accessEntryMatches(player, name, uuid)) continue;
+        player.whitelisted = true;
+        if (uuid && !player.uuid) player.uuid = uuid;
+      }
+    } else if (action.action === "whitelistRemove") {
+      if (!name && !uuid) throw new Error("Choose a player to remove from the whitelist.");
+      data.whitelist = data.whitelist.filter(item => !accessEntryMatches(item, name, uuid));
+      for (const player of data.recentPlayers) {
+        if (accessEntryMatches(player, name, uuid)) player.whitelisted = false;
+      }
+    } else if (action.action === "blacklistAdd") {
+      if (!name && !uuid) throw new Error("Enter a player name to block.");
+      if (name.length > ACCESS_NAME_MAX) {
+        throw new Error(`Player names must be ${ACCESS_NAME_MAX} characters or fewer.`);
+      }
+      const requestedReason = String(action.reason ?? "").trim();
+      if (requestedReason.length > ACCESS_REASON_MAX) {
+        throw new Error(`Block reasons must be ${ACCESS_REASON_MAX} characters or fewer.`);
+      }
+      const reason = requestedReason || ACCESS_DEFAULT_BLOCK_REASON;
+      const existing = data.blacklist.find(item => accessEntryMatches(item, name, uuid));
+      if (existing) {
+        if (name) existing.name = name;
+        if (uuid) existing.uuid = uuid;
+        existing.reason = reason;
+      } else {
+        data.blacklist.push({ name, uuid, reason });
+      }
+      for (const player of data.recentPlayers) {
+        if (!accessEntryMatches(player, name, uuid)) continue;
+        player.blacklisted = true;
+        if (uuid && !player.uuid) player.uuid = uuid;
+        if (player.online) {
+          player.online = false;
+          player.lastSeen = now;
+        }
+      }
+    } else if (action.action === "blacklistRemove") {
+      if (!name && !uuid) throw new Error("Choose a player to unblock.");
+      data.blacklist = data.blacklist.filter(item => !accessEntryMatches(item, name, uuid));
+      for (const player of data.recentPlayers) {
+        if (accessEntryMatches(player, name, uuid)) player.blacklisted = false;
+      }
+    } else {
+      throw new Error("Unknown player access action.");
+    }
+    return data;
+  }
+
+  async function sendAccessAction(action) {
+    if (state.demoMode) {
+      return normalizeAccessData(demoAccessAction(action));
+    }
+    const response = await adminFetch("/api/admin/access", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(action),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(body.error || `Player access update failed (HTTP ${response.status}).`);
+    }
+    return normalizeAccessData(body);
+  }
+
+  function blockKeyFor(entry) {
+    const uuid = String(entry?.uuid || "").trim().toLowerCase();
+    if (uuid) return `uuid:${uuid}`;
+    return `name:${String(entry?.name || "").trim().toLowerCase()}`;
+  }
+
+  function isPlayerBlacklisted(player, data = accessData) {
+    if (!player) return false;
+    if (player.blacklisted) return true;
+    if (!data || !Array.isArray(data.blacklist)) return false;
+    return data.blacklist.some(item => accessEntryMatches(item, player.name, player.uuid));
+  }
+
+  function setAccessFeedback(element, message, isError) {
+    if (!element) return;
+    element.textContent = message || "";
+    element.classList.toggle("error", Boolean(isError));
+  }
+
+  function setAccessListMessage(list, message) {
+    if (!list) return;
+    const item = document.createElement("li");
+    item.className = "meta-subtle";
+    item.textContent = message;
+    list.replaceChildren(item);
+  }
+
+  function createShieldIcon(kind) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    const addPath = d => {
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+    };
+    addPath("M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z");
+    if (kind === "check") addPath("m9 12 2 2 4-4");
+    else {
+      addPath("M12 8v4");
+      addPath("M12 16h.01");
+    }
+    const icon = document.createElement("span");
+    icon.className = "ms-icon";
+    icon.append(svg);
+    return icon;
+  }
+
+  function createBlockSpinner() {
+    const spinner = document.createElement("span");
+    spinner.className = "ms-spinner";
+    spinner.setAttribute("aria-hidden", "true");
+    for (let index = 0; index < 12; index++) {
+      const bar = document.createElement("i");
+      bar.style.transform = `rotate(${index * 30}deg)`;
+      bar.style.animationDelay = `${-0.075 * index}s`;
+      spinner.append(bar);
+    }
+    return spinner;
+  }
+
+  function applyBlockButton(button, visual, playerName, animate = false) {
+    const phase = visual && (visual.phase === "loading" || visual.phase === "done") ? visual.phase : "idle";
+    const blocked = Boolean(visual?.blocked);
+    const pendingBlocked = Boolean(visual?.pendingBlocked);
+    const visualKey = phase + "|" + blocked + "|" + (pendingBlocked ? 1 : 0);
+    if (button.dataset.visualKey === visualKey) return;
+    const previousKey = button.dataset.visualKey;
+    button.dataset.visualKey = visualKey;
+    let label;
+    let icon;
+    if (phase === "loading") {
+      label = pendingBlocked ? "Blocking…" : "Unblocking…";
+      icon = createBlockSpinner();
+    } else if (phase === "done") {
+      label = blocked ? "Blocked" : "Unblocked";
+      icon = createShieldIcon("check");
+    } else {
+      label = blocked ? "Unblock" : "Block";
+      icon = createShieldIcon("alert");
+    }
+    const content = document.createElement("span");
+    content.className = "ms-block-content";
+    if (animate && previousKey) content.classList.add("ms-enter");
+    const labelEl = document.createElement("span");
+    labelEl.className = "ms-block-label";
+    labelEl.textContent = label;
+    content.append(icon, labelEl);
+    button.dataset.state = phase;
+    button.dataset.blocked = String(blocked);
+    button.disabled = phase !== "idle";
+    button.setAttribute("aria-busy", String(phase === "loading"));
+    const safeName = playerName || "player";
+    const ariaLabel = phase === "loading"
+      ? `${pendingBlocked ? "Blocking" : "Unblocking"} ${safeName}`
+      : phase === "done"
+        ? `${blocked ? "Blocked" : "Unblocked"} ${safeName}`
+        : blocked ? `Unblock ${safeName}` : `Block ${safeName}`;
+    button.setAttribute("aria-label", ariaLabel);
+    button.replaceChildren(content);
+  }
+
+  function formatAccessTime(ms) {
+    if (!(ms > 0)) return "unknown";
+    const date = new Date(ms);
+    return Number.isNaN(date.getTime()) ? "unknown" : date.toLocaleString();
+  }
+
+  function renderAccessControls(data) {
+    const loaded = Boolean(data);
+    whitelistEnabledToggle.disabled = !loaded || accessBusy;
+    const enabled = loaded && Boolean(data.whitelistEnabled);
+    whitelistEnabledToggle.textContent = enabled ? "On" : "Off";
+    whitelistEnabledToggle.setAttribute("aria-checked", String(enabled));
+    whitelistAddBtn.disabled = !loaded || accessBusy;
+    blacklistAddBtn.disabled = !loaded || accessBusy;
+  }
+
+  function createRecentPlayerRow(player, data, key) {
+    const item = document.createElement("li");
+    item.className = "ms-player-item";
+    item.dataset.playerKey = key;
+    const avatar = document.createElement("span");
+    avatar.className = "ms-avatar";
+    avatar.setAttribute("aria-hidden", "true");
+    const info = document.createElement("div");
+    info.className = "ms-player-info";
+    const nameRow = document.createElement("div");
+    nameRow.className = "ms-player-name-row";
+    const nameEl = document.createElement("strong");
+    nameEl.className = "ms-player-name";
+    nameRow.append(nameEl);
+    const meta = document.createElement("span");
+    meta.className = "ms-player-meta";
+    info.append(nameRow, meta);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ms-block-btn";
+    item.append(avatar, info, button);
+    updateRecentPlayerRow(item, player, data, key, false);
+    return item;
+  }
+
+  function updateRecentPlayerRow(item, player, data, key, animate) {
+    const nameText = String(player.name || "").trim();
+    const initial = (nameText[0] || "?").toUpperCase();
+    const avatar = item.querySelector(".ms-avatar");
+    if (avatar && avatar.textContent !== initial) avatar.textContent = initial;
+    const nameRow = item.querySelector(".ms-player-name-row");
+    const nameEl = item.querySelector(".ms-player-name");
+    const displayName = player.name || "Unknown player";
+    if (nameEl && nameEl.textContent !== displayName) nameEl.textContent = displayName;
+    const blocked = isPlayerBlacklisted(player, data);
+    const desiredBadges = [
+      {
+        className: "ms-status-badge" + (player.online ? " online" : ""),
+        text: player.online ? "Online" : `Last seen ${formatAccessTime(player.lastSeen)}`,
+      },
+    ];
+    if (player.whitelisted) desiredBadges.push({ className: "ms-status-badge", text: "Whitelisted" });
+    if (blocked) desiredBadges.push({ className: "ms-status-badge ban", text: "Blocked" });
+    if (nameRow) {
+      const currentBadges = [...nameRow.querySelectorAll(".ms-status-badge")];
+      const unchanged = currentBadges.length === desiredBadges.length
+        && desiredBadges.every((desired, index) =>
+          currentBadges[index].className === desired.className
+          && currentBadges[index].textContent === desired.text);
+      if (!unchanged) {
+        for (const badge of currentBadges) badge.remove();
+        for (const desired of desiredBadges) {
+          const badge = document.createElement("span");
+          badge.className = desired.className;
+          badge.textContent = desired.text;
+          nameRow.append(badge);
+        }
+      }
+    }
+    const meta = item.querySelector(".ms-player-meta");
+    const dimensionLabel = formatDimName(player.dimension || "minecraft:overworld");
+    if (meta && meta.textContent !== dimensionLabel) meta.textContent = dimensionLabel;
+    const button = item.querySelector("button.ms-block-btn");
+    if (button) {
+      const playerName = player.name || "";
+      const playerUuid = player.uuid || "";
+      if (button.dataset.blockKey !== key) button.dataset.blockKey = key;
+      if (button.dataset.playerName !== playerName) button.dataset.playerName = playerName;
+      if (button.dataset.playerUuid !== playerUuid) button.dataset.playerUuid = playerUuid;
+      const visual = blockVisuals.get(key) || { phase: "idle", blocked };
+      applyBlockButton(button, visual, playerName || "player", animate);
+    }
+  }
+
+  function renderRecentPlayersList(data) {
+    const players = Array.isArray(data?.recentPlayers) ? data.recentPlayers : [];
+    recentPlayersCount.textContent = `${players.length} recent`;
+    const signature = JSON.stringify([
+      accessBusy,
+      players.map(player => [
+        blockKeyFor(player), player.name, player.uuid, player.online, player.lastSeen,
+        player.dimension, player.whitelisted, isPlayerBlacklisted(player, data),
+      ]),
+      [...blockVisuals.entries()].map(([key, visual]) => [key, visual.phase, visual.blocked, visual.pendingBlocked]),
+    ]);
+    if (signature === recentPlayersSignature) return;
+    recentPlayersSignature = signature;
+    const existingByKey = new Map();
+    for (const child of [...recentPlayersList.children]) {
+      if (child.dataset && child.dataset.playerKey) existingByKey.set(child.dataset.playerKey, child);
+    }
+    const rows = [];
+    for (const player of players) {
+      const key = blockKeyFor(player);
+      let item = existingByKey.get(key);
+      if (item) {
+        existingByKey.delete(key);
+        updateRecentPlayerRow(item, player, data, key, true);
+      } else {
+        item = createRecentPlayerRow(player, data, key);
+      }
+      rows.push(item);
+    }
+    if (!rows.length) {
+      const empty = document.createElement("li");
+      empty.className = "meta-subtle";
+      empty.textContent = "No recent players yet.";
+      const current = recentPlayersList.children.length === 1 ? recentPlayersList.firstElementChild : null;
+      if (!current || current.dataset?.playerKey || current.className !== empty.className || current.textContent !== empty.textContent) {
+        recentPlayersList.replaceChildren(empty);
+      }
+      return;
+    }
+    const desired = new Set(rows);
+    for (const child of [...recentPlayersList.children]) {
+      if (!desired.has(child)) child.remove();
+    }
+    let cursor = recentPlayersList.firstElementChild;
+    for (const row of rows) {
+      if (cursor === row) {
+        cursor = cursor.nextElementSibling;
+      } else {
+        recentPlayersList.insertBefore(row, cursor);
+      }
+    }
+  }
+
+  function renderWhitelistList(data) {
+    const entries = Array.isArray(data?.whitelist) ? data.whitelist : [];
+    whitelistCount.textContent = `${entries.length} whitelisted`;
+    const rows = entries.map(entry => {
+      const item = document.createElement("li");
+      const info = document.createElement("div");
+      info.className = "ms-list-info";
+      const nameEl = document.createElement("strong");
+      nameEl.textContent = entry.name || "Unknown player";
+      info.append(nameEl);
+      if (entry.uuid) {
+        const uuidEl = document.createElement("span");
+        uuidEl.textContent = entry.uuid;
+        info.append(uuidEl);
+      }
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "action-btn";
+      remove.textContent = "Remove";
+      remove.disabled = accessBusy;
+      remove.dataset.accessAction = "whitelistRemove";
+      remove.dataset.name = entry.name || "";
+      remove.dataset.uuid = entry.uuid || "";
+      remove.setAttribute("aria-label", `Remove ${entry.name || "player"} from whitelist`);
+      item.append(info, remove);
+      return item;
+    });
+    if (!rows.length) {
+      const empty = document.createElement("li");
+      empty.className = "meta-subtle";
+      empty.textContent = "No whitelisted players.";
+      rows.push(empty);
+    }
+    whitelistList.replaceChildren(...rows);
+  }
+
+  function renderBlacklistList(data) {
+    const entries = Array.isArray(data?.blacklist) ? data.blacklist : [];
+    blacklistCount.textContent = `${entries.length} blocked`;
+    const rows = entries.map(entry => {
+      const item = document.createElement("li");
+      const info = document.createElement("div");
+      info.className = "ms-list-info";
+      const nameEl = document.createElement("strong");
+      nameEl.textContent = entry.name || "Unknown player";
+      const reasonEl = document.createElement("span");
+      reasonEl.textContent = `Reason: ${entry.reason || ACCESS_DEFAULT_BLOCK_REASON}`;
+      info.append(nameEl, reasonEl);
+      if (entry.uuid) {
+        const uuidEl = document.createElement("span");
+        uuidEl.textContent = entry.uuid;
+        info.append(uuidEl);
+      }
+      const unblock = document.createElement("button");
+      unblock.type = "button";
+      unblock.className = "action-btn";
+      unblock.textContent = "Unblock";
+      unblock.disabled = accessBusy;
+      unblock.dataset.accessAction = "blacklistRemove";
+      unblock.dataset.name = entry.name || "";
+      unblock.dataset.uuid = entry.uuid || "";
+      unblock.setAttribute("aria-label", `Unblock ${entry.name || "player"}`);
+      item.append(info, unblock);
+      return item;
+    });
+    if (!rows.length) {
+      const empty = document.createElement("li");
+      empty.className = "meta-subtle";
+      empty.textContent = "No blacklisted players.";
+      rows.push(empty);
+    }
+    blacklistList.replaceChildren(...rows);
+  }
+
+  function renderAccessData(data) {
+    renderAccessControls(data);
+    renderRecentPlayersList(data);
+    renderWhitelistList(data);
+    renderBlacklistList(data);
+  }
+
+  function applyAccessData(data) {
+    accessData = data;
+    renderAccessData(data);
+  }
+
+  async function refreshAccessAdmin(force = false) {
+    if (!state.unlocked) return;
+    if (state.view !== "players" && !force) return;
+    if (accessBusy) return;
+    if (state.demoMode) {
+      applyAccessData(normalizeAccessData(ensureDemoAccessData()));
+      return;
+    }
+    if (!state.token) return;
+    if (!force && Date.now() - accessLastRefresh < ACCESS_REFRESH_MS) return;
+    if (accessRequest) return;
+    const session = state.session;
+    const request = new AbortController();
+    const timeout = setTimeout(() => request.abort(), 8000);
+    accessRequest = request;
+    accessLastRefresh = Date.now();
+    try {
+      const response = await adminFetch("/api/admin/access", { signal: request.signal });
+      const body = await response.json().catch(() => ({}));
+      if (request.signal.aborted || session !== state.session) return;
+      if (!response.ok) {
+        throw new Error(body.error || `Could not load player access settings (HTTP ${response.status}).`);
+      }
+      if (accessLoadError) {
+        accessLoadError = false;
+        setAccessFeedback(accessFeedback, "", false);
+        setAccessFeedback(recentPlayersFeedback, "", false);
+      }
+      applyAccessData(normalizeAccessData(body));
+    } catch (error) {
+      if (accessRequest !== request || session !== state.session) return;
+      const message = error instanceof TypeError
+        ? "Network error while loading player access settings. Retrying…"
+        : request.signal.aborted
+          ? "Player access request timed out. Retrying…"
+          : (error?.message || "Could not load player access settings.");
+      accessLoadError = true;
+      setAccessFeedback(accessData ? accessFeedback : recentPlayersFeedback, message, true);
+      if (!accessData) {
+        recentPlayersCount.textContent = "0 recent";
+        whitelistCount.textContent = "0 whitelisted";
+        blacklistCount.textContent = "0 blocked";
+        setAccessListMessage(recentPlayersList, "Recent players unavailable.");
+        setAccessListMessage(whitelistList, "Whitelist unavailable.");
+        setAccessListMessage(blacklistList, "Blacklist unavailable.");
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (accessRequest === request) accessRequest = null;
+    }
+  }
+
+  async function performAccessMutation(action, successMessage, feedbackElement) {
+    if (!state.unlocked || accessBusy || !accessData) return false;
+    const session = state.session;
+    accessBusy = true;
+    setAccessFeedback(feedbackElement, state.demoMode ? "Updating demo…" : "Saving…", false);
+    renderAccessData(accessData);
+    try {
+      const data = await sendAccessAction(action);
+      if (session !== state.session) return false;
+      accessData = data;
+      renderAccessData(data);
+      const message = state.demoMode ? `${successMessage} Demo only · Server unchanged.` : successMessage;
+      setAccessFeedback(feedbackElement, message, false);
+      return true;
+    } catch (error) {
+      if (session !== state.session) return false;
+      const message = error instanceof TypeError
+        ? "Network error. Could not reach the server."
+        : (error?.message || "Could not update player access.");
+      setAccessFeedback(feedbackElement, message, true);
+      if (accessData) renderAccessData(accessData);
+      return false;
+    } finally {
+      if (session === state.session) {
+        accessBusy = false;
+        if (accessData) renderAccessData(accessData);
+      }
+    }
+  }
+
+  async function handleBlockButtonClick(button) {
+    if (!state.unlocked || !accessData) return;
+    const key = button.dataset.blockKey || "";
+    const player = (accessData.recentPlayers || []).find(item => blockKeyFor(item) === key);
+    if (!player) return;
+    const existing = blockVisuals.get(key);
+    if (existing && existing.phase !== "idle") return;
+    const currentBlocked = isPlayerBlacklisted(player);
+    const targetBlocked = !currentBlocked;
+    const loadingVisual = { phase: "loading", blocked: currentBlocked, pendingBlocked: targetBlocked };
+    blockVisuals.set(key, loadingVisual);
+    applyBlockButton(button, loadingVisual, player.name || "player", true);
+    const session = state.session;
+    setAccessFeedback(recentPlayersFeedback, targetBlocked ? `Blocking ${player.name || "player"}…` : `Unblocking ${player.name || "player"}…`, false);
+    try {
+      const action = targetBlocked
+        ? { action: "blacklistAdd", name: player.name || "", reason: ACCESS_DEFAULT_BLOCK_REASON }
+        : { action: "blacklistRemove", name: player.name || "" };
+      if (player.uuid) action.uuid = player.uuid;
+      const data = await sendAccessAction(action);
+      if (session !== state.session) return;
+      accessData = data;
+      blockVisuals.set(key, { phase: "done", blocked: targetBlocked });
+      renderAccessData(data);
+      const verb = targetBlocked ? "Blocked" : "Unblocked";
+      const shownName = player.name || "player";
+      const message = state.demoMode
+        ? `${verb} ${shownName}. Demo only · Server unchanged.`
+        : `${verb} ${shownName}.`;
+      setAccessFeedback(recentPlayersFeedback, message, false);
+      const timer = setTimeout(() => {
+        blockSettleTimers.delete(timer);
+        if (session !== state.session) return;
+        const visual = blockVisuals.get(key);
+        if (!visual || visual.phase !== "done") return;
+        blockVisuals.delete(key);
+        if (accessData) renderAccessData(accessData);
+      }, BLOCK_SUCCESS_SETTLE_MS);
+      blockSettleTimers.add(timer);
+    } catch (error) {
+      if (session !== state.session) return;
+      blockVisuals.delete(key);
+      if (accessData) renderAccessData(accessData);
+      const message = error instanceof TypeError
+        ? "Network error. Could not reach the server."
+        : (error?.message || "Could not update player block state.");
+      setAccessFeedback(recentPlayersFeedback, message, true);
+    }
+  }
+
+  function resetAccessSession() {
+    accessRequest?.abort();
+    accessRequest = null;
+    accessLastRefresh = 0;
+    accessBusy = false;
+    accessLoadError = false;
+    accessData = null;
+    recentPlayersSignature = "";
+    demoAccessData = null;
+    for (const timer of blockSettleTimers) clearTimeout(timer);
+    blockSettleTimers.clear();
+    blockVisuals.clear();
+    whitelistAddInput.value = "";
+    blacklistAddInput.value = "";
+    blacklistReasonInput.value = "";
+    for (const input of [whitelistAddInput, blacklistAddInput, blacklistReasonInput]) {
+      input.removeAttribute("aria-invalid");
+    }
+    recentPlayersCount.textContent = "0 recent";
+    whitelistCount.textContent = "0 whitelisted";
+    blacklistCount.textContent = "0 blocked";
+    setAccessListMessage(recentPlayersList, "Loading recent players…");
+    setAccessListMessage(whitelistList, "Loading whitelist…");
+    setAccessListMessage(blacklistList, "Loading blacklist…");
+    whitelistEnabledToggle.disabled = true;
+    whitelistEnabledToggle.textContent = "Off";
+    whitelistEnabledToggle.setAttribute("aria-checked", "false");
+    whitelistAddBtn.disabled = true;
+    blacklistAddBtn.disabled = true;
+    setAccessFeedback(recentPlayersFeedback, "", false);
+    setAccessFeedback(accessFeedback, "", false);
+  }
+
+  whitelistEnabledToggle.addEventListener("click", async () => {
+    if (!accessData || accessBusy) return;
+    const next = !accessData.whitelistEnabled;
+    await performAccessMutation(
+      { action: "setWhitelistEnabled", enabled: next },
+      next ? "Whitelist enabled." : "Whitelist disabled.",
+      accessFeedback
+    );
+  });
+
+  whitelistAddForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!state.unlocked || accessBusy || !accessData) return;
+    const name = whitelistAddInput.value.trim();
+    if (!name) {
+      setAccessFeedback(accessFeedback, "Enter a player name to whitelist.", true);
+      whitelistAddInput.setAttribute("aria-invalid", "true");
+      whitelistAddInput.focus();
+      return;
+    }
+    if (name.length > ACCESS_NAME_MAX) {
+      setAccessFeedback(accessFeedback, `Player names must be ${ACCESS_NAME_MAX} characters or fewer.`, true);
+      whitelistAddInput.setAttribute("aria-invalid", "true");
+      whitelistAddInput.focus();
+      return;
+    }
+    const ok = await performAccessMutation(
+      { action: "whitelistAdd", name },
+      `Added ${name} to the whitelist.`,
+      accessFeedback
+    );
+    if (ok) {
+      whitelistAddInput.value = "";
+      whitelistAddInput.removeAttribute("aria-invalid");
+    }
+  });
+
+  blacklistAddForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!state.unlocked || accessBusy || !accessData) return;
+    const name = blacklistAddInput.value.trim();
+    const reason = blacklistReasonInput.value.trim();
+    if (!name) {
+      setAccessFeedback(accessFeedback, "Enter a player name to block.", true);
+      blacklistAddInput.setAttribute("aria-invalid", "true");
+      blacklistAddInput.focus();
+      return;
+    }
+    if (name.length > ACCESS_NAME_MAX) {
+      setAccessFeedback(accessFeedback, `Player names must be ${ACCESS_NAME_MAX} characters or fewer.`, true);
+      blacklistAddInput.setAttribute("aria-invalid", "true");
+      blacklistAddInput.focus();
+      return;
+    }
+    if (reason.length > ACCESS_REASON_MAX) {
+      setAccessFeedback(accessFeedback, `Block reasons must be ${ACCESS_REASON_MAX} characters or fewer.`, true);
+      blacklistReasonInput.setAttribute("aria-invalid", "true");
+      blacklistReasonInput.focus();
+      return;
+    }
+    const action = { action: "blacklistAdd", name };
+    if (reason) action.reason = reason;
+    const ok = await performAccessMutation(action, `Blocked ${name}.`, accessFeedback);
+    if (ok) {
+      blacklistAddInput.value = "";
+      blacklistReasonInput.value = "";
+      blacklistAddInput.removeAttribute("aria-invalid");
+      blacklistReasonInput.removeAttribute("aria-invalid");
+    }
+  });
+
+  whitelistList.addEventListener("click", async event => {
+    const button = event.target && event.target.closest
+      ? event.target.closest("button[data-access-action]")
+      : null;
+    if (!button || !whitelistList.contains(button) || button.disabled || accessBusy) return;
+    const name = button.dataset.name || "";
+    const uuid = button.dataset.uuid || "";
+    const action = { action: "whitelistRemove", name };
+    if (uuid) action.uuid = uuid;
+    await performAccessMutation(action, `Removed ${name || "player"} from the whitelist.`, accessFeedback);
+  });
+
+  blacklistList.addEventListener("click", async event => {
+    const button = event.target && event.target.closest
+      ? event.target.closest("button[data-access-action]")
+      : null;
+    if (!button || !blacklistList.contains(button) || button.disabled || accessBusy) return;
+    const name = button.dataset.name || "";
+    const uuid = button.dataset.uuid || "";
+    const action = { action: "blacklistRemove", name };
+    if (uuid) action.uuid = uuid;
+    await performAccessMutation(action, `Unblocked ${name || "player"}.`, accessFeedback);
+  });
+
+  recentPlayersList.addEventListener("click", event => {
+    const button = event.target && event.target.closest
+      ? event.target.closest("button.ms-block-btn")
+      : null;
+    if (!button || !recentPlayersList.contains(button) || button.disabled) return;
+    handleBlockButtonClick(button);
+  });
+
+  for (const input of [whitelistAddInput, blacklistAddInput, blacklistReasonInput]) {
+    input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
+  }
 
   const nav = dashboardEl.querySelectorAll(".ops-nav button");
   const demoExperiments = { enabled: [], changes: [], revision: 0 };
@@ -3213,6 +4446,7 @@
     }
     clearResetConfirm();
     if (state.metrics) renderAll();
+    if (view === "players" && state.unlocked) refreshAccessAdmin(true);
   }
 
   dashboardEl.querySelectorAll("[data-view]").forEach(button => {
@@ -3378,6 +4612,7 @@
     resetIncidents();
     resetHistory();
     resetCommunitySession();
+    resetAccessSession();
     state.session++;
     state.experiments = null;
     state.metrics = null;
@@ -3490,6 +4725,7 @@
     testDiscordBtn.disabled = !state.demoMode && !state.metrics.discordConfigured;
     if (state.view === "players") {
       renderPlayersTable(state.players || []);
+      refreshAccessAdmin();
       if (state.experiments?.enabled.includes("sessionTimeline")) {
         syncSessionPlayers(state.players);
         refreshTimeline();

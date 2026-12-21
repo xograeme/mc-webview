@@ -2076,6 +2076,33 @@
         enrolledCount: 2,
         completedCount: 0,
       },
+      {
+        id: "demo-event-winter-hunt",
+        title: "Winter Lantern Scavenger Hunt",
+        description: "Follow the clues one stage at a time through spawn. Join in-game and check in at each hidden lantern to reveal the next clue.",
+        startsAt: Date.now() + 12 * 60 * 60 * 1000,
+        endsAt: 0,
+        targetType: "route",
+        areaPinId: "",
+        routePinIds: [],
+        huntMode: true,
+        sequentialClues: true,
+        stageCount: 3,
+        firstClue: "Begin where traders gather beneath the spawn lanterns.",
+        clues: [],
+        destination: {
+          type: "hunt",
+          available: true,
+          stageCount: 3,
+          sequentialClues: true,
+          firstClue: "Begin where traders gather beneath the spawn lanterns.",
+        },
+        publishedAt: Date.now() - 3 * 60 * 60 * 1000,
+        cancelledAt: 0,
+        updatedAt: Date.now() - 3 * 60 * 60 * 1000,
+        enrolledCount: 1,
+        completedCount: 0,
+      },
     ],
     featuredCollections: [
       { id: "demo-portal-tour", name: "Cross-Portal Landmark Tour" },
@@ -2127,9 +2154,45 @@
         const updatedAt = Number(item.updatedAt);
         const targetType = item.targetType === "route" ? "route" : "area";
         const areaPinId = targetType === "area" && typeof item.areaPinId === "string" ? item.areaPinId : "";
-        const routePinIds = targetType === "route" && Array.isArray(item.routePinIds)
+        const rawDestination = item.destination && typeof item.destination === "object" ? item.destination : null;
+        const huntMode = targetType === "route"
+          && (item.huntMode === true || (rawDestination && rawDestination.type === "hunt"));
+        const sequentialClues = item.sequentialClues !== false;
+        const rawRoutePinIds = targetType === "route" && Array.isArray(item.routePinIds)
           ? item.routePinIds.filter((pinId) => typeof pinId === "string" && pinId && pinId.length <= 120).slice(0, 20)
           : [];
+        const routePinIds = huntMode ? [] : rawRoutePinIds;
+        const clues = Array.isArray(item.clues)
+          ? item.clues.slice(0, 20).map((clue) => (typeof clue === "string" ? clue.trim().slice(0, 300) : ""))
+          : [];
+        const rawStageCount = Math.floor(Number(item.stageCount));
+        let stageCount = Number.isFinite(rawStageCount) && rawStageCount > 0 ? rawStageCount : 0;
+        if (!stageCount && rawDestination) {
+          const destinationStageCount = Math.floor(Number(rawDestination.stageCount));
+          if (Number.isFinite(destinationStageCount) && destinationStageCount > 0) stageCount = destinationStageCount;
+        }
+        if (!stageCount && huntMode) stageCount = rawRoutePinIds.length;
+        stageCount = Math.min(Math.max(stageCount, 0), 20);
+        let firstClue = typeof item.firstClue === "string" ? item.firstClue.trim().slice(0, 300) : "";
+        if (!firstClue && rawDestination && typeof rawDestination.firstClue === "string") {
+          firstClue = rawDestination.firstClue.trim().slice(0, 300);
+        }
+        if (!firstClue && clues.length) firstClue = clues[0];
+        let destination = rawDestination;
+        if (huntMode) {
+          const available = rawDestination && typeof rawDestination.available === "boolean"
+            ? rawDestination.available
+            : stageCount > 0;
+          destination = {
+            type: "hunt",
+            available,
+            stageCount,
+            sequentialClues,
+            firstClue,
+          };
+        } else if (destination) {
+          destination = { ...destination };
+        }
         const rawEnrolled = Math.floor(Number(item.enrolledCount));
         const rawCompleted = Math.floor(Number(item.completedCount));
         data.events.push({
@@ -2141,12 +2204,17 @@
           targetType,
           areaPinId,
           routePinIds,
+          huntMode,
+          sequentialClues,
+          stageCount,
+          firstClue,
+          clues,
           publishedAt,
           cancelledAt,
           updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
           enrolledCount: Number.isFinite(rawEnrolled) && rawEnrolled > 0 ? rawEnrolled : 0,
           completedCount: Number.isFinite(rawCompleted) && rawCompleted > 0 ? rawCompleted : 0,
-          destination: item.destination && typeof item.destination === "object" ? item.destination : null,
+          destination,
         });
         if (data.events.length >= 50) break;
       }
@@ -2274,6 +2342,24 @@
   function getEventDestination(event) {
     const pins = Array.isArray(state.pins) ? state.pins : [];
     const stored = event?.destination && typeof event.destination === "object" ? event.destination : null;
+    if (event?.huntMode === true || (stored && stored.type === "hunt")) {
+      const rawStageCount = Math.floor(Number(event?.stageCount));
+      const storedStageCount = Math.floor(Number(stored?.stageCount));
+      const stageCount = Number.isFinite(rawStageCount) && rawStageCount > 0
+        ? rawStageCount
+        : (Number.isFinite(storedStageCount) && storedStageCount > 0 ? storedStageCount : 0);
+      const sequentialClues = event?.sequentialClues !== false;
+      const firstClue = typeof event?.firstClue === "string" && event.firstClue
+        ? event.firstClue
+        : (typeof stored?.firstClue === "string" ? stored.firstClue : "");
+      return {
+        type: "hunt",
+        available: stored && typeof stored.available === "boolean" ? stored.available : stageCount > 0,
+        stageCount,
+        sequentialClues,
+        firstClue,
+      };
+    }
     if (event?.targetType === "route") {
       const ids = Array.isArray(event.routePinIds) ? event.routePinIds : [];
       if (!pins.length && stored && stored.type === "route") return stored;
@@ -2334,6 +2420,13 @@
   function describeEventDestination(event) {
     const destination = getEventDestination(event);
     if (!destination) return "Destination unavailable.";
+    if (destination.type === "hunt") {
+      const stageCount = Number.isFinite(Number(destination.stageCount)) ? Number(destination.stageCount) : 0;
+      const mode = destination.sequentialClues === false ? "Open clues" : "Progressive clues";
+      return stageCount > 0
+        ? `Scavenger Hunt · ${stageCount} stage${stageCount === 1 ? "" : "s"} · ${mode}`
+        : `Scavenger Hunt · ${mode}`;
+    }
     if (destination.type === "area") {
       if (!destination.available) return "Area unavailable.";
       const name = destination.name || "Area";
@@ -2384,6 +2477,7 @@
   }
 
   function loadReadOnlyEventRoute(event) {
+    if (!event || event.huntMode === true) return false;
     const ids = (Array.isArray(event.routePinIds) ? event.routePinIds : [])
       .filter((id) => typeof id === "string" && id && id.length <= 120)
       .slice(0, ROUTE_STOP_LIMIT);
@@ -2405,6 +2499,7 @@
   }
 
   function focusCommunityEventArea(event) {
+    if (!event || event.huntMode === true) return false;
     const destination = getEventDestination(event);
     if (!destination || destination.type !== "area" || !destination.available) return false;
     const pin = state.pins.find((item) => item.id === event.areaPinId && item.radius > 0);
@@ -2414,7 +2509,7 @@
   }
 
   function applyCommunityEventDestination(event) {
-    if (!event) return false;
+    if (!event || event.huntMode === true) return false;
     if (event.targetType === "route") return loadReadOnlyEventRoute(event);
     return focusCommunityEventArea(event);
   }
@@ -2434,13 +2529,17 @@
     state.community.focusedEventId = event.id;
     setAtlasViewNotice("");
     setCommunityOpen(true, false);
-    applyCommunityEventDestination(event);
+    if (!event.huntMode) applyCommunityEventDestination(event);
   }
 
   function viewCommunityEvent(eventId) {
     const event = getPublishedCommunityEvent(eventId);
     if (!event) {
       setAtlasViewNotice("Event unavailable.");
+      return;
+    }
+    if (event.huntMode === true) {
+      setAtlasViewNotice("Scavenger hunt clues are revealed in the Community panel.");
       return;
     }
     if (!applyCommunityEventDestination(event)) {
@@ -2499,6 +2598,11 @@
         event.targetType,
         event.areaPinId,
         event.routePinIds,
+        event.huntMode,
+        event.sequentialClues,
+        event.stageCount,
+        event.firstClue,
+        event.clues,
         event.publishedAt,
         event.cancelledAt,
         event.updatedAt,
@@ -2595,6 +2699,12 @@
         badge.className = `event-status-badge ${statusMeta.className}`;
         badge.textContent = statusMeta.label;
         header.append(title, badge);
+        if (event.huntMode === true) {
+          const huntPill = document.createElement("span");
+          huntPill.className = "community-hunt-pill";
+          huntPill.textContent = "Scavenger Hunt";
+          header.appendChild(huntPill);
+        }
         card.appendChild(header);
 
         const startText = formatEventDateTime(event.startsAt);
@@ -2628,10 +2738,55 @@
           card.appendChild(timeRow);
         }
 
-        const destination = document.createElement("p");
-        destination.className = "community-event-destination";
-        destination.textContent = describeEventDestination(event);
-        card.appendChild(destination);
+        if (event.huntMode === true) {
+          const rawStageCount = Math.floor(Number(event.stageCount));
+          const stageCount = Number.isFinite(rawStageCount) && rawStageCount > 0 ? rawStageCount : 0;
+          const sequential = event.sequentialClues !== false;
+          const huntMeta = document.createElement("p");
+          huntMeta.className = "community-event-hunt-meta";
+          const modeLabel = sequential ? "Progressive clues" : "Open clues";
+          huntMeta.textContent = stageCount > 0
+            ? `${stageCount} stage${stageCount === 1 ? "" : "s"} · ${modeLabel}`
+            : modeLabel;
+          card.appendChild(huntMeta);
+
+          const clueList = document.createElement("div");
+          clueList.className = "community-hunt-clues";
+          const clueEntries = [];
+          if (sequential) {
+            const firstClue = typeof event.firstClue === "string" ? event.firstClue.trim() : "";
+            clueEntries.push({ stage: 1, text: firstClue || "Clue revealed after joining." });
+          } else {
+            const source = Array.isArray(event.clues) && event.clues.length
+              ? event.clues
+              : [typeof event.firstClue === "string" ? event.firstClue : ""];
+            source.slice(0, 20).forEach((clue, index) => {
+              const text = typeof clue === "string" ? clue.trim() : "";
+              if (text) clueEntries.push({ stage: index + 1, text });
+            });
+            if (!clueEntries.length) {
+              clueEntries.push({ stage: 1, text: "Clue revealed after joining." });
+            }
+          }
+          for (const entry of clueEntries) {
+            const clueEl = document.createElement("p");
+            clueEl.className = "community-hunt-clue";
+            const clueLabel = document.createElement("span");
+            clueLabel.className = "community-hunt-clue-label";
+            clueLabel.textContent = `Stage ${entry.stage} clue`;
+            const clueText = document.createElement("span");
+            clueText.className = "community-hunt-clue-text";
+            clueText.textContent = entry.text;
+            clueEl.append(clueLabel, clueText);
+            clueList.appendChild(clueEl);
+          }
+          card.appendChild(clueList);
+        } else {
+          const destination = document.createElement("p");
+          destination.className = "community-event-destination";
+          destination.textContent = describeEventDestination(event);
+          card.appendChild(destination);
+        }
 
         if (!event.cancelledAt) {
           const tourMeta = document.createElement("p");
@@ -2653,17 +2808,20 @@
 
         const actions = document.createElement("div");
         actions.className = "community-event-actions";
-        const viewBtn = document.createElement("button");
-        viewBtn.type = "button";
-        viewBtn.className = "action-btn community-event-btn";
-        viewBtn.textContent = "View on map";
-        viewBtn.addEventListener("click", () => viewCommunityEvent(event.id));
+        if (event.huntMode !== true) {
+          const viewBtn = document.createElement("button");
+          viewBtn.type = "button";
+          viewBtn.className = "action-btn community-event-btn";
+          viewBtn.textContent = "View on map";
+          viewBtn.addEventListener("click", () => viewCommunityEvent(event.id));
+          actions.appendChild(viewBtn);
+        }
         const copyBtn = document.createElement("button");
         copyBtn.type = "button";
         copyBtn.className = "action-btn community-event-btn";
         copyBtn.textContent = "Copy link";
         copyBtn.addEventListener("click", () => copyCommunityEventLink(event.id, copyBtn));
-        actions.append(viewBtn, copyBtn);
+        actions.appendChild(copyBtn);
         card.appendChild(actions);
         list.appendChild(card);
       }

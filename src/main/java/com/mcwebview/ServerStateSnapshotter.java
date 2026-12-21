@@ -241,6 +241,13 @@ public final class ServerStateSnapshotter {
         return new String(latestJsonBytes.get(), StandardCharsets.UTF_8);
     }
 
+    /** Lightweight snapshot of recently seen players, newest first. */
+    public List<OfflinePlayer> getRecentPlayers() {
+        List<OfflinePlayer> recent = new ArrayList<>(lastSeenByUuid.values());
+        recent.sort(Comparator.comparingLong(OfflinePlayer::lastSeen).reversed());
+        return List.copyOf(recent);
+    }
+
     void recordTrailPoint(String uuid, String dimension, double x, double z) {
         if (uuid == null || uuid.isBlank() || dimension == null || dimension.isBlank()) {
             return;

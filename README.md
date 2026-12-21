@@ -19,6 +19,11 @@ These screenshots use the built-in demo with simulated players and server metric
 | **24-hour performance history** | **Experiments** |
 | [![Six performance charts with a gap in sampling and the loaded-chunk heatmap](docs/screenshots/performance.png)](docs/screenshots/performance.png) | [![Extended history and tick budget switches with the admin change log](docs/screenshots/experiments.png)](docs/screenshots/experiments.png) |
 
+## Scavenger hunts, Whitelist/Blacklist & Multi-State Block Button in v2.0.4
+
+- **Scavenger Hunts:** Turn any route event into a scavenger hunt in **Server Ops → Community** with per-stage clues, an operator **Stage preview** selector, and a toggle requiring players to complete each stage in order before the next clue unlocks. Public `/api/community` responses and shared `/?event=<id>` links never expose unreleased checkpoints or coordinates; in-game `/tour status` and check-in prompts reveal only unlocked clues.
+- **Blacklist / Whitelist & Recent Players (`/admin → Players`):** Manage the server whitelist toggle, add or remove whitelisted players, ban/unban players on the server blacklist (immediately kicking online banned players), and block or unblock recent players directly from the **Recent Players** list using an animated **Multi-State Block Button** (`Block` → 12-bar spinner `Blocking…` → `Blocked` → `Unblock`, with instant swap under `prefers-reduced-motion: reduce`).
+
 ## Tours, check-ins & Holiday Snow in v2.0.3
 
 Players can join published map events in-game using `/tour list`, `/tour join <event>`, `/tour status [event]`, and `/tour leave <event>`. Walking into an enrolled event's named area or route stops automatically checks off stops across dimensions and persists progress to `<world>/mcwebview-tour-progress.json`. Individual progress stays private by default: public `/api/community` shows only aggregate enrolled and completed counts, while operators can inspect participant checklists under **Server Ops → Community → View progress**.
@@ -299,7 +304,7 @@ Requires **Java 21+**.
 .\gradlew.bat build
 ```
 
-The compiled mod JAR is output to `build/libs/mc-webview-2.0.3.jar`.
+The compiled mod JAR is output to `build/libs/mc-webview-2.0.4.jar`.
 
 ---
 

@@ -50,6 +50,7 @@ public final class WebViewHttpServer {
     private final PlayerAvatarManager avatarManager;
     private final CommunityHub community;
     private final TourProgressStore tourProgressStore;
+    private final PlayerAccessManager playerAccessManager;
     private final Map<String, StaticAsset> staticAssets = new ConcurrentHashMap<>();
 
     private HttpServer server;
@@ -121,6 +122,30 @@ public final class WebViewHttpServer {
         CommunityHub community,
         TourProgressStore tourProgressStore
     ) {
+        this(
+            snapshotter,
+            tileManager,
+            pinStore,
+            opsTracker,
+            discordBridge,
+            avatarManager,
+            community,
+            tourProgressStore,
+            new PlayerAccessManager(snapshotter)
+        );
+    }
+
+    public WebViewHttpServer(
+        ServerStateSnapshotter snapshotter,
+        TerrainTileManager tileManager,
+        PinStore pinStore,
+        ServerOpsTracker opsTracker,
+        DiscordWebhookBridge discordBridge,
+        PlayerAvatarManager avatarManager,
+        CommunityHub community,
+        TourProgressStore tourProgressStore,
+        PlayerAccessManager playerAccessManager
+    ) {
         this.snapshotter = snapshotter;
         this.tileManager = tileManager;
         this.pinStore = pinStore;
@@ -129,11 +154,17 @@ public final class WebViewHttpServer {
         this.avatarManager = avatarManager;
         this.community = community != null ? community : new CommunityHub();
         this.tourProgressStore = tourProgressStore;
+        this.playerAccessManager = playerAccessManager != null
+            ? playerAccessManager
+            : new PlayerAccessManager(snapshotter);
         loadStaticAssets();
     }
 
     public void setMinecraftServer(MinecraftServer minecraftServer) {
         this.minecraftServer = minecraftServer;
+        if (playerAccessManager != null) {
+            playerAccessManager.setMinecraftServer(minecraftServer);
+        }
     }
 
     private void loadStaticAssets() {
@@ -185,6 +216,7 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/community", this::handleApiCommunity);
         httpServer.createContext("/api/admin/community", this::handleApiAdminCommunity);
         httpServer.createContext("/api/admin/tour-progress", this::handleApiAdminTourProgress);
+        httpServer.createContext("/api/admin/access", this::handleApiAdminAccess);
         httpServer.createContext("/api/admin/portal-pairs", this::handleApiPortalPairs);
         httpServer.createContext("/api/admin/metrics", this::handleApiAdminMetrics);
         httpServer.createContext("/api/admin/players", this::handleApiAdminPlayers);
@@ -1278,6 +1310,69 @@ public final class WebViewHttpServer {
                 sendJsonError(exchange, 503, ex.getMessage());
             } catch (IllegalArgumentException ex) {
                 sendJsonError(exchange, 400, ex.getMessage());
+            }
+        }
+    }
+
+    private void handleApiAdminAccess(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!requireAdmin(exchange)) {
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(method)
+                && !"HEAD".equalsIgnoreCase(method)
+                && !"POST".equalsIgnoreCase(method)) {
+                exchange.getResponseHeaders().set("Allow", "GET, HEAD, POST, OPTIONS");
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (playerAccessManager == null || !playerAccessManager.isAvailable()) {
+                sendJsonError(exchange, 503, "Minecraft server not ready");
+                return;
+            }
+            if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+                JsonObject payload;
+                try {
+                    payload = playerAccessManager.getAccessJson();
+                } catch (IllegalStateException ex) {
+                    sendJsonError(
+                        exchange,
+                        503,
+                        ex.getMessage() == null ? "Minecraft server not ready" : ex.getMessage()
+                    );
+                    return;
+                }
+                if ("HEAD".equalsIgnoreCase(method)) {
+                    Headers headers = exchange.getResponseHeaders();
+                    headers.set("Content-Type", "application/json; charset=utf-8");
+                    headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+                    exchange.sendResponseHeaders(200, -1);
+                    return;
+                }
+                sendJson(exchange, 200, GSON.toJson(payload));
+                return;
+            }
+            JsonObject body = readJsonObjectBody(exchange, 16 * 1024);
+            if (body == null) {
+                return;
+            }
+            try {
+                JsonObject payload = playerAccessManager.handleAction(body);
+                sendJson(exchange, 200, GSON.toJson(payload));
+            } catch (IllegalArgumentException ex) {
+                sendJsonError(exchange, 400, ex.getMessage());
+            } catch (IllegalStateException ex) {
+                sendJsonError(
+                    exchange,
+                    503,
+                    ex.getMessage() == null ? "Minecraft server not ready" : ex.getMessage()
+                );
             }
         }
     }

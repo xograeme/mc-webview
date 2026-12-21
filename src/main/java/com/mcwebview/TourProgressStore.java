@@ -257,11 +257,13 @@ public final class TourProgressStore {
                         continue;
                     }
                     boolean playerChanged = false;
-                    for (Stop stop : stops) {
-                        CommunityHub.PinInfo pin = stop.pin();
-                        if (record.checkIns.containsKey(pin.id())) {
+                    if (isSequentialHunt(event)) {
+                        int nextIndex = nextUncheckedStageIndex(record, stops);
+                        if (nextIndex < 0) {
                             continue;
                         }
+                        Stop stop = stops.get(nextIndex);
+                        CommunityHub.PinInfo pin = stop.pin();
                         if (!dimension.equals(pin.dimension())) {
                             continue;
                         }
@@ -278,15 +280,54 @@ public final class TourProgressStore {
                             "Check-in recorded: " + pin.name() + " (" + event.title() + ") ["
                                 + countValidCheckIns(record, stops) + "/" + stops.size() + "]"
                         );
+                        if (allStopsCheckedIn(record, stops)) {
+                            record.completedAt = now;
+                            feedbackPlayers.add(player);
+                            feedbackMessages.add("Tour completed: " + event.title());
+                        } else {
+                            int nextActive = nextUncheckedStageIndex(record, stops);
+                            if (nextActive >= 0) {
+                                String clue = clueAt(event, nextActive);
+                                if (!clue.isEmpty()) {
+                                    feedbackPlayers.add(player);
+                                    feedbackMessages.add(
+                                        "Stage " + (nextActive + 1) + " clue: " + clue
+                                    );
+                                }
+                            }
+                        }
+                    } else {
+                        for (Stop stop : stops) {
+                            CommunityHub.PinInfo pin = stop.pin();
+                            if (record.checkIns.containsKey(pin.id())) {
+                                continue;
+                            }
+                            if (!dimension.equals(pin.dimension())) {
+                                continue;
+                            }
+                            double dx = px - pin.x();
+                            double dz = pz - pin.z();
+                            double radius = stop.radius();
+                            if (dx * dx + dz * dz > radius * radius) {
+                                continue;
+                            }
+                            record.checkIns.put(pin.id(), now);
+                            playerChanged = true;
+                            feedbackPlayers.add(player);
+                            feedbackMessages.add(
+                                "Check-in recorded: " + pin.name() + " (" + event.title() + ") ["
+                                    + countValidCheckIns(record, stops) + "/" + stops.size() + "]"
+                            );
+                        }
+                        if (playerChanged && record.completedAt == 0 && allStopsCheckedIn(record, stops)) {
+                            record.completedAt = now;
+                            feedbackPlayers.add(player);
+                            feedbackMessages.add("Tour completed: " + event.title());
+                        }
                     }
                     if (playerChanged) {
                         if (!playerName.isEmpty()) {
                             record.playerName = playerName;
-                        }
-                        if (record.completedAt == 0 && allStopsCheckedIn(record, stops)) {
-                            record.completedAt = now;
-                            feedbackPlayers.add(player);
-                            feedbackMessages.add("Tour completed: " + event.title());
                         }
                         changed = true;
                     }
@@ -686,6 +727,27 @@ public final class TourProgressStore {
 
     private static boolean allStopsCheckedIn(PlayerRecord record, List<Stop> stops) {
         return !stops.isEmpty() && countValidCheckIns(record, stops) == stops.size();
+    }
+
+    private static boolean isSequentialHunt(CommunityHub.MapEvent event) {
+        return event != null && event.huntMode() && event.sequentialClues();
+    }
+
+    private static int nextUncheckedStageIndex(PlayerRecord record, List<Stop> stops) {
+        for (int i = 0; i < stops.size(); i++) {
+            if (!record.checkIns.containsKey(stops.get(i).pin().id())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static String clueAt(CommunityHub.MapEvent event, int index) {
+        if (event == null || event.clues() == null || index < 0 || index >= event.clues().size()) {
+            return "";
+        }
+        String clue = event.clues().get(index);
+        return clue == null ? "" : clue;
     }
 
     private static int countValidCheckIns(PlayerRecord record, List<Stop> stops) {

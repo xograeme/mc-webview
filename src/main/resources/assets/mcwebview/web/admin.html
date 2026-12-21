@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.0.3</span>
+          <span class="version-badge">v2.0.4</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -352,6 +352,14 @@
                 </div>
                 <small id="eventRouteHint" class="meta-subtle">Add 2 to 20 map places in visit order.</small>
                 <ol id="eventRouteStops" class="portal-pair-list" aria-label="Selected route stops"></ol>
+                <div class="form-field ms-check">
+                  <label for="eventHuntMode"><input id="eventHuntMode" type="checkbox"> Scavenger hunt mode — hide checkpoints and reveal clues</label>
+                  <small class="meta-subtle">Hides checkpoints, names and coordinates from the public map. Players unlock stages by checking in at each stop.</small>
+                </div>
+                <div id="eventSequentialRow" class="form-field ms-check hidden">
+                  <label for="eventSequentialClues"><input id="eventSequentialClues" type="checkbox" checked> Require each stage before revealing the next clue</label>
+                  <small class="meta-subtle">When off, every clue is public and stages can be visited in any order.</small>
+                </div>
               </div>
               <div id="eventFormFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
               <div class="card-actions">
@@ -482,6 +490,69 @@
             </tbody>
           </table>
         </div>
+      </section>
+      <section class="hidden" data-views="players" aria-label="Player access">
+        <article id="recentPlayersCard" class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Recent Players</h2>
+            <span id="recentPlayersCount" class="version-badge">0 recent</span>
+          </div>
+          <p>Online and recently seen players. Blocking bans the player on the server and disconnects them if they are online.</p>
+          <div id="recentPlayersFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
+          <ul id="recentPlayersList" class="ms-player-list" aria-label="Recent players">
+            <li class="meta-subtle">Loading recent players…</li>
+          </ul>
+        </article>
+        <article id="accessControlCard" class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Whitelist &amp; Blacklist</h2>
+            <button id="whitelistEnabledToggle" class="ops-switch" type="button" role="switch" aria-label="Whitelist enabled" aria-checked="false" disabled>Off</button>
+          </div>
+          <p>When the whitelist is on, only whitelisted players may join. Blacklisted players are banned and disconnected.</p>
+          <div id="accessFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
+          <div class="ms-access-grid">
+            <div class="ms-access-col">
+              <div class="ops-card-head">
+                <h3>Whitelist</h3>
+                <span id="whitelistCount" class="version-badge">0 whitelisted</span>
+              </div>
+              <form id="whitelistAddForm" class="ops-form" novalidate>
+                <div class="form-field">
+                  <label for="whitelistAddInput">Player name</label>
+                  <input id="whitelistAddInput" type="text" maxlength="32" placeholder="Player name…" autocomplete="off">
+                </div>
+                <div class="ms-form-actions">
+                  <button id="whitelistAddBtn" class="action-btn primary" type="submit" disabled>Add to whitelist</button>
+                </div>
+              </form>
+              <ul id="whitelistList" class="portal-pair-list" aria-label="Whitelisted players">
+                <li class="meta-subtle">Loading whitelist…</li>
+              </ul>
+            </div>
+            <div class="ms-access-col">
+              <div class="ops-card-head">
+                <h3>Blacklist</h3>
+                <span id="blacklistCount" class="version-badge">0 blocked</span>
+              </div>
+              <form id="blacklistAddForm" class="ops-form" novalidate>
+                <div class="form-field">
+                  <label for="blacklistAddInput">Player name</label>
+                  <input id="blacklistAddInput" type="text" maxlength="32" placeholder="Player name…" autocomplete="off">
+                </div>
+                <div class="form-field">
+                  <label for="blacklistReasonInput">Reason <span class="label-opt">(optional)</span></label>
+                  <input id="blacklistReasonInput" type="text" maxlength="200" placeholder="Blocked via MC WebView Admin" autocomplete="off">
+                </div>
+                <div class="ms-form-actions">
+                  <button id="blacklistAddBtn" class="action-btn danger" type="submit" disabled>Block player</button>
+                </div>
+              </form>
+              <ul id="blacklistList" class="portal-pair-list" aria-label="Blacklisted players">
+                <li class="meta-subtle">Loading blacklist…</li>
+              </ul>
+            </div>
+          </div>
+        </article>
       </section>
       <section class="ops-split hidden" data-views="experiments">
         <div class="experiment-list">

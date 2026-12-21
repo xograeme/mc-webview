@@ -53,6 +53,7 @@ public final class CommunityHub {
     public static final int MAX_EVENTS = 50;
     private static final int MAX_EVENT_TITLE_LENGTH = 80;
     private static final int MAX_EVENT_DESCRIPTION_LENGTH = 1000;
+    private static final int MAX_CLUE_LENGTH = 300;
     private static final int MIN_ROUTE_STOPS = 2;
     private static final int MAX_ROUTE_STOPS = 20;
 
@@ -82,8 +83,43 @@ public final class CommunityHub {
         List<String> routePinIds,
         long publishedAt,
         long cancelledAt,
-        long updatedAt
-    ) {}
+        long updatedAt,
+        boolean huntMode,
+        boolean sequentialClues,
+        List<String> clues
+    ) {
+        /** Backwards-compatible constructor for callers that omit hunt fields. */
+        public MapEvent(
+            String id,
+            String title,
+            String description,
+            long startsAt,
+            long endsAt,
+            String targetType,
+            String areaPinId,
+            List<String> routePinIds,
+            long publishedAt,
+            long cancelledAt,
+            long updatedAt
+        ) {
+            this(
+                id,
+                title,
+                description,
+                startsAt,
+                endsAt,
+                targetType,
+                areaPinId,
+                routePinIds,
+                publishedAt,
+                cancelledAt,
+                updatedAt,
+                false,
+                true,
+                List.of()
+            );
+        }
+    }
 
     public static final class CommunityStorageException extends IllegalStateException {
         private CommunityStorageException(String message) {
@@ -203,7 +239,7 @@ public final class CommunityHub {
             }
             published.sort(publicEventComparator(now));
             for (MapEvent event : published) {
-                events.add(toApiJson(event, now, pinIndex, countsFor(tourProgress, event.id())));
+                events.add(toPublicEventJson(event, now, pinIndex, countsFor(tourProgress, event.id())));
             }
         }
 
@@ -273,7 +309,7 @@ public final class CommunityHub {
         long now = System.currentTimeMillis();
         JsonArray events = new JsonArray();
         for (MapEvent event : eventList) {
-            events.add(toApiJson(event, now, pinIndex, countsFor(tourProgress, event.id())));
+            events.add(toAdminEventJson(event, now, pinIndex, countsFor(tourProgress, event.id())));
         }
         result.add("events", events);
 
@@ -479,6 +515,13 @@ public final class CommunityHub {
                         routePinIds = validateRoutePinIds(body, safePins);
                     }
 
+                    boolean huntMode = optionalBoolean(body, "huntMode", false);
+                    boolean sequentialClues = optionalBoolean(body, "sequentialClues", true);
+                    List<String> clues = validateClues(body);
+                    if (huntMode && !"route".equals(targetType)) {
+                        throw new IllegalArgumentException("Field 'huntMode' is only allowed for route events");
+                    }
+
                     long now = System.currentTimeMillis();
                     List<MapEvent> next = new ArrayList<>(state.events());
                     if (id == null) {
@@ -498,7 +541,10 @@ public final class CommunityHub {
                             routePinIds,
                             0,
                             0,
-                            now
+                            now,
+                            huntMode,
+                            sequentialClues,
+                            clues
                         ));
                     } else {
                         int index = indexOfEvent(next, id);
@@ -517,7 +563,10 @@ public final class CommunityHub {
                             routePinIds,
                             existing.publishedAt(),
                             existing.cancelledAt(),
-                            now
+                            now,
+                            huntMode,
+                            sequentialClues,
+                            clues
                         ));
                     }
                     return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
@@ -543,7 +592,10 @@ public final class CommunityHub {
                         existing.routePinIds(),
                         publishedAt,
                         0,
-                        now
+                        now,
+                        existing.huntMode(),
+                        existing.sequentialClues(),
+                        existing.clues()
                     ));
                     return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
                 }
@@ -570,7 +622,10 @@ public final class CommunityHub {
                         existing.routePinIds(),
                         existing.publishedAt(),
                         now,
-                        now
+                        now,
+                        existing.huntMode(),
+                        existing.sequentialClues(),
+                        existing.clues()
                     ));
                     return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
                 }
@@ -817,17 +872,28 @@ public final class CommunityHub {
         obj.addProperty("targetType", event.targetType());
         obj.addProperty("areaPinId", event.areaPinId());
         JsonArray routePinIds = new JsonArray();
-        for (String id : event.routePinIds()) {
-            routePinIds.add(id);
+        if (event.routePinIds() != null) {
+            for (String id : event.routePinIds()) {
+                routePinIds.add(id);
+            }
         }
         obj.add("routePinIds", routePinIds);
+        obj.addProperty("huntMode", event.huntMode());
+        obj.addProperty("sequentialClues", event.sequentialClues());
+        JsonArray clues = new JsonArray();
+        if (event.clues() != null) {
+            for (String clue : event.clues()) {
+                clues.add(clue == null ? "" : clue);
+            }
+        }
+        obj.add("clues", clues);
         obj.addProperty("publishedAt", event.publishedAt());
         obj.addProperty("cancelledAt", event.cancelledAt());
         obj.addProperty("updatedAt", event.updatedAt());
         return obj;
     }
 
-    private static JsonObject toApiJson(
+    private static JsonObject toAdminEventJson(
         MapEvent event,
         long now,
         Map<String, PinInfo> pinIndex,
@@ -839,6 +905,74 @@ public final class CommunityHub {
         obj.addProperty("enrolledCount", counts[0]);
         obj.addProperty("completedCount", counts[1]);
         return obj;
+    }
+
+    private static JsonObject toPublicEventJson(
+        MapEvent event,
+        long now,
+        Map<String, PinInfo> pinIndex,
+        int[] counts
+    ) {
+        if (!event.huntMode()) {
+            JsonObject obj = toStorageJson(event);
+            obj.addProperty("status", statusOf(event, now));
+            obj.add("destination", destinationOf(event, pinIndex));
+            obj.addProperty("enrolledCount", counts[0]);
+            obj.addProperty("completedCount", counts[1]);
+            return obj;
+        }
+
+        JsonObject obj = toStorageJson(event);
+        obj.addProperty("status", statusOf(event, now));
+        List<String> routeIds = event.routePinIds() == null ? List.of() : event.routePinIds();
+        List<String> eventClues = event.clues() == null ? List.of() : event.clues();
+        String firstClue = firstClue(eventClues);
+
+        // Spoiler-free public payload: hide all checkpoint IDs and future clues.
+        obj.add("routePinIds", new JsonArray());
+        obj.addProperty("huntMode", true);
+        obj.addProperty("sequentialClues", event.sequentialClues());
+        obj.addProperty("stageCount", routeIds.size());
+        obj.addProperty("firstClue", firstClue);
+        JsonArray publicClues = new JsonArray();
+        if (!event.sequentialClues()) {
+            for (String clue : eventClues) {
+                publicClues.add(clue == null ? "" : clue);
+            }
+        }
+        obj.add("clues", publicClues);
+        obj.add("destination", huntDestination(event, pinIndex));
+        obj.addProperty("enrolledCount", counts[0]);
+        obj.addProperty("completedCount", counts[1]);
+        return obj;
+    }
+
+    private static String firstClue(List<String> clues) {
+        if (clues == null || clues.isEmpty()) {
+            return "";
+        }
+        String clue = clues.get(0);
+        return clue == null ? "" : clue;
+    }
+
+    private static JsonObject huntDestination(MapEvent event, Map<String, PinInfo> pinIndex) {
+        List<String> routeIds = event.routePinIds() == null ? List.of() : event.routePinIds();
+        int stopCount = routeIds.size();
+        int missingStops = 0;
+        for (String id : routeIds) {
+            PinInfo pin = id == null ? null : pinIndex.get(id);
+            if (pin == null) {
+                missingStops++;
+            }
+        }
+        List<String> eventClues = event.clues() == null ? List.of() : event.clues();
+        JsonObject dest = new JsonObject();
+        dest.addProperty("type", "hunt");
+        dest.addProperty("available", missingStops < stopCount);
+        dest.addProperty("stageCount", stopCount);
+        dest.addProperty("sequentialClues", event.sequentialClues());
+        dest.addProperty("firstClue", firstClue(eventClues));
+        return dest;
     }
 
     private static int[] countsFor(TourProgressStore tourProgress, String eventId) {
@@ -1084,6 +1218,12 @@ public final class CommunityHub {
                 );
             }
         }
+        boolean huntMode = parseOptionalBoolean(obj, "huntMode", false);
+        boolean sequentialClues = parseOptionalBoolean(obj, "sequentialClues", true);
+        List<String> clues = parseCluesForLoad(obj);
+        if (huntMode && !"route".equals(targetType)) {
+            throw new IOException("huntMode is only allowed for route events");
+        }
         long publishedAt = requireEpochMillis(obj, "publishedAt");
         long cancelledAt = requireEpochMillis(obj, "cancelledAt");
         long updatedAt = requireEpochMillis(obj, "updatedAt");
@@ -1098,8 +1238,97 @@ public final class CommunityHub {
             routePinIds,
             publishedAt,
             cancelledAt,
-            updatedAt
+            updatedAt,
+            huntMode,
+            sequentialClues,
+            clues
         );
+    }
+
+    private static List<String> parseCluesForLoad(JsonObject obj) throws IOException {
+        JsonElement el = obj.get("clues");
+        if (el == null || el.isJsonNull()) {
+            return List.of();
+        }
+        if (!el.isJsonArray()) {
+            throw new IOException("Field 'clues' must be an array of strings");
+        }
+        JsonArray array = el.getAsJsonArray();
+        if (array.size() > MAX_ROUTE_STOPS) {
+            throw new IOException("Too many clues");
+        }
+        List<String> clues = new ArrayList<>();
+        for (JsonElement entry : array) {
+            if (entry == null || !entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString()) {
+                throw new IOException("Clues must be strings");
+            }
+            String clue = entry.getAsString().trim();
+            if (clue.length() > MAX_CLUE_LENGTH) {
+                throw new IOException("Clue exceeds maximum length");
+            }
+            clues.add(clue);
+        }
+        return List.copyOf(clues);
+    }
+
+    private static boolean optionalBoolean(
+        JsonObject obj,
+        String key,
+        boolean defaultValue
+    ) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+            return defaultValue;
+        }
+        JsonElement el = obj.get(key);
+        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) {
+            throw new IllegalArgumentException("Field '" + key + "' must be a boolean");
+        }
+        return el.getAsBoolean();
+    }
+
+    private static boolean parseOptionalBoolean(
+        JsonObject obj,
+        String key,
+        boolean defaultValue
+    ) throws IOException {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+            return defaultValue;
+        }
+        JsonElement el = obj.get(key);
+        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) {
+            throw new IOException("Field '" + key + "' must be a boolean");
+        }
+        return el.getAsBoolean();
+    }
+
+    private static List<String> validateClues(JsonObject body) {
+        JsonElement el = body.get("clues");
+        if (el == null || el.isJsonNull()) {
+            return List.of();
+        }
+        if (!el.isJsonArray()) {
+            throw new IllegalArgumentException("Field 'clues' must be an array of strings");
+        }
+        JsonArray array = el.getAsJsonArray();
+        if (array.size() > MAX_ROUTE_STOPS) {
+            throw new IllegalArgumentException(
+                "At most " + MAX_ROUTE_STOPS + " clues are allowed"
+            );
+        }
+        List<String> clues = new ArrayList<>();
+        for (JsonElement entry : array) {
+            if (entry == null || !entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString()) {
+                throw new IllegalArgumentException("Clues must be strings");
+            }
+            String clue = entry.getAsString().trim();
+            if (clue.length() > MAX_CLUE_LENGTH) {
+                throw new IllegalArgumentException(
+                    "Clues must be at most " + MAX_CLUE_LENGTH + " characters"
+                );
+            }
+            clues.add(clue);
+        }
+        return List.copyOf(clues);
     }
 
     private static List<String> parseRoutePinIds(JsonObject obj) throws IOException {
