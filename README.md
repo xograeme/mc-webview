@@ -19,6 +19,12 @@ These screenshots use the built-in demo with simulated players and server metric
 | **24-hour performance history** | **Experiments** |
 | [![Six performance charts with a gap in sampling and the loaded-chunk heatmap](docs/screenshots/performance.png)](docs/screenshots/performance.png) | [![Extended history and tick budget switches with the admin change log](docs/screenshots/experiments.png)](docs/screenshots/experiments.png) |
 
+## Tours, check-ins & Holiday Snow in v2.0.3
+
+Players can join published map events in-game using `/tour list`, `/tour join <event>`, `/tour status [event]`, and `/tour leave <event>`. Walking into an enrolled event's named area or route stops automatically checks off stops across dimensions and persists progress to `<world>/mcwebview-tour-progress.json`. Individual progress stays private by default: public `/api/community` shows only aggregate enrolled and completed counts, while operators can inspect participant checklists under **Server Ops → Community → View progress**.
+
+The live map also includes a **Snow** toggle inside **Layers** for world-anchored falling holiday snowflakes on the map canvas (persisted in browser storage, included in shared atlas links, and frozen as static flakes when `prefers-reduced-motion: reduce` is active), plus an operator **Holiday Mode** toggle in **Server Ops → Overview** that switches the live map to the festive winter glass theme (snowcaps, evergreen garland, pine/crimson/gold controls, Santa hats on sidebar avatars, festive gold compass, and automatic world-anchored snowfall).
+
 ## Map events in v2.0.2
 
 Schedule events in **Server Ops → Community** against an existing named area or an ordered atlas route (2–20 stops). Events start as private drafts until published, and support rescheduling, cancellation, and two-step deletion. Published events appear in the public map's **Community** panel (when Community is enabled) with localized start/end times and time zone abbreviation, status (`Scheduled`, `Live now`, `Ended`, `Cancelled`), destination summary, **View on map** (focusing the area or loading the route read-only), and **Copy link** (`/?event=<id>`). Cancelled events remain visible publicly so shared links reflect updates.
@@ -293,7 +299,7 @@ Requires **Java 21+**.
 .\gradlew.bat build
 ```
 
-The compiled mod JAR is output to `build/libs/mc-webview-2.0.2.jar`.
+The compiled mod JAR is output to `build/libs/mc-webview-2.0.3.jar`.
 
 ---
 

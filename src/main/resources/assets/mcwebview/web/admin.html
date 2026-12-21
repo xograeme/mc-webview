@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.0.2</span>
+          <span class="version-badge">v2.0.3</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -155,6 +155,14 @@
           <p>Send a test message to the configured Discord channel.</p>
           <button id="testDiscordBtn" class="action-btn" type="button">Send Test Embed</button>
           <div id="discordFeedback" class="ops-feedback" role="status"></div>
+        </article>
+        <article class="ops-card">
+          <div class="ops-card-head">
+            <h2 class="ops-card-title">Holiday Mode</h2>
+            <button id="holidayModeToggle" class="ops-switch" type="button" role="switch" aria-label="Holiday mode theme" aria-checked="false" disabled>Off</button>
+          </div>
+          <p>Switch the live map to the festive winter glass theme with snowcaps, garland accents, and world-anchored snowfall.</p>
+          <div id="holidayModeFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
         </article>
       </section>
 

@@ -488,6 +488,8 @@
 
   // Community panel (operator announcements and featured atlas collections)
   const communityEnabledToggle = el("communityEnabledToggle");
+  const holidayModeToggle = el("holidayModeToggle");
+  const holidayModeFeedback = el("holidayModeFeedback");
   const communityStatus = el("communityStatus");
   const communityFeedback = el("communityFeedback");
   const communityForm = el("communityForm");
@@ -566,12 +568,17 @@
   let communityDeleteConfirmKey = null;
   let communityDeleteConfirmTimer = null;
   let demoCommunity = null;
+  let demoTourProgress = null;
   let eventEditingKey = null;
   let eventEditingId = null;
   let eventRouteStopIds = [];
   let eventListSignature = "";
   let eventDeleteConfirmKey = null;
   let eventDeleteConfirmTimer = null;
+  let eventProgressOpen = new Set();
+  let eventProgressCache = new Map();
+  let eventProgressRequests = new Map();
+  let eventProgressRevision = 0;
   let eventTimeFormatter = null;
 
   function setCommunityFeedback(element, message, isError) {
@@ -644,6 +651,10 @@
       const number = Number(value);
       return Number.isFinite(number) ? number : 0;
     };
+    const toCount = value => {
+      const number = Number(value);
+      return Number.isFinite(number) && number > 0 ? Math.trunc(number) : 0;
+    };
     const announcements = Array.isArray(raw?.announcements) ? raw.announcements
       .filter(item => item && item.id !== null && item.id !== undefined)
       .map(item => ({
@@ -696,19 +707,72 @@
         publishedAt: toTime(item.publishedAt),
         cancelledAt: toTime(item.cancelledAt),
         updatedAt: toTime(item.updatedAt),
+        enrolledCount: toCount(item.enrolledCount),
+        completedCount: toCount(item.completedCount),
         destination: normalizeEventDestination(item.destination),
       })) : [];
     events.sort((left, right) => (right.startsAt - left.startsAt) || (right.updatedAt - left.updatedAt));
     const featuredCollectionIds = Array.isArray(raw?.featuredCollectionIds)
       ? raw.featuredCollectionIds.filter(id => id !== null && id !== undefined)
       : [];
-    return { enabled: Boolean(raw?.enabled), announcements, featuredCollectionIds, collections, events, areas, places };
+    return {
+      enabled: Boolean(raw?.enabled),
+      holidayMode: Boolean(raw?.holidayMode),
+      announcements,
+      featuredCollectionIds,
+      collections,
+      events,
+      areas,
+      places,
+    };
+  }
+
+  function normalizeTourProgress(raw, eventId) {
+    const toText = value => typeof value === "string" ? value : String(value ?? "");
+    const toNumber = value => {
+      const number = Number(value);
+      return Number.isFinite(number) ? number : 0;
+    };
+    const toCount = value => {
+      const number = Number(value);
+      return Number.isFinite(number) && number > 0 ? Math.trunc(number) : 0;
+    };
+    const participants = Array.isArray(raw?.participants) ? raw.participants
+      .filter(item => item && typeof item === "object")
+      .map(item => {
+        const checkIns = Array.isArray(item.checkIns) ? item.checkIns
+          .filter(checkIn => checkIn && typeof checkIn === "object")
+          .map(checkIn => ({
+            pinId: toText(checkIn.pinId),
+            pinName: toText(checkIn.pinName),
+            checkedInAt: toNumber(checkIn.checkedInAt),
+          })) : [];
+        const hasCheckedInCount = item.checkedInCount !== undefined && item.checkedInCount !== null
+          && Number.isFinite(Number(item.checkedInCount));
+        return {
+          playerUuid: toText(item.playerUuid),
+          playerName: toText(item.playerName),
+          enrolledAt: toNumber(item.enrolledAt),
+          completedAt: toNumber(item.completedAt),
+          checkedInCount: hasCheckedInCount ? toCount(item.checkedInCount) : checkIns.length,
+          totalStops: toCount(item.totalStops),
+          checkIns,
+        };
+      }) : [];
+    return {
+      eventId: toText(raw?.eventId) || String(eventId),
+      enrolledCount: toCount(raw?.enrolledCount),
+      completedCount: toCount(raw?.completedCount),
+      totalStops: toCount(raw?.totalStops),
+      participants,
+    };
   }
 
   function createDemoCommunity() {
     const now = Date.now();
     return {
       enabled: false,
+      holidayMode: false,
       announcements: [
         {
           id: "demo-announcement-welcome",
@@ -738,6 +802,8 @@
           publishedAt: now - 86400000,
           cancelledAt: 0,
           updatedAt: now - 1800000,
+          enrolledCount: 2,
+          completedCount: 1,
         },
         {
           id: "demo-event-nether-tour",
@@ -751,6 +817,8 @@
           publishedAt: 0,
           cancelledAt: 0,
           updatedAt: now - 3600000,
+          enrolledCount: 0,
+          completedCount: 0,
         },
       ],
       areas: [
@@ -777,6 +845,57 @@
     return demoCommunity;
   }
 
+  function createDemoTourProgress(now) {
+    return {
+      "demo-event-build-jam": {
+        eventId: "demo-event-build-jam",
+        enrolledCount: 2,
+        completedCount: 1,
+        totalStops: 1,
+        participants: [
+          {
+            playerUuid: "00000000-0000-0000-0000-000000000001",
+            playerName: "Alex",
+            enrolledAt: now - 1500000,
+            completedAt: now - 900000,
+            checkedInCount: 1,
+            totalStops: 1,
+            checkIns: [
+              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 900000 },
+            ],
+          },
+          {
+            playerUuid: "00000000-0000-0000-0000-000000000002",
+            playerName: "Steve",
+            enrolledAt: now - 1200000,
+            completedAt: 0,
+            checkedInCount: 0,
+            totalStops: 1,
+            checkIns: [],
+          },
+        ],
+      },
+    };
+  }
+
+  function ensureDemoTourProgress() {
+    if (!demoTourProgress) demoTourProgress = createDemoTourProgress(Date.now());
+    return demoTourProgress;
+  }
+
+  function demoEventTourProgress(eventId) {
+    const key = String(eventId);
+    const raw = ensureDemoTourProgress()[key];
+    if (raw) return normalizeTourProgress(raw, key);
+    const event = (ensureDemoCommunity().events || []).find(item => String(item.id) === key);
+    let totalStops = 0;
+    if (event) {
+      if (event.targetType === "route") totalStops = Array.isArray(event.routePinIds) ? event.routePinIds.length : 0;
+      else if (event.areaPinId) totalStops = 1;
+    }
+    return { eventId: key, enrolledCount: 0, completedCount: 0, totalStops, participants: [] };
+  }
+
   function demoCommunityAction(action) {
     const data = ensureDemoCommunity();
     const now = Date.now();
@@ -784,6 +903,8 @@
     const events = data.events || (data.events = []);
     if (action.action === "setEnabled") {
       data.enabled = Boolean(action.enabled);
+    } else if (action.action === "setHolidayMode") {
+      data.holidayMode = Boolean(action.enabled);
     } else if (action.action === "setFeatured") {
       if (!Array.isArray(action.collectionIds) || action.collectionIds.length > COMMUNITY_MAX_FEATURED) {
         throw new Error(`Choose up to ${COMMUNITY_MAX_FEATURED} featured collections.`);
@@ -1163,12 +1284,21 @@
     return communityData.announcements.find(item => String(item.id) === String(key)) || null;
   }
 
+  function renderHolidayModeControl(data) {
+    const loaded = Boolean(data);
+    const holidayMode = loaded && Boolean(data.holidayMode);
+    holidayModeToggle.disabled = !loaded || communityBusy;
+    holidayModeToggle.textContent = holidayMode ? "On" : "Off";
+    holidayModeToggle.setAttribute("aria-checked", String(holidayMode));
+  }
+
   function renderCommunityControls(data) {
     const loaded = Boolean(data);
     communityEnabledToggle.disabled = !loaded || communityBusy;
     const enabled = Boolean(data?.enabled);
     communityEnabledToggle.textContent = enabled ? "On" : "Off";
     communityEnabledToggle.setAttribute("aria-checked", String(enabled));
+    renderHolidayModeControl(data);
     clearCommunityLoadError();
     communityStatus.textContent = loaded
       ? enabled
@@ -1439,6 +1569,160 @@
     eventTitle.focus();
   }
 
+  function setEventProgressCache(key, entry) {
+    eventProgressCache.set(key, entry);
+    eventProgressRevision += 1;
+  }
+
+  function abortEventProgressRequest(key) {
+    const controller = eventProgressRequests.get(key);
+    if (controller) {
+      controller.abort();
+      eventProgressRequests.delete(key);
+    }
+  }
+
+  async function loadEventProgress(key) {
+    const record = (communityData?.events || []).find(item => String(item.id) === String(key));
+    if (!record) return;
+    if (state.demoMode) {
+      setEventProgressCache(key, { status: "loaded", data: demoEventTourProgress(key), error: "" });
+      if (communityData) renderCommunityEvents(communityData);
+      return;
+    }
+    abortEventProgressRequest(key);
+    const session = state.session;
+    const controller = new AbortController();
+    eventProgressRequests.set(key, controller);
+    setEventProgressCache(key, { status: "loading", data: null, error: "" });
+    if (communityData) renderCommunityEvents(communityData);
+    let entry = null;
+    try {
+      const response = await adminFetch(`/api/admin/tour-progress?eventId=${encodeURIComponent(key)}`, {
+        signal: controller.signal,
+      });
+      const body = await response.json().catch(() => ({}));
+      if (session !== state.session || eventProgressRequests.get(key) !== controller) return;
+      eventProgressRequests.delete(key);
+      if (!response.ok) {
+        throw new Error(body.error || `Could not load tour progress (HTTP ${response.status}).`);
+      }
+      entry = { status: "loaded", data: normalizeTourProgress(body, key), error: "" };
+    } catch (error) {
+      if (session !== state.session || eventProgressRequests.get(key) !== controller) return;
+      eventProgressRequests.delete(key);
+      if (error?.name === "AbortError") return;
+      const message = error instanceof TypeError
+        ? "Network error. Could not load tour progress."
+        : (error?.message || "Could not load tour progress.");
+      entry = { status: "error", data: null, error: message };
+    }
+    if (!entry) return;
+    setEventProgressCache(key, entry);
+    if (communityData && state.session === session && eventProgressOpen.has(key)) {
+      renderCommunityEvents(communityData);
+    }
+  }
+
+  function toggleEventProgress(key) {
+    if (eventProgressOpen.has(key)) {
+      eventProgressOpen.delete(key);
+      eventProgressRevision += 1;
+      if (communityData) renderCommunityEvents(communityData);
+      return;
+    }
+    eventProgressOpen.add(key);
+    eventProgressRevision += 1;
+    loadEventProgress(key);
+  }
+
+  function buildEventProgressPanel(key, displayTitle) {
+    const panel = document.createElement("div");
+    panel.dataset.eventProgressPanel = key;
+    panel.setAttribute("role", "region");
+    panel.setAttribute("aria-label", `Tour progress for ${displayTitle}`);
+    panel.style.flexBasis = "100%";
+    panel.style.width = "100%";
+    panel.style.borderTop = "1px solid var(--border)";
+    panel.style.paddingTop = "8px";
+    panel.style.display = "flex";
+    panel.style.flexDirection = "column";
+    panel.style.gap = "6px";
+
+    const cache = eventProgressCache.get(key);
+    if (!cache || cache.status === "loading") {
+      const loading = document.createElement("div");
+      loading.className = "meta-subtle";
+      loading.textContent = "Loading tour progress…";
+      panel.append(loading);
+      return panel;
+    }
+    if (cache.status === "error") {
+      const errorEl = document.createElement("div");
+      errorEl.className = "ops-feedback error";
+      errorEl.textContent = cache.error || "Could not load tour progress.";
+      panel.append(errorEl);
+      return panel;
+    }
+    const data = cache.data;
+    const summary = document.createElement("div");
+    summary.textContent = `${data.enrolledCount} enrolled · ${data.completedCount} completed · ${data.totalStops} stop${data.totalStops === 1 ? "" : "s"}`;
+    summary.style.fontWeight = "600";
+    panel.append(summary);
+    if (!data.participants.length) {
+      const empty = document.createElement("div");
+      empty.className = "meta-subtle";
+      empty.textContent = "No players enrolled yet.";
+      panel.append(empty);
+      return panel;
+    }
+    const list = document.createElement("ul");
+    list.style.listStyle = "none";
+    list.style.margin = "0";
+    list.style.padding = "0";
+    list.style.display = "flex";
+    list.style.flexDirection = "column";
+    list.style.gap = "8px";
+    for (const participant of data.participants) {
+      const row = document.createElement("li");
+      row.style.display = "flex";
+      row.style.flexDirection = "column";
+      row.style.alignItems = "flex-start";
+      row.style.justifyContent = "flex-start";
+      row.style.gap = "2px";
+      row.style.borderTop = "none";
+      row.style.padding = "0";
+      const head = document.createElement("div");
+      head.style.display = "flex";
+      head.style.flexWrap = "wrap";
+      head.style.alignItems = "center";
+      head.style.gap = "6px";
+      const nameEl = document.createElement("strong");
+      nameEl.textContent = participant.playerName || "Unknown player";
+      const completed = participant.completedAt > 0;
+      const badge = document.createElement("span");
+      badge.className = "version-badge";
+      badge.textContent = completed ? "Completed" : "In progress";
+      badge.style.color = completed ? "#4ade80" : "#93c5fd";
+      badge.style.whiteSpace = "nowrap";
+      head.append(nameEl, badge);
+      const countEl = document.createElement("div");
+      countEl.textContent = `${participant.checkedInCount} / ${participant.totalStops} stops`;
+      const stopsEl = document.createElement("div");
+      const names = participant.checkIns.map(checkIn => checkIn.pinName || checkIn.pinId || "Unknown stop");
+      if (names.length) {
+        stopsEl.textContent = "Checked in: " + names.join(", ");
+      } else {
+        stopsEl.className = "meta-subtle";
+        stopsEl.textContent = "No check-ins yet.";
+      }
+      row.append(head, countEl, stopsEl);
+      list.append(row);
+    }
+    panel.append(list);
+    return panel;
+  }
+
   function renderCommunityEvents(data) {
     const now = Date.now();
     const rowsData = (data.events || []).map(item => {
@@ -1449,10 +1733,13 @@
     const signature = JSON.stringify([
       communityBusy,
       eventDeleteConfirmKey || "",
+      eventProgressRevision,
+      [...eventProgressOpen].sort(),
       rowsData.map(({ item, key, status, destination }) => [
         key, item.title, item.description, item.startsAt, item.endsAt,
         item.targetType, item.areaPinId, item.routePinIds, item.publishedAt,
-        item.cancelledAt, item.updatedAt, status, destination,
+        item.cancelledAt, item.updatedAt, item.enrolledCount, item.completedCount,
+        status, destination,
       ]),
     ]);
     if (signature === eventListSignature) return;
@@ -1465,6 +1752,7 @@
 
     const rows = rowsData.map(({ item, key, status, destination }) => {
       const row = document.createElement("li");
+      const published = item.publishedAt > 0;
       const detail = document.createElement("div");
       detail.style.flex = "1 1 280px";
       detail.style.minWidth = "0";
@@ -1498,6 +1786,12 @@
       if (eventDestinationHasIssue(destination)) destinationEl.style.color = "#fbbf24";
 
       detail.append(heading, timeEl, destinationEl);
+      if (published) {
+        const countsEl = document.createElement("span");
+        countsEl.textContent = `${item.enrolledCount} enrolled · ${item.completedCount} completed`;
+        countsEl.dataset.eventCounts = key;
+        detail.append(countsEl);
+      }
       if (item.description) {
         const descriptionEl = document.createElement("span");
         descriptionEl.style.display = "block";
@@ -1519,7 +1813,6 @@
         button.setAttribute("aria-label", ariaLabel);
         actions.append(button);
       };
-      const published = item.publishedAt > 0;
       const cancelled = item.cancelledAt > 0;
       if (published && !cancelled) {
         addAction("edit", "Reschedule", "action-btn", `Reschedule event ${displayTitle}`);
@@ -1534,11 +1827,21 @@
       if (published && !cancelled) {
         addAction("cancel", "Cancel", "action-btn", `Cancel event ${displayTitle}`);
       }
+      if (published) {
+        const open = eventProgressOpen.has(key);
+        addAction("progress", open ? "Hide progress" : "View progress", "action-btn",
+          `${open ? "Hide" : "View"} tour progress for event ${displayTitle}`);
+        const progressBtn = actions.lastElementChild;
+        if (progressBtn) progressBtn.setAttribute("aria-expanded", String(open));
+      }
       addAction("copy", "Copy link", "action-btn", `Copy link for event ${displayTitle}`);
       const confirming = eventDeleteConfirmKey === key;
       addAction("delete", confirming ? "Confirm delete" : "Delete", confirming ? "action-btn danger confirming" : "action-btn danger",
         confirming ? `Confirm delete event ${displayTitle}` : `Delete event ${displayTitle}`);
       row.append(detail, actions);
+      if (published && eventProgressOpen.has(key)) {
+        row.append(buildEventProgressPanel(key, displayTitle));
+      }
       return row;
     });
     if (!rows.length) {
@@ -1647,6 +1950,21 @@
 
   function applyCommunityAdminData(data) {
     communityData = data;
+    for (const key of [...eventProgressOpen]) {
+      const record = data.events.find(item => String(item.id) === key);
+      if (!record || !(record.publishedAt > 0)) {
+        eventProgressOpen.delete(key);
+        eventProgressCache.delete(key);
+        abortEventProgressRequest(key);
+      }
+    }
+    for (const key of [...eventProgressCache.keys()]) {
+      if (!data.events.some(item => String(item.id) === key)) {
+        eventProgressCache.delete(key);
+        abortEventProgressRequest(key);
+      }
+    }
+    eventProgressRevision += 1;
     if (communityDeleteConfirmKey && !data.announcements.some(item => String(item.id) === communityDeleteConfirmKey)) {
       clearCommunityDeleteConfirm();
     }
@@ -1684,6 +2002,7 @@
       renderFeaturedCollections(communityData);
     } else {
       communityEnabledToggle.disabled = true;
+      renderHolidayModeControl(null);
       communityFeaturedSave.disabled = true;
     }
     syncCommunityFormControls();
@@ -1765,7 +2084,7 @@
   }
 
   async function refreshCommunityAdmin() {
-    if (state.view !== "community" || communityRequest || communityBusy || !state.unlocked) return;
+    if (communityRequest || communityBusy || !state.unlocked) return;
     if (state.demoMode) {
       applyCommunityAdminData(normalizeCommunityData(ensureDemoCommunity()));
       return;
@@ -1787,7 +2106,7 @@
       if (!response.ok) {
         throw new Error(body.error || `Could not load community settings (HTTP ${response.status}).`);
       }
-      if (state.view !== "community" || state.demoMode) return;
+      if (state.demoMode) return;
       applyCommunityAdminData(normalizeCommunityData(body));
     } catch (error) {
       if (communityRequest !== request || session !== state.session) return;
@@ -1833,6 +2152,12 @@
     eventEditingId = null;
     eventRouteStopIds = [];
     demoCommunity = null;
+    demoTourProgress = null;
+    for (const controller of eventProgressRequests.values()) controller.abort();
+    eventProgressRequests.clear();
+    eventProgressOpen = new Set();
+    eventProgressCache = new Map();
+    eventProgressRevision = 0;
     resetCommunityForm();
     resetEventForm();
     setCommunityFeedback(communityFeedback, "", false);
@@ -1857,6 +2182,8 @@
     communityEnabledToggle.disabled = true;
     communityEnabledToggle.textContent = "Off";
     communityEnabledToggle.setAttribute("aria-checked", "false");
+    renderHolidayModeControl(null);
+    setCommunityFeedback(holidayModeFeedback, "", false);
     communityFeaturedSave.disabled = true;
     clearCommunityLoadError();
     communityStatus.textContent = "Loading community settings…";
@@ -1869,6 +2196,16 @@
       { action: "setEnabled", enabled: next },
       next ? "Public Community panel enabled." : "Public Community panel disabled. Saved data remains private.",
       communityFeedback
+    );
+  });
+
+  holidayModeToggle.addEventListener("click", async () => {
+    if (!communityData || communityBusy) return;
+    const next = !communityData.holidayMode;
+    await performCommunityAction(
+      { action: "setHolidayMode", enabled: next },
+      next ? "Holiday Mode enabled." : "Holiday Mode disabled.",
+      holidayModeFeedback
     );
   });
 
@@ -2191,6 +2528,11 @@
     const record = findCommunityEvent(key);
     if (!record) {
       setCommunityFeedback(eventListFeedback, "That map event no longer exists.", true);
+      return;
+    }
+    if (action === "progress") {
+      clearEventDeleteConfirm();
+      toggleEventProgress(key);
       return;
     }
     if (action === "copy") {

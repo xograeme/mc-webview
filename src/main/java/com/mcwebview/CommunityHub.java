@@ -93,6 +93,7 @@ public final class CommunityHub {
 
     private record State(
         boolean enabled,
+        boolean holidayMode,
         List<Announcement> announcements,
         List<String> featuredCollectionIds,
         List<MapEvent> events
@@ -133,17 +134,27 @@ public final class CommunityHub {
     }
 
     private static State emptyState() {
-        return new State(false, List.of(), List.of(), List.of());
+        return new State(false, false, List.of(), List.of(), List.of());
     }
 
     public JsonObject publicJson(long now, List<CollectionInfo> collections) {
-        return publicJson(now, collections, List.of());
+        return publicJson(now, collections, List.of(), null);
     }
 
     public JsonObject publicJson(long now, List<CollectionInfo> collections, List<PinInfo> pins) {
+        return publicJson(now, collections, pins, null);
+    }
+
+    public JsonObject publicJson(
+        long now,
+        List<CollectionInfo> collections,
+        List<PinInfo> pins,
+        TourProgressStore tourProgress
+    ) {
         State state = current;
         JsonObject result = new JsonObject();
         result.addProperty("enabled", state.enabled());
+        result.addProperty("holidayMode", state.holidayMode());
         JsonArray announcements = new JsonArray();
         JsonArray featured = new JsonArray();
         JsonArray events = new JsonArray();
@@ -192,7 +203,7 @@ public final class CommunityHub {
             }
             published.sort(publicEventComparator(now));
             for (MapEvent event : published) {
-                events.add(toApiJson(event, now, pinIndex));
+                events.add(toApiJson(event, now, pinIndex, countsFor(tourProgress, event.id())));
             }
         }
 
@@ -203,16 +214,25 @@ public final class CommunityHub {
     }
 
     public JsonObject adminJson(List<CollectionInfo> collections) {
-        return adminJson(collections, List.of());
+        return adminJson(collections, List.of(), null);
     }
 
     public JsonObject adminJson(List<CollectionInfo> collections, List<PinInfo> pins) {
+        return adminJson(collections, pins, null);
+    }
+
+    public JsonObject adminJson(
+        List<CollectionInfo> collections,
+        List<PinInfo> pins,
+        TourProgressStore tourProgress
+    ) {
         State state = current;
         List<CollectionInfo> safeCollections = collections == null ? List.of() : collections;
         List<PinInfo> safePins = pins == null ? List.of() : pins;
 
         JsonObject result = new JsonObject();
         result.addProperty("enabled", state.enabled());
+        result.addProperty("holidayMode", state.holidayMode());
 
         List<Announcement> sorted = new ArrayList<>(state.announcements());
         sorted.sort(Comparator.comparingLong(Announcement::publishedAt).reversed());
@@ -250,9 +270,10 @@ public final class CommunityHub {
         List<MapEvent> eventList = new ArrayList<>(state.events());
         eventList.sort(Comparator.comparingLong(MapEvent::startsAt).reversed()
             .thenComparing(Comparator.comparingLong(MapEvent::updatedAt).reversed()));
+        long now = System.currentTimeMillis();
         JsonArray events = new JsonArray();
         for (MapEvent event : eventList) {
-            events.add(toApiJson(event, System.currentTimeMillis(), pinIndex));
+            events.add(toApiJson(event, now, pinIndex, countsFor(tourProgress, event.id())));
         }
         result.add("events", events);
 
@@ -312,14 +333,21 @@ public final class CommunityHub {
                     if (enabled == state.enabled()) {
                         return adminJson(safeCollections, safePins);
                     }
-                    return commit(new State(enabled, state.announcements(), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                    return commit(new State(enabled, state.holidayMode(), state.announcements(), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                }
+                case "setHolidayMode": {
+                    boolean enabled = requireBoolean(body, "enabled");
+                    if (enabled == state.holidayMode()) {
+                        return adminJson(safeCollections, safePins);
+                    }
+                    return commit(new State(state.enabled(), enabled, state.announcements(), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
                 }
                 case "setFeatured": {
                     List<String> requested = parseCollectionIds(body, safeCollections);
                     if (requested.equals(state.featuredCollectionIds())) {
                         return adminJson(safeCollections, safePins);
                     }
-                    return commit(new State(state.enabled(), state.announcements(), requested, state.events()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), requested, state.events()), safeCollections, safePins);
                 }
                 case "save": {
                     String id = optionalString(body, "id");
@@ -367,7 +395,7 @@ public final class CommunityHub {
                             expiresAt
                         ));
                     }
-                    return commit(new State(state.enabled(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
                 }
                 case "publish": {
                     String id = requireId(body);
@@ -390,7 +418,7 @@ public final class CommunityHub {
                         now,
                         existing.expiresAt()
                     ));
-                    return commit(new State(state.enabled(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
                 }
                 case "expire": {
                     String id = requireId(body);
@@ -411,7 +439,7 @@ public final class CommunityHub {
                         existing.publishedAt(),
                         now
                     ));
-                    return commit(new State(state.enabled(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
                 }
                 case "delete": {
                     String id = requireId(body);
@@ -421,7 +449,7 @@ public final class CommunityHub {
                         throw new IllegalArgumentException("Announcement not found: " + id);
                     }
                     next.remove(index);
-                    return commit(new State(state.enabled(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
                 }
                 case "saveEvent": {
                     String id = optionalString(body, "id");
@@ -492,7 +520,7 @@ public final class CommunityHub {
                             now
                         ));
                     }
-                    return commit(new State(state.enabled(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
                 }
                 case "publishEvent": {
                     String id = requireId(body);
@@ -517,7 +545,7 @@ public final class CommunityHub {
                         0,
                         now
                     ));
-                    return commit(new State(state.enabled(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
                 }
                 case "cancelEvent": {
                     String id = requireId(body);
@@ -544,7 +572,7 @@ public final class CommunityHub {
                         now,
                         now
                     ));
-                    return commit(new State(state.enabled(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
                 }
                 case "deleteEvent": {
                     String id = requireId(body);
@@ -554,7 +582,7 @@ public final class CommunityHub {
                         throw new IllegalArgumentException("Event not found: " + id);
                     }
                     next.remove(index);
-                    return commit(new State(state.enabled(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
                 }
                 default:
                     throw new IllegalArgumentException("Unknown community action: " + action);
@@ -617,6 +645,15 @@ public final class CommunityHub {
                     throw new IOException("Field 'enabled' must be a boolean");
                 }
                 enabled = enabledEl.getAsBoolean();
+            }
+
+            boolean holidayMode = false;
+            JsonElement holidayModeEl = root.get("holidayMode");
+            if (holidayModeEl != null) {
+                if (!holidayModeEl.isJsonPrimitive() || !holidayModeEl.getAsJsonPrimitive().isBoolean()) {
+                    throw new IOException("Field 'holidayMode' must be a boolean");
+                }
+                holidayMode = holidayModeEl.getAsBoolean();
             }
 
             List<Announcement> announcements = new ArrayList<>();
@@ -697,6 +734,7 @@ public final class CommunityHub {
 
             current = new State(
                 enabled,
+                holidayMode,
                 List.copyOf(announcements),
                 List.copyOf(featuredCollectionIds),
                 List.copyOf(events)
@@ -750,6 +788,7 @@ public final class CommunityHub {
     private static JsonObject toStorageJson(State state) {
         JsonObject root = new JsonObject();
         root.addProperty("enabled", state.enabled());
+        root.addProperty("holidayMode", state.holidayMode());
         JsonArray announcements = new JsonArray();
         for (Announcement announcement : state.announcements()) {
             announcements.add(toJson(announcement));
@@ -788,11 +827,81 @@ public final class CommunityHub {
         return obj;
     }
 
-    private static JsonObject toApiJson(MapEvent event, long now, Map<String, PinInfo> pinIndex) {
+    private static JsonObject toApiJson(
+        MapEvent event,
+        long now,
+        Map<String, PinInfo> pinIndex,
+        int[] counts
+    ) {
         JsonObject obj = toStorageJson(event);
         obj.addProperty("status", statusOf(event, now));
         obj.add("destination", destinationOf(event, pinIndex));
+        obj.addProperty("enrolledCount", counts[0]);
+        obj.addProperty("completedCount", counts[1]);
         return obj;
+    }
+
+    private static int[] countsFor(TourProgressStore tourProgress, String eventId) {
+        if (tourProgress == null) {
+            return new int[] {0, 0};
+        }
+        int[] counts = tourProgress.aggregateCounts(eventId);
+        if (counts == null || counts.length < 2) {
+            return new int[] {0, 0};
+        }
+        return new int[] {Math.max(0, counts[0]), Math.max(0, counts[1])};
+    }
+
+    /** Published, non-cancelled events currently open for participation. */
+    public List<MapEvent> getActiveEvents() {
+        State state = current;
+        List<MapEvent> result = new ArrayList<>();
+        for (MapEvent event : state.events()) {
+            if (event.publishedAt() > 0 && event.cancelledAt() == 0) {
+                result.add(event);
+            }
+        }
+        result.sort(publicEventComparator(System.currentTimeMillis()));
+        return List.copyOf(result);
+    }
+
+    public MapEvent findEventById(String id) {
+        if (id == null) {
+            return null;
+        }
+        String target = id.trim();
+        if (target.isEmpty()) {
+            return null;
+        }
+        for (MapEvent event : current.events()) {
+            if (event.id().equals(target)) {
+                return event;
+            }
+        }
+        return null;
+    }
+
+    public MapEvent findPublishedEventByIdOrTitle(String query) {
+        if (query == null) {
+            return null;
+        }
+        String target = query.trim();
+        if (target.isEmpty()) {
+            return null;
+        }
+        MapEvent titleMatch = null;
+        for (MapEvent event : current.events()) {
+            if (event.publishedAt() <= 0 || event.cancelledAt() != 0) {
+                continue;
+            }
+            if (event.id().equals(target)) {
+                return event;
+            }
+            if (titleMatch == null && event.title().equalsIgnoreCase(target)) {
+                titleMatch = event;
+            }
+        }
+        return titleMatch;
     }
 
     private static String statusOf(MapEvent event, long now) {

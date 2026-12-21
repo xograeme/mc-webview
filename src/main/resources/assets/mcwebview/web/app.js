@@ -269,6 +269,8 @@
   const toggleDayNightBtn = document.getElementById("toggleDayNightBtn");
   const toggleAreasBtn = document.getElementById("toggleAreasBtn");
   const toggleOfflineBtn = document.getElementById("toggleOfflineBtn");
+  const toggleSnowBtn = document.getElementById("toggleSnowBtn");
+  const holidayOverlayEl = document.getElementById("holidayOverlay");
   const measureModeBtn = document.getElementById("measureModeBtn");
   const addPinModeBtn = document.getElementById("addPinModeBtn");
   const fitSpawnBtn = document.getElementById("fitSpawnBtn");
@@ -304,6 +306,13 @@
     showOffline: false,
     offlinePlayers: [],
     showDayNight: false,
+    showSnow: (() => {
+      try {
+        return localStorage.getItem("mcwebview_snow_v1") === "1";
+      } catch {
+        return false;
+      }
+    })(),
     addPinMode: false,
     measureMode: false,
     measureStart: null,
@@ -340,6 +349,8 @@
       pendingEventId: null,
     },
     demoMode: new URLSearchParams(window.location.search).get("demo") === "1" || window.location.protocol === "file:",
+    holidayPreview: new URLSearchParams(window.location.search).get("holiday") === "1",
+    holidayMode: false,
     connectionState: "connecting", // live | demo | offline | connecting
     consecutiveFailures: 0,
     searchQuery: "",
@@ -381,6 +392,8 @@
     deleteConfirmPinId: null,
     deleteConfirmTimer: null,
   };
+
+  let snowUserOverride = false;
 
   function canEditPins() {
     return state.demoMode || Boolean(state.pinsEnabled);
@@ -937,6 +950,45 @@
     btn.setAttribute("aria-checked", String(active));
   }
 
+  function syncHolidayMode() {
+    const data = state.community.data;
+    const liveHoliday = Boolean(
+      !state.demoMode &&
+      data &&
+      data.mode === "live" &&
+      data.holidayMode === true
+    );
+    const active = state.holidayPreview || liveHoliday;
+    const wasActive = state.holidayMode === true;
+    state.holidayMode = active;
+    document.body.classList.toggle("holiday-mode", active);
+    if (holidayOverlayEl) {
+      holidayOverlayEl.classList.toggle("hidden", !active);
+      holidayOverlayEl.setAttribute("aria-hidden", String(!active));
+    }
+    if (active) {
+      let savedSnow = null;
+      try {
+        savedSnow = localStorage.getItem("mcwebview_snow_v1");
+      } catch {
+        savedSnow = null;
+      }
+      if (!snowUserOverride && savedSnow === null) {
+        state.showSnow = true;
+        syncLayerButton(toggleSnowBtn, true);
+      }
+    } else if (wasActive && !snowUserOverride) {
+      let savedSnow = false;
+      try {
+        savedSnow = localStorage.getItem("mcwebview_snow_v1") === "1";
+      } catch {
+        savedSnow = false;
+      }
+      state.showSnow = savedSnow;
+      syncLayerButton(toggleSnowBtn, savedSnow);
+    }
+  }
+
   function setConnectionState(mode) {
     state.connectionState = mode;
     connectionPillEl.className = "conn-pill " + mode;
@@ -1079,6 +1131,7 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "dim-tab" + (dimId === state.activeDimension ? " active" : "");
+      btn.dataset.dimension = dimId;
       btn.innerHTML = `<span class="dim-dot" style="background:${meta.color}"></span><span>${escapeHtml(meta.label)}</span><span class="dim-count">${count}</span>`;
       btn.addEventListener("click", () => {
         setActiveDimension(dimId);
@@ -2005,6 +2058,8 @@
         publishedAt: Date.now() - 60 * 60 * 1000,
         cancelledAt: 0,
         updatedAt: Date.now() - 60 * 60 * 1000,
+        enrolledCount: 4,
+        completedCount: 1,
       },
       {
         id: "demo-event-portal-tour",
@@ -2018,6 +2073,8 @@
         publishedAt: Date.now() - 2 * 60 * 60 * 1000,
         cancelledAt: 0,
         updatedAt: Date.now() - 2 * 60 * 60 * 1000,
+        enrolledCount: 2,
+        completedCount: 0,
       },
     ],
     featuredCollections: [
@@ -2029,7 +2086,8 @@
   function normalizeCommunityData(payload, mode) {
     const raw = payload && typeof payload === "object" ? payload : {};
     const enabled = raw.enabled === true;
-    const data = { mode, enabled, announcements: [], events: [], featuredCollections: [] };
+    const holidayMode = raw.holidayMode === true;
+    const data = { mode, enabled, holidayMode, announcements: [], events: [], featuredCollections: [] };
     if (!enabled) return data;
     if (Array.isArray(raw.announcements)) {
       for (const item of raw.announcements) {
@@ -2072,6 +2130,8 @@
         const routePinIds = targetType === "route" && Array.isArray(item.routePinIds)
           ? item.routePinIds.filter((pinId) => typeof pinId === "string" && pinId && pinId.length <= 120).slice(0, 20)
           : [];
+        const rawEnrolled = Math.floor(Number(item.enrolledCount));
+        const rawCompleted = Math.floor(Number(item.completedCount));
         data.events.push({
           id,
           title: typeof item.title === "string" ? item.title : "",
@@ -2084,6 +2144,8 @@
           publishedAt,
           cancelledAt,
           updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
+          enrolledCount: Number.isFinite(rawEnrolled) && rawEnrolled > 0 ? rawEnrolled : 0,
+          completedCount: Number.isFinite(rawCompleted) && rawCompleted > 0 ? rawCompleted : 0,
           destination: item.destination && typeof item.destination === "object" ? item.destination : null,
         });
         if (data.events.length >= 50) break;
@@ -2440,6 +2502,8 @@
         event.publishedAt,
         event.cancelledAt,
         event.updatedAt,
+        event.enrolledCount,
+        event.completedCount,
         computeEventStatus(event),
         describeEventDestination(event),
       ]),
@@ -2569,6 +2633,17 @@
         destination.textContent = describeEventDestination(event);
         card.appendChild(destination);
 
+        if (!event.cancelledAt) {
+          const tourMeta = document.createElement("p");
+          tourMeta.className = "community-event-tour-meta";
+          tourMeta.textContent = `${event.enrolledCount} enrolled · ${event.completedCount} completed`;
+          card.appendChild(tourMeta);
+          const tourHint = document.createElement("p");
+          tourHint.className = "community-event-hint";
+          tourHint.textContent = `Join in-game: /tour join "${event.title || "Event"}"`;
+          card.appendChild(tourHint);
+        }
+
         if (event.description) {
           const description = document.createElement("p");
           description.className = "community-event-description";
@@ -2661,6 +2736,7 @@
     if (mode === "live" && (state.demoMode || (state.connectionState !== "live" && state.connectionState !== "connecting"))) return;
     if (mode === "demo" && !state.demoMode) return;
     state.community.data = normalizeCommunityData(payload, mode);
+    syncHolidayMode();
     renderCommunity();
   }
 
@@ -2682,6 +2758,7 @@
     state.community.data = null;
     if (resetThrottle) state.community.lastAttemptAt = 0;
     cancelCommunityExpiry();
+    syncHolidayMode();
     renderCommunity();
   }
 
@@ -3569,7 +3646,7 @@
       row.type = "button";
       row.className = "player-row" + (p.uuid === state.selectedUuid ? " selected" : "");
       row.innerHTML = `
-        <img class="row-avatar" src="${avatar.src}" alt="">
+        <span class="player-avatar-wrap"><img class="row-avatar" src="${avatar.src}" alt=""></span>
         <div class="row-info">
           <div class="row-top">
             <span class="row-name">${escapeHtml(p.name)}</span>
@@ -4400,6 +4477,68 @@
     ctx.fillRect(0, 0, width, height);
   }
 
+  const SNOW_FLAKES_PER_TILE = 12;
+  let snowTime = 0;
+
+  function snowHash(tx, tz, i) {
+    let h = Math.imul(tx | 0, 374761393) ^ Math.imul(tz | 0, 668265263) ^ Math.imul(i | 0, 1274126177);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+
+  function drawSnow(width, height, dt) {
+    if (!(width > 0) || !(height > 0)) return;
+    const zoom = state.camera.zoom;
+    const reduced = prefersReducedMotion();
+    if (!reduced) snowTime += dt;
+    const elapsed = reduced ? 0 : snowTime;
+
+    const tile = 256 * Math.pow(2, Math.max(0, Math.floor(Math.log2(1 / Math.max(zoom, 0.015)))));
+    const topLeft = screenToWorld(0, 0);
+    const bottomRight = screenToWorld(width, height);
+    const minTx = Math.floor(topLeft.x / tile);
+    const maxTx = Math.floor(bottomRight.x / tile);
+    const minTz = Math.floor(topLeft.z / tile);
+    const maxTz = Math.floor(bottomRight.z / tile);
+    const zoomSoft = Math.max(0.6, Math.min(1.5, Math.pow(Math.max(zoom, 0.015), 0.22)));
+
+    ctx.save();
+    ctx.fillStyle = "#f8fbff";
+    for (let tz = minTz; tz <= maxTz; tz++) {
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        for (let i = 0; i < SNOW_FLAKES_PER_TILE; i++) {
+          const r0 = snowHash(tx, tz, i * 8 + 1);
+          const r1 = snowHash(tx, tz, i * 8 + 2);
+          const r2 = snowHash(tx, tz, i * 8 + 3);
+          const r3 = snowHash(tx, tz, i * 8 + 4);
+          const r4 = snowHash(tx, tz, i * 8 + 5);
+          const r5 = snowHash(tx, tz, i * 8 + 6);
+          const r6 = snowHash(tx, tz, i * 8 + 7);
+          const r7 = snowHash(tx, tz, i * 8 + 8);
+
+          const baseX = r0 * tile;
+          const baseZ = r1 * tile;
+          const fallSpeed = tile * (0.018 + r2 * 0.026);
+          const swayAmp = tile * (0.015 + r3 * 0.035);
+          const swayFreq = 0.5 + r4 * 1.1;
+          const phase = r5 * Math.PI * 2;
+
+          const worldZ = (((baseZ + elapsed * fallSpeed) % tile) + tile) % tile;
+          const worldX = (((baseX + Math.sin(elapsed * swayFreq + phase) * swayAmp) % tile) + tile) % tile;
+          const pos = worldToScreen(tx * tile + worldX, tz * tile + worldZ);
+          const radius = Math.max(1.2, Math.min(4.0, (1.1 + r6 * 1.9) * zoomSoft));
+          if (pos.x < -radius || pos.x > width + radius || pos.y < -radius || pos.y > height + radius) continue;
+          ctx.globalAlpha = 0.35 + r7 * 0.5;
+          ctx.beginPath();
+          ctx.arc(pos.x, pos.y, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
   let renderFrameSeq = 0;
 
   function renderFrame(now) {
@@ -4477,6 +4616,9 @@
     drawPlayers(width, height, dimMeta);
     drawMeasureRuler(width, height);
     drawCompass(width);
+    if (state.showSnow) {
+      drawSnow(width, height, dt);
+    }
 
     ctx.restore();
     requestAnimationFrame(renderFrame);
@@ -5810,13 +5952,80 @@
     const cy = baseCy + noticeShift;
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.fillStyle = "rgba(13, 18, 27, 0.78)";
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
+    const holiday = state.holidayMode === true;
+    ctx.fillStyle = holiday ? "rgba(14, 22, 36, 0.88)" : "rgba(13, 18, 27, 0.78)";
+    ctx.strokeStyle = holiday ? "rgba(229, 185, 99, 0.72)" : "rgba(255, 255, 255, 0.15)";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.arc(0, 0, 17, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
+
+    if (holiday) {
+      // Festive gold star rose
+      ctx.fillStyle = "rgba(229, 185, 99, 0.34)";
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const angle = (Math.PI / 4) * i - Math.PI / 2;
+        const radius = i % 2 === 0 ? 12.5 : 5.4;
+        const px = Math.cos(angle) * radius;
+        const py = Math.sin(angle) * radius;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      // Warm gold north star and soft snow-white south star
+      ctx.fillStyle = "#e5b963";
+      ctx.beginPath();
+      ctx.moveTo(0, -11.5);
+      ctx.lineTo(3.4, -1.6);
+      ctx.lineTo(0, -0.4);
+      ctx.lineTo(-3.4, -1.6);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "#f8fafc";
+      ctx.beginPath();
+      ctx.moveTo(0, 11.5);
+      ctx.lineTo(3.1, 1.6);
+      ctx.lineTo(0, 0.5);
+      ctx.lineTo(-3.1, 1.6);
+      ctx.closePath();
+      ctx.fill();
+
+      // Subtle holly leaves and berries nestled at the base
+      ctx.lineWidth = 0.5;
+      ctx.fillStyle = "#164e3b";
+      ctx.strokeStyle = "rgba(229, 185, 99, 0.52)";
+      const hollyLeaves = [
+        [-10.5, 10.5, -0.55],
+        [10.5, 10.5, 0.55],
+        [-5.5, 13, -0.25],
+        [5.5, 13, 0.25],
+      ];
+      for (const [lx, ly, rot] of hollyLeaves) {
+        ctx.beginPath();
+        ctx.ellipse(lx, ly, 3.8, 1.6, rot, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.fillStyle = "#b42339";
+      for (const [bx, by] of [[-7.6, 13.8], [7.6, 13.8], [0, 15.2]]) {
+        ctx.beginPath();
+        ctx.arc(bx, by, 1.25, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.font = '700 9px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillStyle = "#f8fafc";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("N", 0, -23);
+      ctx.restore();
+      return;
+    }
 
     // North arrow
     ctx.fillStyle = "#ef4444";
@@ -6012,6 +6221,7 @@
     ["day-night", "showDayNight", toggleDayNightBtn],
     ["areas", "showAreas", toggleAreasBtn],
     ["offline", "showOffline", toggleOfflineBtn],
+    ["snow", "showSnow", toggleSnowBtn],
   ];
 
   function syncElevationLayer() {
@@ -6725,6 +6935,16 @@
     syncLayerButton(toggleOfflineBtn, state.showOffline);
   });
 
+  syncLayerButton(toggleSnowBtn, state.showSnow);
+  toggleSnowBtn.addEventListener("click", () => {
+    snowUserOverride = true;
+    state.showSnow = !state.showSnow;
+    syncLayerButton(toggleSnowBtn, state.showSnow);
+    try {
+      localStorage.setItem("mcwebview_snow_v1", state.showSnow ? "1" : "0");
+    } catch { /* Keep the current session preference. */ }
+  });
+
   measureModeBtn.addEventListener("click", () => {
     setMeasureMode(!state.measureMode);
   });
@@ -7064,6 +7284,7 @@
     state.camera.initialized = true;
   }
   restoreAtlasView();
+  syncHolidayMode();
   setSidebarOpen(state.sidebarOpen);
   resizeCanvas();
   renderPinCategoryChips();

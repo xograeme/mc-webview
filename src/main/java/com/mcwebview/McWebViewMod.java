@@ -24,7 +24,10 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public final class McWebViewMod implements ModInitializer {
     public static final String MOD_ID = "mcwebview";
@@ -35,6 +38,7 @@ public final class McWebViewMod implements ModInitializer {
     private TerrainTileManager tileManager;
     private PinStore pinStore;
     private CommunityHub community;
+    private TourProgressStore tourProgress;
     private ActivityTracker activityTracker;
     private ServerOpsTracker opsTracker;
     private DiscordWebhookBridge discordBridge;
@@ -51,6 +55,7 @@ public final class McWebViewMod implements ModInitializer {
         this.tileManager = new TerrainTileManager();
         this.pinStore = new PinStore();
         this.community = new CommunityHub();
+        this.tourProgress = new TourProgressStore();
         this.activityTracker = new ActivityTracker();
         this.opsTracker = new ServerOpsTracker();
         this.opsTracker.setTerrainManager(tileManager);
@@ -59,7 +64,7 @@ public final class McWebViewMod implements ModInitializer {
         this.avatarManager = new PlayerAvatarManager();
         this.opsTracker.setAvatarManager(avatarManager);
         this.discordBridge.setAvatarManager(avatarManager);
-        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore, opsTracker, discordBridge, avatarManager, community);
+        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore, opsTracker, discordBridge, avatarManager, community, tourProgress);
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             this.config = WebViewConfig.load(getConfigPath());
@@ -67,6 +72,7 @@ public final class McWebViewMod implements ModInitializer {
             tileManager.start(server);
             pinStore.start(server);
             community.start(server);
+            tourProgress.start(server);
             activityTracker.start(server);
             avatarManager.start(server);
             opsTracker.start(server);
@@ -100,6 +106,7 @@ public final class McWebViewMod implements ModInitializer {
             tileManager.stop();
             pinStore.stop();
             community.stop();
+            tourProgress.stop();
             activityTracker.stop();
             opsTracker.stop();
             avatarManager.stop();
@@ -224,6 +231,7 @@ public final class McWebViewMod implements ModInitializer {
             tickCounter++;
             if (tickCounter >= config.updateIntervalTicks) {
                 tickCounter = 0;
+                tourProgress.tickCheckIns(server, community, pinStore);
                 snapshotter.capture(server, config, tileManager, pinStore, activityTracker, avatarManager);
             }
         });
@@ -372,6 +380,37 @@ public final class McWebViewMod implements ModInitializer {
                     )
                 )
             );
+
+            dispatcher.register(CommandManager.literal("tour")
+                .then(CommandManager.literal("list")
+                    .executes(ctx -> handleTourList(ctx.getSource()))
+                )
+                .then(CommandManager.literal("join")
+                    .then(CommandManager.argument("event", StringArgumentType.greedyString())
+                        .executes(ctx -> handleTourJoin(
+                            ctx.getSource(),
+                            StringArgumentType.getString(ctx, "event")
+                        ))
+                    )
+                )
+                .then(CommandManager.literal("leave")
+                    .then(CommandManager.argument("event", StringArgumentType.greedyString())
+                        .executes(ctx -> handleTourLeave(
+                            ctx.getSource(),
+                            StringArgumentType.getString(ctx, "event")
+                        ))
+                    )
+                )
+                .then(CommandManager.literal("status")
+                    .executes(ctx -> handleTourStatus(ctx.getSource(), null))
+                    .then(CommandManager.argument("event", StringArgumentType.greedyString())
+                        .executes(ctx -> handleTourStatus(
+                            ctx.getSource(),
+                            StringArgumentType.getString(ctx, "event")
+                        ))
+                    )
+                )
+            );
         });
 
         LOGGER.info("MC WebView initialized (config: {})", configPath);
@@ -493,6 +532,184 @@ public final class McWebViewMod implements ModInitializer {
         } catch (IllegalArgumentException e) {
             source.sendError(Text.literal("No pin found matching '" + name + "'."));
             return 0;
+        }
+    }
+
+    private List<CommunityHub.PinInfo> currentPinInfos() {
+        List<CommunityHub.PinInfo> result = new ArrayList<>();
+        for (PinStore.Pin pin : pinStore.listPins(null)) {
+            result.add(new CommunityHub.PinInfo(
+                pin.id(),
+                pin.name(),
+                pin.category(),
+                pin.dimension(),
+                pin.x(),
+                pin.y(),
+                pin.z(),
+                pin.radius()
+            ));
+        }
+        return result;
+    }
+
+    private int handleTourList(ServerCommandSource source) {
+        ServerPlayerEntity player = source.getPlayer();
+        if (player == null) {
+            source.sendError(Text.literal("Only players can use /tour."));
+            return 0;
+        }
+        List<CommunityHub.MapEvent> events = community.getActiveEvents();
+        if (events.isEmpty()) {
+            source.sendFeedback(() -> Text.literal("No active tours."), false);
+            return 1;
+        }
+        source.sendFeedback(() -> Text.literal("Active tours (" + events.size() + "):"), false);
+        String playerUuid = player.getUuidAsString();
+        for (CommunityHub.MapEvent event : events) {
+            boolean enrolled = tourProgress.status(event.id(), playerUuid) != null;
+            String line = (enrolled ? "[x] " : "[ ] ") + event.title() + " (" + event.id() + ")";
+            source.sendFeedback(() -> Text.literal(line), false);
+        }
+        return 1;
+    }
+
+    private int handleTourJoin(ServerCommandSource source, String query) {
+        ServerPlayerEntity player = source.getPlayer();
+        if (player == null) {
+            source.sendError(Text.literal("Only players can use /tour."));
+            return 0;
+        }
+        CommunityHub.MapEvent event = community.findPublishedEventByIdOrTitle(query);
+        if (event == null) {
+            source.sendError(Text.literal("Tour not found: " + query));
+            return 0;
+        }
+        String playerUuid = player.getUuidAsString();
+        try {
+            boolean already = tourProgress.status(event.id(), playerUuid) != null;
+            TourProgressStore.PlayerProgress progress = tourProgress.join(
+                event.id(),
+                playerUuid,
+                player.getName().getString()
+            );
+            source.sendFeedback(
+                () -> Text.literal(
+                    (already ? "Already enrolled in tour: " : "Joined tour: ") + event.title()
+                ),
+                false
+            );
+            sendTourChecklist(source, event, progress);
+            return 1;
+        } catch (TourProgressStore.TourStorageException | IllegalArgumentException e) {
+            source.sendError(Text.literal("Could not join tour: " + e.getMessage()));
+            return 0;
+        }
+    }
+
+    private int handleTourLeave(ServerCommandSource source, String query) {
+        ServerPlayerEntity player = source.getPlayer();
+        if (player == null) {
+            source.sendError(Text.literal("Only players can use /tour."));
+            return 0;
+        }
+        CommunityHub.MapEvent event = community.findPublishedEventByIdOrTitle(query);
+        if (event == null) {
+            source.sendError(Text.literal("Tour not found: " + query));
+            return 0;
+        }
+        try {
+            boolean removed = tourProgress.leave(event.id(), player.getUuidAsString());
+            if (!removed) {
+                source.sendError(Text.literal("You are not enrolled in tour: " + event.title()));
+                return 0;
+            }
+            source.sendFeedback(() -> Text.literal("Left tour: " + event.title()), false);
+            return 1;
+        } catch (TourProgressStore.TourStorageException | IllegalArgumentException e) {
+            source.sendError(Text.literal("Could not leave tour: " + e.getMessage()));
+            return 0;
+        }
+    }
+
+    private int handleTourStatus(ServerCommandSource source, String query) {
+        ServerPlayerEntity player = source.getPlayer();
+        if (player == null) {
+            source.sendError(Text.literal("Only players can use /tour."));
+            return 0;
+        }
+        String playerUuid = player.getUuidAsString();
+        if (query != null) {
+            CommunityHub.MapEvent event = community.findPublishedEventByIdOrTitle(query);
+            if (event == null) {
+                source.sendError(Text.literal("Tour not found: " + query));
+                return 0;
+            }
+            TourProgressStore.PlayerProgress progress = tourProgress.status(event.id(), playerUuid);
+            if (progress == null) {
+                source.sendError(Text.literal("You are not enrolled in tour: " + event.title()));
+                return 0;
+            }
+            sendTourChecklist(source, event, progress);
+            return 1;
+        }
+        List<CommunityHub.MapEvent> events = community.getActiveEvents();
+        boolean printed = false;
+        for (CommunityHub.MapEvent event : events) {
+            TourProgressStore.PlayerProgress progress = tourProgress.status(event.id(), playerUuid);
+            if (progress == null) {
+                continue;
+            }
+            sendTourChecklist(source, event, progress);
+            printed = true;
+        }
+        if (!printed) {
+            source.sendFeedback(() -> Text.literal("You are not enrolled in any active tours."), false);
+        }
+        return 1;
+    }
+
+    private void sendTourChecklist(
+        ServerCommandSource source,
+        CommunityHub.MapEvent event,
+        TourProgressStore.PlayerProgress progress
+    ) {
+        String completedTag = progress != null && progress.completedAt() > 0 ? " [completed]" : "";
+        source.sendFeedback(
+            () -> Text.literal("Tour: " + event.title() + " (" + event.id() + ")" + completedTag),
+            false
+        );
+        Map<String, CommunityHub.PinInfo> pinIndex = new LinkedHashMap<>();
+        for (CommunityHub.PinInfo pin : currentPinInfos()) {
+            pinIndex.putIfAbsent(pin.id(), pin);
+        }
+        List<String> stopIds = new ArrayList<>();
+        if ("route".equals(event.targetType())) {
+            for (String id : event.routePinIds()) {
+                if (id != null && !stopIds.contains(id)) {
+                    stopIds.add(id);
+                }
+            }
+        } else if (event.areaPinId() != null && !event.areaPinId().isBlank()) {
+            stopIds.add(event.areaPinId());
+        }
+        Map<String, Long> checkIns = progress == null ? Map.<String, Long>of() : progress.checkIns();
+        if (stopIds.isEmpty()) {
+            source.sendFeedback(() -> Text.literal(" - No stops configured."), false);
+            return;
+        }
+        for (String id : stopIds) {
+            CommunityHub.PinInfo pin = pinIndex.get(id);
+            boolean checked = checkIns.containsKey(id);
+            String mark = checked ? "[x]" : "[ ]";
+            String line;
+            if (pin == null) {
+                line = " - " + mark + " " + id + " (missing waypoint)";
+            } else {
+                line = " - " + mark + " " + pin.name()
+                    + " (" + pin.dimension() + ") at ("
+                    + pin.x() + ", " + pin.y() + ", " + pin.z() + ")";
+            }
+            source.sendFeedback(() -> Text.literal(line), false);
         }
     }
 

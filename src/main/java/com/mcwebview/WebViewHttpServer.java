@@ -49,6 +49,7 @@ public final class WebViewHttpServer {
     private final DiscordWebhookBridge discordBridge;
     private final PlayerAvatarManager avatarManager;
     private final CommunityHub community;
+    private final TourProgressStore tourProgressStore;
     private final Map<String, StaticAsset> staticAssets = new ConcurrentHashMap<>();
 
     private HttpServer server;
@@ -107,6 +108,19 @@ public final class WebViewHttpServer {
         PlayerAvatarManager avatarManager,
         CommunityHub community
     ) {
+        this(snapshotter, tileManager, pinStore, opsTracker, discordBridge, avatarManager, community, null);
+    }
+
+    public WebViewHttpServer(
+        ServerStateSnapshotter snapshotter,
+        TerrainTileManager tileManager,
+        PinStore pinStore,
+        ServerOpsTracker opsTracker,
+        DiscordWebhookBridge discordBridge,
+        PlayerAvatarManager avatarManager,
+        CommunityHub community,
+        TourProgressStore tourProgressStore
+    ) {
         this.snapshotter = snapshotter;
         this.tileManager = tileManager;
         this.pinStore = pinStore;
@@ -114,6 +128,7 @@ public final class WebViewHttpServer {
         this.discordBridge = discordBridge;
         this.avatarManager = avatarManager;
         this.community = community != null ? community : new CommunityHub();
+        this.tourProgressStore = tourProgressStore;
         loadStaticAssets();
     }
 
@@ -169,6 +184,7 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/collections", this::handleApiCollections);
         httpServer.createContext("/api/community", this::handleApiCommunity);
         httpServer.createContext("/api/admin/community", this::handleApiAdminCommunity);
+        httpServer.createContext("/api/admin/tour-progress", this::handleApiAdminTourProgress);
         httpServer.createContext("/api/admin/portal-pairs", this::handleApiPortalPairs);
         httpServer.createContext("/api/admin/metrics", this::handleApiAdminMetrics);
         httpServer.createContext("/api/admin/players", this::handleApiAdminPlayers);
@@ -1206,7 +1222,12 @@ public final class WebViewHttpServer {
                 sendJsonError(exchange, 405, "Method Not Allowed");
                 return;
             }
-            JsonObject payload = community.publicJson(System.currentTimeMillis(), currentCollections(), currentPins());
+            JsonObject payload = community.publicJson(
+                System.currentTimeMillis(),
+                currentCollections(),
+                currentPins(),
+                tourProgressStore
+            );
             if ("HEAD".equalsIgnoreCase(method)) {
                 Headers headers = exchange.getResponseHeaders();
                 headers.set("Content-Type", "application/json; charset=utf-8");
@@ -1230,7 +1251,7 @@ public final class WebViewHttpServer {
                 return;
             }
             if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
-                JsonObject payload = community.adminJson(currentCollections(), currentPins());
+                JsonObject payload = community.adminJson(currentCollections(), currentPins(), tourProgressStore);
                 if ("HEAD".equalsIgnoreCase(method)) {
                     Headers headers = exchange.getResponseHeaders();
                     headers.set("Content-Type", "application/json; charset=utf-8");
@@ -1258,6 +1279,70 @@ public final class WebViewHttpServer {
             } catch (IllegalArgumentException ex) {
                 sendJsonError(exchange, 400, ex.getMessage());
             }
+        }
+    }
+
+    private void handleApiAdminTourProgress(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                exchange.getResponseHeaders().set("Allow", "GET, HEAD, OPTIONS");
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            if (!requireAdmin(exchange)) {
+                return;
+            }
+            String eventIdParam = parseQuery(exchange.getRequestURI().getRawQuery()).get("eventId");
+            if (eventIdParam == null) {
+                sendJsonError(exchange, 400, "Missing eventId query parameter");
+                return;
+            }
+            String eventId = eventIdParam.trim();
+            if (eventId.isEmpty() || eventId.length() > 128
+                || eventId.chars().anyMatch(ch -> ch < 0x20 || ch == 0x7f)) {
+                sendJsonError(exchange, 400, "Invalid eventId query parameter");
+                return;
+            }
+            CommunityHub.MapEvent event = community.findEventById(eventId);
+            if (event == null) {
+                sendJsonError(exchange, 404, "Event not found");
+                return;
+            }
+            List<CommunityHub.PinInfo> pins = currentPins();
+            JsonObject payload;
+            if (tourProgressStore != null) {
+                payload = tourProgressStore.adminProgressJson(event, pins);
+            } else {
+                payload = new JsonObject();
+                payload.addProperty("eventId", event.id());
+                payload.addProperty("enrolledCount", 0);
+                payload.addProperty("completedCount", 0);
+                int totalStops;
+                if ("route".equals(event.targetType())) {
+                    java.util.Set<String> stopIds = new java.util.LinkedHashSet<>(event.routePinIds());
+                    long existing = pins.stream().filter(pin -> stopIds.contains(pin.id())).count();
+                    totalStops = (int) existing;
+                } else {
+                    long existing = pins.stream().filter(pin -> pin.id().equals(event.areaPinId())).count();
+                    totalStops = (int) existing;
+                }
+                payload.addProperty("totalStops", totalStops);
+                payload.add("participants", new JsonArray());
+            }
+            if ("HEAD".equalsIgnoreCase(method)) {
+                Headers headers = exchange.getResponseHeaders();
+                headers.set("Content-Type", "application/json; charset=utf-8");
+                headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+                exchange.sendResponseHeaders(200, -1);
+                return;
+            }
+            sendJson(exchange, 200, GSON.toJson(payload));
         }
     }
 
