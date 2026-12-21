@@ -19,6 +19,10 @@ These screenshots use the built-in demo with simulated players and server metric
 | **24-hour performance history** | **Experiments** |
 | [![Six performance charts with a gap in sampling and the loaded-chunk heatmap](docs/screenshots/performance.png)](docs/screenshots/performance.png) | [![Extended history and tick budget switches with the admin change log](docs/screenshots/experiments.png)](docs/screenshots/experiments.png) |
 
+## Map events in v2.0.2
+
+Schedule events in **Server Ops → Community** against an existing named area or an ordered atlas route (2–20 stops). Events start as private drafts until published, and support rescheduling, cancellation, and two-step deletion. Published events appear in the public map's **Community** panel (when Community is enabled) with localized start/end times and time zone abbreviation, status (`Scheduled`, `Live now`, `Ended`, `Cancelled`), destination summary, **View on map** (focusing the area or loading the route read-only), and **Copy link** (`/?event=<id>`). Cancelled events remain visible publicly so shared links reflect updates.
+
 ## Community Hub in v2.0.1
 
 Open **Community** in Server Ops to write drafts, publish announcements, set an optional expiry, and feature existing atlas collections. The public map's **Community** panel is off by default. After an operator enables it, visitors can see published, unexpired announcements and open featured collections on the atlas. Drafts and expired announcements remain in Server Ops.
@@ -289,7 +293,7 @@ Requires **Java 21+**.
 .\gradlew.bat build
 ```
 
-The compiled mod JAR is output to `build/libs/mc-webview-2.0.1.jar`.
+The compiled mod JAR is output to `build/libs/mc-webview-2.0.2.jar`.
 
 ---
 

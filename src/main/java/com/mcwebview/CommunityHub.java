@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonIOException;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.server.MinecraftServer;
@@ -49,9 +50,40 @@ public final class CommunityHub {
     private static final int MAX_ID_LENGTH = 80;
     private static final int MAX_COLLECTION_ID_LENGTH = 128;
 
+    public static final int MAX_EVENTS = 50;
+    private static final int MAX_EVENT_TITLE_LENGTH = 80;
+    private static final int MAX_EVENT_DESCRIPTION_LENGTH = 1000;
+    private static final int MIN_ROUTE_STOPS = 2;
+    private static final int MAX_ROUTE_STOPS = 20;
+
     public record Announcement(String id, String title, String body, long publishedAt, long expiresAt) {}
 
     public record CollectionInfo(String id, String name) {}
+
+    public record PinInfo(
+        String id,
+        String name,
+        String category,
+        String dimension,
+        int x,
+        int y,
+        int z,
+        int radius
+    ) {}
+
+    public record MapEvent(
+        String id,
+        String title,
+        String description,
+        long startsAt,
+        long endsAt,
+        String targetType,
+        String areaPinId,
+        List<String> routePinIds,
+        long publishedAt,
+        long cancelledAt,
+        long updatedAt
+    ) {}
 
     public static final class CommunityStorageException extends IllegalStateException {
         private CommunityStorageException(String message) {
@@ -59,7 +91,12 @@ public final class CommunityHub {
         }
     }
 
-    private record State(boolean enabled, List<Announcement> announcements, List<String> featuredCollectionIds) {}
+    private record State(
+        boolean enabled,
+        List<Announcement> announcements,
+        List<String> featuredCollectionIds,
+        List<MapEvent> events
+    ) {}
 
     private final Object lock = new Object();
     private volatile State current = emptyState();
@@ -78,10 +115,11 @@ public final class CommunityHub {
             this.current = emptyState();
             this.storageReady = loadFromDiskLocked();
             LOGGER.info(
-                "MC WebView community hub ready (storage: {}, enabled: {}, announcements: {})",
+                "MC WebView community hub ready (storage: {}, enabled: {}, announcements: {}, events: {})",
                 filePath,
                 current.enabled(),
-                current.announcements().size()
+                current.announcements().size(),
+                current.events().size()
             );
         }
     }
@@ -95,15 +133,20 @@ public final class CommunityHub {
     }
 
     private static State emptyState() {
-        return new State(false, List.of(), List.of());
+        return new State(false, List.of(), List.of(), List.of());
     }
 
     public JsonObject publicJson(long now, List<CollectionInfo> collections) {
+        return publicJson(now, collections, List.of());
+    }
+
+    public JsonObject publicJson(long now, List<CollectionInfo> collections, List<PinInfo> pins) {
         State state = current;
         JsonObject result = new JsonObject();
         result.addProperty("enabled", state.enabled());
         JsonArray announcements = new JsonArray();
         JsonArray featured = new JsonArray();
+        JsonArray events = new JsonArray();
 
         if (state.enabled()) {
             List<Announcement> visible = new ArrayList<>();
@@ -139,16 +182,34 @@ public final class CommunityHub {
                     featured.add(entry);
                 }
             }
+
+            Map<String, PinInfo> pinIndex = indexPins(pins);
+            List<MapEvent> published = new ArrayList<>();
+            for (MapEvent event : state.events()) {
+                if (event.publishedAt() > 0) {
+                    published.add(event);
+                }
+            }
+            published.sort(publicEventComparator(now));
+            for (MapEvent event : published) {
+                events.add(toApiJson(event, now, pinIndex));
+            }
         }
 
         result.add("announcements", announcements);
         result.add("featuredCollections", featured);
+        result.add("events", events);
         return result;
     }
 
     public JsonObject adminJson(List<CollectionInfo> collections) {
+        return adminJson(collections, List.of());
+    }
+
+    public JsonObject adminJson(List<CollectionInfo> collections, List<PinInfo> pins) {
         State state = current;
         List<CollectionInfo> safeCollections = collections == null ? List.of() : collections;
+        List<PinInfo> safePins = pins == null ? List.of() : pins;
 
         JsonObject result = new JsonObject();
         result.addProperty("enabled", state.enabled());
@@ -184,10 +245,54 @@ public final class CommunityHub {
             }
         }
         result.add("featuredCollectionIds", featured);
+
+        Map<String, PinInfo> pinIndex = indexPins(safePins);
+        List<MapEvent> eventList = new ArrayList<>(state.events());
+        eventList.sort(Comparator.comparingLong(MapEvent::startsAt).reversed()
+            .thenComparing(Comparator.comparingLong(MapEvent::updatedAt).reversed()));
+        JsonArray events = new JsonArray();
+        for (MapEvent event : eventList) {
+            events.add(toApiJson(event, System.currentTimeMillis(), pinIndex));
+        }
+        result.add("events", events);
+
+        JsonArray areas = new JsonArray();
+        JsonArray places = new JsonArray();
+        for (PinInfo pin : safePins) {
+            if (pin == null || pin.id() == null) {
+                continue;
+            }
+            JsonObject place = new JsonObject();
+            place.addProperty("id", pin.id());
+            place.addProperty("name", pin.name() == null ? "" : pin.name());
+            place.addProperty("dimension", pin.dimension() == null ? "" : pin.dimension());
+            place.addProperty("x", pin.x());
+            place.addProperty("z", pin.z());
+            place.addProperty("radius", pin.radius());
+            place.addProperty("category", pin.category() == null ? "" : pin.category());
+            places.add(place);
+
+            if (pin.radius() > 0) {
+                JsonObject area = new JsonObject();
+                area.addProperty("id", pin.id());
+                area.addProperty("name", pin.name() == null ? "" : pin.name());
+                area.addProperty("dimension", pin.dimension() == null ? "" : pin.dimension());
+                area.addProperty("x", pin.x());
+                area.addProperty("z", pin.z());
+                area.addProperty("radius", pin.radius());
+                areas.add(area);
+            }
+        }
+        result.add("areas", areas);
+        result.add("places", places);
         return result;
     }
 
     public JsonObject handleAction(JsonObject body, List<CollectionInfo> collections) {
+        return handleAction(body, collections, List.of());
+    }
+
+    public JsonObject handleAction(JsonObject body, List<CollectionInfo> collections, List<PinInfo> pins) {
         if (body == null) {
             throw new IllegalArgumentException("Request body must be a JSON object");
         }
@@ -196,6 +301,7 @@ public final class CommunityHub {
             throw new IllegalArgumentException("Field 'action' is required");
         }
         List<CollectionInfo> safeCollections = collections == null ? List.of() : collections;
+        List<PinInfo> safePins = pins == null ? List.of() : pins;
 
         synchronized (lock) {
             requireWritableStorage();
@@ -204,16 +310,16 @@ public final class CommunityHub {
                 case "setEnabled": {
                     boolean enabled = requireBoolean(body, "enabled");
                     if (enabled == state.enabled()) {
-                        return adminJson(safeCollections);
+                        return adminJson(safeCollections, safePins);
                     }
-                    return commit(new State(enabled, state.announcements(), state.featuredCollectionIds()), safeCollections);
+                    return commit(new State(enabled, state.announcements(), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
                 }
                 case "setFeatured": {
                     List<String> requested = parseCollectionIds(body, safeCollections);
                     if (requested.equals(state.featuredCollectionIds())) {
-                        return adminJson(safeCollections);
+                        return adminJson(safeCollections, safePins);
                     }
-                    return commit(new State(state.enabled(), state.announcements(), requested), safeCollections);
+                    return commit(new State(state.enabled(), state.announcements(), requested, state.events()), safeCollections, safePins);
                 }
                 case "save": {
                     String id = optionalString(body, "id");
@@ -261,7 +367,7 @@ public final class CommunityHub {
                             expiresAt
                         ));
                     }
-                    return commit(new State(state.enabled(), List.copyOf(next), state.featuredCollectionIds()), safeCollections);
+                    return commit(new State(state.enabled(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
                 }
                 case "publish": {
                     String id = requireId(body);
@@ -284,7 +390,7 @@ public final class CommunityHub {
                         now,
                         existing.expiresAt()
                     ));
-                    return commit(new State(state.enabled(), List.copyOf(next), state.featuredCollectionIds()), safeCollections);
+                    return commit(new State(state.enabled(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
                 }
                 case "expire": {
                     String id = requireId(body);
@@ -305,7 +411,7 @@ public final class CommunityHub {
                         existing.publishedAt(),
                         now
                     ));
-                    return commit(new State(state.enabled(), List.copyOf(next), state.featuredCollectionIds()), safeCollections);
+                    return commit(new State(state.enabled(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
                 }
                 case "delete": {
                     String id = requireId(body);
@@ -315,7 +421,140 @@ public final class CommunityHub {
                         throw new IllegalArgumentException("Announcement not found: " + id);
                     }
                     next.remove(index);
-                    return commit(new State(state.enabled(), List.copyOf(next), state.featuredCollectionIds()), safeCollections);
+                    return commit(new State(state.enabled(), List.copyOf(next), state.featuredCollectionIds(), state.events()), safeCollections, safePins);
+                }
+                case "saveEvent": {
+                    String id = optionalString(body, "id");
+                    if (id != null) {
+                        id = id.trim();
+                        if (id.isEmpty()) {
+                            id = null;
+                        }
+                    }
+                    String title = validateEventTitle(requireString(body, "title"));
+                    String description = validateEventDescription(optionalString(body, "description"));
+                    long startsAt = requirePositiveEpochMillis(body, "startsAt");
+                    long endsAt = requireOptionalEpochMillis(body, "endsAt");
+                    if (endsAt != 0 && endsAt <= startsAt) {
+                        throw new IllegalArgumentException("Field 'endsAt' must be 0 or after startsAt");
+                    }
+                    String targetType = requireString(body, "targetType");
+                    if (!"area".equals(targetType) && !"route".equals(targetType)) {
+                        throw new IllegalArgumentException("Field 'targetType' must be 'area' or 'route'");
+                    }
+
+                    String areaPinId = "";
+                    List<String> routePinIds = List.of();
+                    if ("area".equals(targetType)) {
+                        areaPinId = validateAreaPin(requireString(body, "areaPinId"), safePins);
+                    } else {
+                        routePinIds = validateRoutePinIds(body, safePins);
+                    }
+
+                    long now = System.currentTimeMillis();
+                    List<MapEvent> next = new ArrayList<>(state.events());
+                    if (id == null) {
+                        if (next.size() >= MAX_EVENTS) {
+                            throw new IllegalArgumentException(
+                                "Maximum of " + MAX_EVENTS + " events reached"
+                            );
+                        }
+                        next.add(new MapEvent(
+                            UUID.randomUUID().toString(),
+                            title,
+                            description,
+                            startsAt,
+                            endsAt,
+                            targetType,
+                            areaPinId,
+                            routePinIds,
+                            0,
+                            0,
+                            now
+                        ));
+                    } else {
+                        int index = indexOfEvent(next, id);
+                        if (index < 0) {
+                            throw new IllegalArgumentException("Event not found: " + id);
+                        }
+                        MapEvent existing = next.get(index);
+                        next.set(index, new MapEvent(
+                            existing.id(),
+                            title,
+                            description,
+                            startsAt,
+                            endsAt,
+                            targetType,
+                            areaPinId,
+                            routePinIds,
+                            existing.publishedAt(),
+                            existing.cancelledAt(),
+                            now
+                        ));
+                    }
+                    return commit(new State(state.enabled(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
+                }
+                case "publishEvent": {
+                    String id = requireId(body);
+                    List<MapEvent> next = new ArrayList<>(state.events());
+                    int index = indexOfEvent(next, id);
+                    if (index < 0) {
+                        throw new IllegalArgumentException("Event not found: " + id);
+                    }
+                    MapEvent existing = next.get(index);
+                    long now = System.currentTimeMillis();
+                    long publishedAt = existing.publishedAt() > 0 ? existing.publishedAt() : now;
+                    next.set(index, new MapEvent(
+                        existing.id(),
+                        existing.title(),
+                        existing.description(),
+                        existing.startsAt(),
+                        existing.endsAt(),
+                        existing.targetType(),
+                        existing.areaPinId(),
+                        existing.routePinIds(),
+                        publishedAt,
+                        0,
+                        now
+                    ));
+                    return commit(new State(state.enabled(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
+                }
+                case "cancelEvent": {
+                    String id = requireId(body);
+                    List<MapEvent> next = new ArrayList<>(state.events());
+                    int index = indexOfEvent(next, id);
+                    if (index < 0) {
+                        throw new IllegalArgumentException("Event not found: " + id);
+                    }
+                    MapEvent existing = next.get(index);
+                    if (existing.publishedAt() <= 0) {
+                        throw new IllegalArgumentException("Only published events can be cancelled");
+                    }
+                    long now = System.currentTimeMillis();
+                    next.set(index, new MapEvent(
+                        existing.id(),
+                        existing.title(),
+                        existing.description(),
+                        existing.startsAt(),
+                        existing.endsAt(),
+                        existing.targetType(),
+                        existing.areaPinId(),
+                        existing.routePinIds(),
+                        existing.publishedAt(),
+                        now,
+                        now
+                    ));
+                    return commit(new State(state.enabled(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
+                }
+                case "deleteEvent": {
+                    String id = requireId(body);
+                    List<MapEvent> next = new ArrayList<>(state.events());
+                    int index = indexOfEvent(next, id);
+                    if (index < 0) {
+                        throw new IllegalArgumentException("Event not found: " + id);
+                    }
+                    next.remove(index);
+                    return commit(new State(state.enabled(), state.announcements(), state.featuredCollectionIds(), List.copyOf(next)), safeCollections, safePins);
                 }
                 default:
                     throw new IllegalArgumentException("Unknown community action: " + action);
@@ -323,10 +562,10 @@ public final class CommunityHub {
         }
     }
 
-    private JsonObject commit(State next, List<CollectionInfo> collections) {
+    private JsonObject commit(State next, List<CollectionInfo> collections, List<PinInfo> pins) {
         persist(next);
         current = next;
-        return adminJson(collections);
+        return adminJson(collections, pins);
     }
 
     private void requireWritableStorage() {
@@ -437,10 +676,30 @@ public final class CommunityHub {
                 }
             }
 
+            List<MapEvent> events = new ArrayList<>();
+            JsonElement eventsEl = root.get("events");
+            if (eventsEl != null) {
+                if (!eventsEl.isJsonArray()) {
+                    throw new IOException("Field 'events' must be an array");
+                }
+                JsonArray array = eventsEl.getAsJsonArray();
+                if (array.size() > MAX_EVENTS) {
+                    throw new IOException("Too many events in community file");
+                }
+                Set<String> seenEventIds = new HashSet<>();
+                for (JsonElement entry : array) {
+                    if (!entry.isJsonObject()) {
+                        throw new IOException("Event entries must be objects");
+                    }
+                    events.add(parseEvent(entry.getAsJsonObject(), seenEventIds));
+                }
+            }
+
             current = new State(
                 enabled,
                 List.copyOf(announcements),
-                List.copyOf(featuredCollectionIds)
+                List.copyOf(featuredCollectionIds),
+                List.copyOf(events)
             );
             return true;
         } catch (NoSuchFileException e) {
@@ -501,7 +760,147 @@ public final class CommunityHub {
             featured.add(id);
         }
         root.add("featuredCollectionIds", featured);
+        JsonArray events = new JsonArray();
+        for (MapEvent event : state.events()) {
+            events.add(toStorageJson(event));
+        }
+        root.add("events", events);
         return root;
+    }
+
+    private static JsonObject toStorageJson(MapEvent event) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("id", event.id());
+        obj.addProperty("title", event.title());
+        obj.addProperty("description", event.description());
+        obj.addProperty("startsAt", event.startsAt());
+        obj.addProperty("endsAt", event.endsAt());
+        obj.addProperty("targetType", event.targetType());
+        obj.addProperty("areaPinId", event.areaPinId());
+        JsonArray routePinIds = new JsonArray();
+        for (String id : event.routePinIds()) {
+            routePinIds.add(id);
+        }
+        obj.add("routePinIds", routePinIds);
+        obj.addProperty("publishedAt", event.publishedAt());
+        obj.addProperty("cancelledAt", event.cancelledAt());
+        obj.addProperty("updatedAt", event.updatedAt());
+        return obj;
+    }
+
+    private static JsonObject toApiJson(MapEvent event, long now, Map<String, PinInfo> pinIndex) {
+        JsonObject obj = toStorageJson(event);
+        obj.addProperty("status", statusOf(event, now));
+        obj.add("destination", destinationOf(event, pinIndex));
+        return obj;
+    }
+
+    private static String statusOf(MapEvent event, long now) {
+        if (event.publishedAt() == 0) {
+            return "draft";
+        }
+        if (event.cancelledAt() > 0) {
+            return "cancelled";
+        }
+        if (now < event.startsAt()) {
+            return "scheduled";
+        }
+        if (event.endsAt() > 0 && now >= event.endsAt()) {
+            return "ended";
+        }
+        return "live";
+    }
+
+    private static boolean isActiveStatus(String status) {
+        return "live".equals(status) || "scheduled".equals(status);
+    }
+
+    private static Comparator<MapEvent> publicEventComparator(long now) {
+        return (a, b) -> {
+            boolean aActive = isActiveStatus(statusOf(a, now));
+            boolean bActive = isActiveStatus(statusOf(b, now));
+            if (aActive != bActive) {
+                return aActive ? -1 : 1;
+            }
+            if (aActive) {
+                return Long.compare(a.startsAt(), b.startsAt());
+            }
+            return Long.compare(b.startsAt(), a.startsAt());
+        };
+    }
+
+    private static JsonObject destinationOf(MapEvent event, Map<String, PinInfo> pinIndex) {
+        if ("route".equals(event.targetType())) {
+            return routeDestination(event.routePinIds(), pinIndex);
+        }
+        return areaDestination(event.areaPinId(), pinIndex);
+    }
+
+    private static JsonObject areaDestination(String areaPinId, Map<String, PinInfo> pinIndex) {
+        JsonObject dest = new JsonObject();
+        dest.addProperty("type", "area");
+        dest.addProperty("pinId", areaPinId == null ? "" : areaPinId);
+        PinInfo pin = areaPinId == null ? null : pinIndex.get(areaPinId);
+        boolean available = pin != null && pin.radius() > 0;
+        dest.addProperty("available", available);
+        dest.addProperty("name", available ? pin.name() : "");
+        dest.addProperty("dimension", available ? pin.dimension() : "");
+        dest.addProperty("x", available ? pin.x() : 0);
+        dest.addProperty("y", available ? pin.y() : 0);
+        dest.addProperty("z", available ? pin.z() : 0);
+        dest.addProperty("radius", available ? pin.radius() : 0);
+        return dest;
+    }
+
+    private static JsonObject routeDestination(List<String> routePinIds, Map<String, PinInfo> pinIndex) {
+        JsonObject dest = new JsonObject();
+        dest.addProperty("type", "route");
+        int stopCount = routePinIds.size();
+        int missingStops = 0;
+        JsonArray stops = new JsonArray();
+        JsonObject firstStop = null;
+        for (String id : routePinIds) {
+            PinInfo pin = pinIndex.get(id);
+            boolean missing = pin == null;
+            if (missing) {
+                missingStops++;
+            }
+            JsonObject stop = new JsonObject();
+            stop.addProperty("id", id);
+            stop.addProperty("name", missing ? "" : pin.name());
+            stop.addProperty("dimension", missing ? "" : pin.dimension());
+            stop.addProperty("x", missing ? 0 : pin.x());
+            stop.addProperty("z", missing ? 0 : pin.z());
+            stop.addProperty("missing", missing);
+            stops.add(stop);
+            if (!missing && firstStop == null) {
+                JsonObject fs = new JsonObject();
+                fs.addProperty("id", pin.id());
+                fs.addProperty("name", pin.name());
+                fs.addProperty("dimension", pin.dimension());
+                fs.addProperty("x", pin.x());
+                fs.addProperty("z", pin.z());
+                firstStop = fs;
+            }
+        }
+        dest.addProperty("available", missingStops < stopCount);
+        dest.addProperty("stopCount", stopCount);
+        dest.addProperty("missingStops", missingStops);
+        dest.add("firstStop", firstStop == null ? JsonNull.INSTANCE : firstStop);
+        dest.add("stops", stops);
+        return dest;
+    }
+
+    private static Map<String, PinInfo> indexPins(List<PinInfo> pins) {
+        Map<String, PinInfo> index = new LinkedHashMap<>();
+        if (pins != null) {
+            for (PinInfo pin : pins) {
+                if (pin != null && pin.id() != null) {
+                    index.putIfAbsent(pin.id(), pin);
+                }
+            }
+        }
+        return index;
     }
 
     private static JsonObject toJson(Announcement announcement) {
@@ -521,6 +920,100 @@ public final class CommunityHub {
             }
         }
         return -1;
+    }
+
+    private static int indexOfEvent(List<MapEvent> events, String id) {
+        for (int i = 0; i < events.size(); i++) {
+            if (events.get(i).id().equals(id)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static MapEvent parseEvent(JsonObject obj, Set<String> seenIds) throws IOException {
+        String id = requireString(obj, "id");
+        if (id.isBlank() || id.length() > MAX_ID_LENGTH || !seenIds.add(id)) {
+            throw new IOException("Invalid or duplicate event ID");
+        }
+        String title = requireString(obj, "title");
+        if (title.isBlank() || title.length() > MAX_EVENT_TITLE_LENGTH) {
+            throw new IOException("Invalid event title");
+        }
+        String description = requireString(obj, "description");
+        if (description.length() > MAX_EVENT_DESCRIPTION_LENGTH) {
+            throw new IOException("Invalid event description");
+        }
+        long startsAt = requireEpochMillis(obj, "startsAt");
+        if (startsAt <= 0) {
+            throw new IOException("Invalid event startsAt");
+        }
+        long endsAt = requireEpochMillis(obj, "endsAt");
+        if (endsAt != 0 && endsAt <= startsAt) {
+            throw new IOException("Invalid event endsAt");
+        }
+        String targetType = requireString(obj, "targetType");
+        if (!"area".equals(targetType) && !"route".equals(targetType)) {
+            throw new IOException("Invalid event targetType");
+        }
+        String areaPinId = requireString(obj, "areaPinId");
+        List<String> routePinIds = parseRoutePinIds(obj);
+        if ("area".equals(targetType)) {
+            if (areaPinId.isBlank()) {
+                throw new IOException("Area event must reference an area pin");
+            }
+            if (!routePinIds.isEmpty()) {
+                throw new IOException("Area event must not have route pins");
+            }
+        } else {
+            if (!areaPinId.isEmpty()) {
+                throw new IOException("Route event must not have an area pin");
+            }
+            if (routePinIds.size() < MIN_ROUTE_STOPS || routePinIds.size() > MAX_ROUTE_STOPS) {
+                throw new IOException(
+                    "Route event must have " + MIN_ROUTE_STOPS + " to " + MAX_ROUTE_STOPS + " route pins"
+                );
+            }
+        }
+        long publishedAt = requireEpochMillis(obj, "publishedAt");
+        long cancelledAt = requireEpochMillis(obj, "cancelledAt");
+        long updatedAt = requireEpochMillis(obj, "updatedAt");
+        return new MapEvent(
+            id,
+            title,
+            description,
+            startsAt,
+            endsAt,
+            targetType,
+            areaPinId,
+            routePinIds,
+            publishedAt,
+            cancelledAt,
+            updatedAt
+        );
+    }
+
+    private static List<String> parseRoutePinIds(JsonObject obj) throws IOException {
+        JsonElement el = obj.get("routePinIds");
+        if (el == null || !el.isJsonArray()) {
+            throw new IOException("Field 'routePinIds' must be an array");
+        }
+        JsonArray array = el.getAsJsonArray();
+        if (array.size() > MAX_ROUTE_STOPS) {
+            throw new IOException("Too many route pins");
+        }
+        List<String> ids = new ArrayList<>();
+        for (JsonElement entry : array) {
+            if (!entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString()) {
+                throw new IOException("Route pin IDs must be strings");
+            }
+            String id = entry.getAsString();
+            if (id.isBlank() || id.length() > MAX_ID_LENGTH) {
+                throw new IOException("Invalid route pin ID");
+            }
+            ids.add(id);
+        }
+        return List.copyOf(ids);
     }
 
     private static List<String> parseCollectionIds(JsonObject body, List<CollectionInfo> collections) {
@@ -583,6 +1076,84 @@ public final class CommunityHub {
         return trimmed;
     }
 
+    private static String validateEventTitle(String title) {
+        String trimmed = title.trim();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException("Event title cannot be empty");
+        }
+        if (trimmed.length() > MAX_EVENT_TITLE_LENGTH) {
+            throw new IllegalArgumentException(
+                "Event title must be at most " + MAX_EVENT_TITLE_LENGTH + " characters"
+            );
+        }
+        return trimmed;
+    }
+
+    private static String validateEventDescription(String description) {
+        if (description == null) {
+            return "";
+        }
+        String trimmed = description.trim();
+        if (trimmed.length() > MAX_EVENT_DESCRIPTION_LENGTH) {
+            throw new IllegalArgumentException(
+                "Event description must be at most " + MAX_EVENT_DESCRIPTION_LENGTH + " characters"
+            );
+        }
+        return trimmed;
+    }
+
+    private static String validateAreaPin(String areaPinId, List<PinInfo> pins) {
+        String id = areaPinId.trim();
+        if (id.isEmpty()) {
+            throw new IllegalArgumentException("Field 'areaPinId' is required for area events");
+        }
+        PinInfo pin = findPin(pins, id);
+        if (pin == null || pin.radius() <= 0) {
+            throw new IllegalArgumentException("Area pin not found or has no radius: " + id);
+        }
+        return id;
+    }
+
+    private static List<String> validateRoutePinIds(JsonObject body, List<PinInfo> pins) {
+        JsonElement el = body.get("routePinIds");
+        if (el == null || !el.isJsonArray()) {
+            throw new IllegalArgumentException("Field 'routePinIds' must be an array of pin IDs");
+        }
+        JsonArray array = el.getAsJsonArray();
+        if (array.size() < MIN_ROUTE_STOPS || array.size() > MAX_ROUTE_STOPS) {
+            throw new IllegalArgumentException(
+                "Route events require " + MIN_ROUTE_STOPS + " to " + MAX_ROUTE_STOPS + " route pins"
+            );
+        }
+        List<String> ids = new ArrayList<>();
+        for (JsonElement entry : array) {
+            if (entry == null || !entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString()) {
+                throw new IllegalArgumentException("Route pin IDs must be strings");
+            }
+            String id = entry.getAsString().trim();
+            if (id.isEmpty()) {
+                throw new IllegalArgumentException("Route pin IDs cannot be empty");
+            }
+            if (findPin(pins, id) == null) {
+                throw new IllegalArgumentException("Route pin not found: " + id);
+            }
+            ids.add(id);
+        }
+        return List.copyOf(ids);
+    }
+
+    private static PinInfo findPin(List<PinInfo> pins, String id) {
+        if (pins == null) {
+            return null;
+        }
+        for (PinInfo pin : pins) {
+            if (pin != null && id.equals(pin.id())) {
+                return pin;
+            }
+        }
+        return null;
+    }
+
     private static String requireString(JsonObject obj, String key) {
         String value = optionalString(obj, key);
         if (value == null) {
@@ -636,6 +1207,23 @@ public final class CommunityHub {
                 "Field '" + key + "' must be a non-negative integer epoch millis value"
             );
         }
+    }
+
+    private static long requirePositiveEpochMillis(JsonObject obj, String key) {
+        long value = requireEpochMillis(obj, key);
+        if (value <= 0) {
+            throw new IllegalArgumentException(
+                "Field '" + key + "' must be a positive epoch millis value"
+            );
+        }
+        return value;
+    }
+
+    private static long requireOptionalEpochMillis(JsonObject obj, String key) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+            return 0;
+        }
+        return requireEpochMillis(obj, key);
     }
 
 }

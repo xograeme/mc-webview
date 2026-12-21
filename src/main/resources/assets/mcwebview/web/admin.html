@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.0.1</span>
+          <span class="version-badge">v2.0.2</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -294,6 +294,73 @@
             <div id="communityListFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
             <ul id="communityList" class="portal-pair-list" aria-label="Community announcements">
               <li class="meta-subtle">Loading announcements…</li>
+            </ul>
+          </article>
+
+          <article class="ops-card">
+            <div class="ops-card-head">
+              <h2 id="eventFormHeading" class="ops-card-title">New map event</h2>
+            </div>
+            <form id="eventForm" class="ops-form" novalidate>
+              <div class="form-field">
+                <label for="eventTitle">Title</label>
+                <input id="eventTitle" type="text" maxlength="80" required aria-describedby="eventTitleHint">
+                <small id="eventTitleHint" class="meta-subtle">Plain text · up to 80 characters</small>
+              </div>
+              <div class="form-field">
+                <label for="eventDescription">Description <span class="label-opt">(optional)</span></label>
+                <textarea id="eventDescription" rows="4" maxlength="1000" aria-describedby="eventDescriptionHint"></textarea>
+                <small id="eventDescriptionHint" class="meta-subtle">Plain text only · up to 1,000 characters</small>
+              </div>
+              <div class="portal-pair-fields">
+                <div class="form-field">
+                  <label for="eventStartsAt">Starts at</label>
+                  <input id="eventStartsAt" type="datetime-local" step="60" required aria-describedby="eventStartsAtHint">
+                  <small id="eventStartsAtHint" class="meta-subtle">Local time in your browser’s time zone.</small>
+                </div>
+                <div class="form-field">
+                  <label for="eventEndsAt">Ends at <span class="label-opt">(optional)</span></label>
+                  <input id="eventEndsAt" type="datetime-local" step="60" aria-describedby="eventEndsAtHint">
+                  <small id="eventEndsAtHint" class="meta-subtle">Leave blank for an open-ended event.</small>
+                </div>
+              </div>
+              <div class="form-field">
+                <label for="eventTargetType">Target type</label>
+                <select id="eventTargetType">
+                  <option value="area">Area</option>
+                  <option value="route">Route</option>
+                </select>
+              </div>
+              <div id="eventAreaFields" class="form-field">
+                <label for="eventAreaPinId">Area</label>
+                <select id="eventAreaPinId" required aria-describedby="eventAreaHint"></select>
+                <small id="eventAreaHint" class="meta-subtle">Choose a saved map area with a positive radius.</small>
+              </div>
+              <div id="eventRouteFields" class="form-field hidden">
+                <label for="eventRoutePlace">Route stops</label>
+                <div class="portal-pair-fields">
+                  <select id="eventRoutePlace" aria-label="Place to add as a route stop"></select>
+                  <button id="eventRouteAddBtn" class="action-btn" type="button" aria-label="Add stop to route" disabled>Add stop</button>
+                </div>
+                <small id="eventRouteHint" class="meta-subtle">Add 2 to 20 map places in visit order.</small>
+                <ol id="eventRouteStops" class="portal-pair-list" aria-label="Selected route stops"></ol>
+              </div>
+              <div id="eventFormFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
+              <div class="card-actions">
+                <button id="eventSaveBtn" class="action-btn primary" type="submit" aria-label="Save draft map event" disabled>Save draft</button>
+                <button id="eventCancelEditBtn" class="action-btn hidden" type="button" aria-label="Cancel editing map event" disabled>Cancel edit</button>
+              </div>
+            </form>
+          </article>
+
+          <article class="ops-card">
+            <div class="ops-card-head">
+              <h2 class="ops-card-title">Map events</h2>
+              <span id="eventCount" class="version-badge">0 / 50</span>
+            </div>
+            <div id="eventListFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
+            <ul id="eventList" class="portal-pair-list" aria-label="Map events">
+              <li class="meta-subtle">Loading map events…</li>
             </ul>
           </article>
 

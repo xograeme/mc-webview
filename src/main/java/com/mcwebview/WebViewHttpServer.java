@@ -1175,6 +1175,24 @@ public final class WebViewHttpServer {
             .toList();
     }
 
+    private List<CommunityHub.PinInfo> currentPins() {
+        if (pinStore == null) {
+            return List.of();
+        }
+        return pinStore.listPins(null).stream()
+            .map(pin -> new CommunityHub.PinInfo(
+                pin.id(),
+                pin.name(),
+                pin.category(),
+                pin.dimension(),
+                pin.x(),
+                pin.y(),
+                pin.z(),
+                pin.radius()
+            ))
+            .toList();
+    }
+
     private void handleApiCommunity(HttpExchange exchange) throws IOException {
         try (exchange) {
             applyPinHeaders(exchange.getResponseHeaders());
@@ -1188,7 +1206,7 @@ public final class WebViewHttpServer {
                 sendJsonError(exchange, 405, "Method Not Allowed");
                 return;
             }
-            JsonObject payload = community.publicJson(System.currentTimeMillis(), currentCollections());
+            JsonObject payload = community.publicJson(System.currentTimeMillis(), currentCollections(), currentPins());
             if ("HEAD".equalsIgnoreCase(method)) {
                 Headers headers = exchange.getResponseHeaders();
                 headers.set("Content-Type", "application/json; charset=utf-8");
@@ -1212,7 +1230,7 @@ public final class WebViewHttpServer {
                 return;
             }
             if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
-                JsonObject payload = community.adminJson(currentCollections());
+                JsonObject payload = community.adminJson(currentCollections(), currentPins());
                 if ("HEAD".equalsIgnoreCase(method)) {
                     Headers headers = exchange.getResponseHeaders();
                     headers.set("Content-Type", "application/json; charset=utf-8");
@@ -1233,7 +1251,7 @@ public final class WebViewHttpServer {
                 return;
             }
             try {
-                JsonObject payload = community.handleAction(body, currentCollections());
+                JsonObject payload = community.handleAction(body, currentCollections(), currentPins());
                 sendJson(exchange, 200, GSON.toJson(payload));
             } catch (CommunityHub.CommunityStorageException ex) {
                 sendJsonError(exchange, 503, ex.getMessage());

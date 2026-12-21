@@ -336,6 +336,8 @@
       expiryTimer: null,
       expiryAt: 0,
       signature: "",
+      focusedEventId: null,
+      pendingEventId: null,
     },
     demoMode: new URLSearchParams(window.location.search).get("demo") === "1" || window.location.protocol === "file:",
     connectionState: "connecting", // live | demo | offline | connecting
@@ -1970,7 +1972,8 @@
     }
   });
 
-  // Optional public Community panel (announcements and featured collections)
+  // Optional public Community panel (announcements, events and featured collections)
+  const DEMO_TOUR_STOPS = ["demo-spawn-town", "demo-ow-portal", "demo-nether-portal", "demo-nether-bastion"];
   const DEMO_COMMUNITY_DATA = {
     enabled: true,
     announcements: [
@@ -1989,6 +1992,34 @@
         expiresAt: 0,
       },
     ],
+    events: [
+      {
+        id: "demo-event-spawn-plaza",
+        title: "Spawn Plaza Community Build",
+        description: "Join a relaxed build session around the Spawn Plaza. Supplies and an anvil station are available in the trading hall.",
+        startsAt: Date.now() + 2 * 60 * 60 * 1000,
+        endsAt: Date.now() + 4 * 60 * 60 * 1000,
+        targetType: "area",
+        areaPinId: "demo-spawn-town",
+        routePinIds: [],
+        publishedAt: Date.now() - 60 * 60 * 1000,
+        cancelledAt: 0,
+        updatedAt: Date.now() - 60 * 60 * 1000,
+      },
+      {
+        id: "demo-event-portal-tour",
+        title: "Cross-Portal Landmark Tour",
+        description: "A guided route from Spawn Plaza through the Overworld and Nether hubs. Meet at the first stop.",
+        startsAt: Date.now() + 24 * 60 * 60 * 1000,
+        endsAt: 0,
+        targetType: "route",
+        areaPinId: "",
+        routePinIds: [...DEMO_TOUR_STOPS],
+        publishedAt: Date.now() - 2 * 60 * 60 * 1000,
+        cancelledAt: 0,
+        updatedAt: Date.now() - 2 * 60 * 60 * 1000,
+      },
+    ],
     featuredCollections: [
       { id: "demo-portal-tour", name: "Cross-Portal Landmark Tour" },
       { id: "demo-hub-tour", name: "Hub tour" },
@@ -1998,7 +2029,7 @@
   function normalizeCommunityData(payload, mode) {
     const raw = payload && typeof payload === "object" ? payload : {};
     const enabled = raw.enabled === true;
-    const data = { mode, enabled, announcements: [], featuredCollections: [] };
+    const data = { mode, enabled, announcements: [], events: [], featuredCollections: [] };
     if (!enabled) return data;
     if (Array.isArray(raw.announcements)) {
       for (const item of raw.announcements) {
@@ -2021,6 +2052,42 @@
       data.announcements.sort((a, b) =>
         b.publishedAt - a.publishedAt || String(a.id).localeCompare(String(b.id)));
       if (data.announcements.length > 50) data.announcements.length = 50;
+    }
+    if (Array.isArray(raw.events)) {
+      for (const item of raw.events) {
+        if (!item || typeof item !== "object") continue;
+        const id = typeof item.id === "string" ? item.id : "";
+        if (!id || id.length > 120) continue;
+        const publishedAt = Number(item.publishedAt);
+        if (!Number.isFinite(publishedAt) || publishedAt <= 0) continue;
+        const startsAt = Number(item.startsAt);
+        if (!Number.isFinite(startsAt) || startsAt <= 0) continue;
+        let endsAt = Number(item.endsAt);
+        if (!Number.isFinite(endsAt) || endsAt < 0) endsAt = 0;
+        let cancelledAt = Number(item.cancelledAt);
+        if (!Number.isFinite(cancelledAt) || cancelledAt < 0) cancelledAt = 0;
+        const updatedAt = Number(item.updatedAt);
+        const targetType = item.targetType === "route" ? "route" : "area";
+        const areaPinId = targetType === "area" && typeof item.areaPinId === "string" ? item.areaPinId : "";
+        const routePinIds = targetType === "route" && Array.isArray(item.routePinIds)
+          ? item.routePinIds.filter((pinId) => typeof pinId === "string" && pinId && pinId.length <= 120).slice(0, 20)
+          : [];
+        data.events.push({
+          id,
+          title: typeof item.title === "string" ? item.title : "",
+          description: typeof item.description === "string" ? item.description : "",
+          startsAt,
+          endsAt,
+          targetType,
+          areaPinId,
+          routePinIds,
+          publishedAt,
+          cancelledAt,
+          updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
+          destination: item.destination && typeof item.destination === "object" ? item.destination : null,
+        });
+        if (data.events.length >= 50) break;
+      }
     }
     if (Array.isArray(raw.featuredCollections)) {
       const seen = new Set();
@@ -2078,10 +2145,16 @@
     state.community.expiryAt = 0;
   }
 
-  function scheduleCommunityExpiry(announcements) {
+  function scheduleCommunityExpiry(announcements, events = []) {
     let next = Infinity;
     for (const item of announcements) {
       if (item.expiresAt > 0 && item.expiresAt < next) next = item.expiresAt;
+    }
+    const now = Date.now();
+    for (const event of events) {
+      for (const timestamp of [event.startsAt, event.endsAt]) {
+        if (Number.isFinite(timestamp) && timestamp > now && timestamp < next) next = timestamp;
+      }
     }
     if (next === Infinity) {
       cancelCommunityExpiry();
@@ -2098,7 +2171,239 @@
     }, delay);
   }
 
+  const EVENT_STATUS_META = {
+    scheduled: { label: "Scheduled", className: "status-scheduled" },
+    live: { label: "Live now", className: "status-live" },
+    ended: { label: "Ended", className: "status-ended" },
+    cancelled: { label: "Cancelled", className: "status-cancelled" },
+    draft: { label: "Draft", className: "status-cancelled" },
+  };
+
+  let eventDateFormatter = null;
+
+  function formatEventDateTime(timestamp) {
+    const date = new Date(Number(timestamp));
+    if (!Number.isFinite(date.getTime())) return "";
+    try {
+      if (!eventDateFormatter) {
+        eventDateFormatter = new Intl.DateTimeFormat(undefined, {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+          timeZoneName: "short",
+        });
+      }
+      return eventDateFormatter.format(date);
+    } catch {
+      return date.toLocaleString();
+    }
+  }
+
+  function computeEventStatus(event, now = Date.now()) {
+    if (!event || !(event.publishedAt > 0)) return "draft";
+    if (event.cancelledAt > 0) return "cancelled";
+    if (now < event.startsAt) return "scheduled";
+    if (event.endsAt > 0 && now >= event.endsAt) return "ended";
+    return "live";
+  }
+
+  function getEventDestination(event) {
+    const pins = Array.isArray(state.pins) ? state.pins : [];
+    const stored = event?.destination && typeof event.destination === "object" ? event.destination : null;
+    if (event?.targetType === "route") {
+      const ids = Array.isArray(event.routePinIds) ? event.routePinIds : [];
+      if (!pins.length && stored && stored.type === "route") return stored;
+      const pinById = new Map(pins.map((pin) => [pin.id, pin]));
+      const stops = ids.map((id) => {
+        const pin = pinById.get(id);
+        if (!pin) return { id, name: "", dimension: "", x: 0, z: 0, missing: true };
+        return {
+          id,
+          name: pin.name || "",
+          dimension: pin.dimension || "",
+          x: Number(pin.x) || 0,
+          z: Number(pin.z) || 0,
+          missing: false,
+        };
+      });
+      const resolved = stops.filter((stop) => !stop.missing);
+      const first = resolved[0] || null;
+      return {
+        type: "route",
+        available: resolved.length > 0,
+        stopCount: stops.length,
+        missingStops: stops.length - resolved.length,
+        firstStop: first
+          ? { id: first.id, name: first.name, dimension: first.dimension, x: first.x, z: first.z }
+          : null,
+        stops,
+      };
+    }
+    const pin = pins.find((item) => item.id === event?.areaPinId);
+    if (pin && pin.radius > 0) {
+      return {
+        type: "area",
+        available: true,
+        pinId: pin.id,
+        name: pin.name || "",
+        dimension: pin.dimension || "",
+        x: Number(pin.x) || 0,
+        y: Number(pin.y) || 0,
+        z: Number(pin.z) || 0,
+        radius: Number(pin.radius) || 0,
+      };
+    }
+    if (!pins.length && stored && stored.type === "area") return stored;
+    return {
+      type: "area",
+      available: false,
+      pinId: event?.areaPinId || "",
+      name: "",
+      dimension: "",
+      x: 0,
+      y: 0,
+      z: 0,
+      radius: 0,
+    };
+  }
+
+  function describeEventDestination(event) {
+    const destination = getEventDestination(event);
+    if (!destination) return "Destination unavailable.";
+    if (destination.type === "area") {
+      if (!destination.available) return "Area unavailable.";
+      const name = destination.name || "Area";
+      const dimension = destination.dimension ? `${getDimMeta(destination.dimension).label} · ` : "";
+      const x = Math.round(Number(destination.x) || 0);
+      const z = Math.round(Number(destination.z) || 0);
+      return `${name} · ${dimension}X ${x}, Z ${z}`;
+    }
+    const stopCount = Number.isFinite(Number(destination.stopCount))
+      ? Number(destination.stopCount)
+      : (Array.isArray(destination.stops) ? destination.stops.length : 0);
+    const missing = Number(destination.missingStops) || 0;
+    let text = destination.available ? `${stopCount} stop${stopCount === 1 ? "" : "s"}` : "Route unavailable.";
+    if (!destination.available && stopCount > 0) {
+      text += ` · ${stopCount} stop${stopCount === 1 ? "" : "s"}`;
+    }
+    if (missing > 0) text += ` · ${missing} missing stop${missing === 1 ? "" : "s"}`;
+    return text;
+  }
+
+  function getPublishedCommunityEvent(eventId) {
+    const data = state.community.data;
+    if (!data || !data.enabled || data.mode !== communityMode()) return null;
+    if (!Array.isArray(data.events)) return null;
+    return data.events.find((event) => event.id === eventId && event.publishedAt > 0) || null;
+  }
+
+  function buildEventShareUrl(eventId) {
+    const mapHash = formatMapHash(
+      state.activeDimension,
+      state.camera.targetX,
+      state.camera.targetZ,
+      state.camera.targetZoom
+    );
+    try {
+      const url = new URL(window.location.href);
+      for (const key of ATLAS_QUERY_KEYS) url.searchParams.delete(key);
+      url.searchParams.set("event", eventId);
+      if (state.demoMode) url.searchParams.set("demo", "1");
+      url.hash = mapHash;
+      return url.toString();
+    } catch {
+      const params = new URLSearchParams();
+      params.set("event", eventId);
+      if (state.demoMode) params.set("demo", "1");
+      return `${window.location.pathname}?${params.toString()}${mapHash}`;
+    }
+  }
+
+  function loadReadOnlyEventRoute(event) {
+    const ids = (Array.isArray(event.routePinIds) ? event.routePinIds : [])
+      .filter((id) => typeof id === "string" && id && id.length <= 120)
+      .slice(0, ROUTE_STOP_LIMIT);
+    if (!ids.length) return false;
+    const destination = getEventDestination(event);
+    const first = destination && destination.type === "route" && Array.isArray(destination.stops)
+      ? destination.stops.find((stop) => !stop.missing)
+      : (destination && destination.firstStop) || null;
+    sharedRoute = true;
+    routeIds = ids;
+    routeVisible.checked = true;
+    sharedRouteControls.classList.remove("hidden");
+    routeGeometryKey = routeChoicesKey = "";
+    if (first && first.dimension && first.dimension !== state.activeDimension) {
+      setActiveDimension(first.dimension, true);
+    }
+    syncRoute();
+    return routeIds.length > 0;
+  }
+
+  function focusCommunityEventArea(event) {
+    const destination = getEventDestination(event);
+    if (!destination || destination.type !== "area" || !destination.available) return false;
+    const pin = state.pins.find((item) => item.id === event.areaPinId && item.radius > 0);
+    if (!pin) return false;
+    focusPin(pin.id, true);
+    return true;
+  }
+
+  function applyCommunityEventDestination(event) {
+    if (!event) return false;
+    if (event.targetType === "route") return loadReadOnlyEventRoute(event);
+    return focusCommunityEventArea(event);
+  }
+
+  function processPendingEventDeepLink() {
+    const eventId = state.community.pendingEventId;
+    if (!eventId) return;
+    const data = state.community.data;
+    if (!state.data || !data || data.mode !== communityMode()) return;
+    if (data.enabled && !isCommunityAvailable()) return;
+    state.community.pendingEventId = null;
+    const event = data.enabled ? getPublishedCommunityEvent(eventId) : null;
+    if (!event) {
+      setAtlasViewNotice("Event unavailable.");
+      return;
+    }
+    state.community.focusedEventId = event.id;
+    setAtlasViewNotice("");
+    setCommunityOpen(true, false);
+    applyCommunityEventDestination(event);
+  }
+
+  function viewCommunityEvent(eventId) {
+    const event = getPublishedCommunityEvent(eventId);
+    if (!event) {
+      setAtlasViewNotice("Event unavailable.");
+      return;
+    }
+    if (!applyCommunityEventDestination(event)) {
+      setAtlasViewNotice("Event destination unavailable.");
+      return;
+    }
+    setCommunityOpen(false, true);
+  }
+
+  function copyCommunityEventLink(eventId, button) {
+    const url = buildEventShareUrl(eventId);
+    copyTextWithFeedback(url, "Copy event link:", () => {
+      const original = button.textContent;
+      button.textContent = "Copied!";
+      setTimeout(() => {
+        if (button.isConnected) button.textContent = original;
+      }, 1400);
+    });
+  }
+
   function renderCommunity() {
+    if (state.community.pendingEventId && state.data && state.community.data
+      && state.community.data.mode === communityMode()) {
+      processPendingEventDeepLink();
+    }
     const available = isCommunityAvailable();
     communityBtn.classList.toggle("hidden", !available);
     communityBtn.disabled = !available;
@@ -2118,23 +2423,40 @@
     }
     const announcements = getVisibleCommunityAnnouncements();
     const data = state.community.data;
+    const events = data && data.mode === communityMode() && Array.isArray(data.events) ? data.events : [];
     const featured = data && data.mode === communityMode() ? data.featuredCollections : [];
     const signature = JSON.stringify([
       communityMode(),
       announcements.map((item) => [item.id, item.title, item.body, item.publishedAt, item.expiresAt]),
+      events.map((event) => [
+        event.id,
+        event.title,
+        event.description,
+        event.startsAt,
+        event.endsAt,
+        event.targetType,
+        event.areaPinId,
+        event.routePinIds,
+        event.publishedAt,
+        event.cancelledAt,
+        event.updatedAt,
+        computeEventStatus(event),
+        describeEventDestination(event),
+      ]),
       featured.map((item) => [item.id, item.name]),
+      state.community.focusedEventId || "",
     ]);
-    scheduleCommunityExpiry(announcements);
+    scheduleCommunityExpiry(announcements, events);
     if (signature === state.community.signature) return;
     state.community.signature = signature;
     const focusedCollection = communityBodyEl.contains(document.activeElement)
       ? document.activeElement.dataset.communityCollection || null
       : null;
     const body = document.createDocumentFragment();
-    if (!announcements.length && !featured.length) {
+    if (!announcements.length && !events.length && !featured.length) {
       const empty = document.createElement("p");
       empty.className = "community-empty";
-      empty.textContent = "No announcements or featured collections right now.";
+      empty.textContent = "No announcements, events, or featured collections right now.";
       body.appendChild(empty);
     }
     if (announcements.length) {
@@ -2175,6 +2497,100 @@
           article.appendChild(meta);
         }
         list.appendChild(article);
+      }
+      section.append(heading, list);
+      body.appendChild(section);
+    }
+    if (events.length) {
+      const section = document.createElement("section");
+      section.className = "community-section";
+      section.setAttribute("aria-labelledby", "communityEventsHeading");
+      const heading = document.createElement("h3");
+      heading.id = "communityEventsHeading";
+      heading.textContent = "Events";
+      const list = document.createElement("div");
+      list.className = "community-events";
+      for (const event of events) {
+        const status = computeEventStatus(event);
+        const statusMeta = EVENT_STATUS_META[status] || EVENT_STATUS_META.scheduled;
+        const card = document.createElement("article");
+        card.className = "community-event-card";
+        card.dataset.eventId = event.id;
+        card.dataset.eventStatus = status;
+        const highlighted = Boolean(state.community.focusedEventId && state.community.focusedEventId === event.id);
+        if (highlighted) {
+          card.classList.add("community-event-highlight");
+          card.setAttribute("aria-current", "true");
+        }
+        const header = document.createElement("div");
+        header.className = "community-event-header";
+        const title = document.createElement("h4");
+        title.className = "community-event-title";
+        title.textContent = event.title || "Event";
+        const badge = document.createElement("span");
+        badge.className = `event-status-badge ${statusMeta.className}`;
+        badge.textContent = statusMeta.label;
+        header.append(title, badge);
+        card.appendChild(header);
+
+        const startText = formatEventDateTime(event.startsAt);
+        const endText = event.endsAt > 0 ? formatEventDateTime(event.endsAt) : "";
+        if (startText || endText) {
+          const timeRow = document.createElement("p");
+          timeRow.className = "community-event-time";
+          if (startText) {
+            timeRow.appendChild(document.createTextNode("Starts "));
+            const startTime = document.createElement("time");
+            try {
+              startTime.dateTime = new Date(event.startsAt).toISOString();
+            } catch {
+              // Keep rendered text if timestamp is outside the Date range.
+            }
+            startTime.textContent = startText;
+            timeRow.appendChild(startTime);
+          }
+          if (endText) {
+            if (startText) timeRow.appendChild(document.createTextNode(" · Ends "));
+            else timeRow.appendChild(document.createTextNode("Ends "));
+            const endTime = document.createElement("time");
+            try {
+              endTime.dateTime = new Date(event.endsAt).toISOString();
+            } catch {
+              // Keep rendered text if timestamp is outside the Date range.
+            }
+            endTime.textContent = endText;
+            timeRow.appendChild(endTime);
+          }
+          card.appendChild(timeRow);
+        }
+
+        const destination = document.createElement("p");
+        destination.className = "community-event-destination";
+        destination.textContent = describeEventDestination(event);
+        card.appendChild(destination);
+
+        if (event.description) {
+          const description = document.createElement("p");
+          description.className = "community-event-description";
+          description.textContent = event.description;
+          card.appendChild(description);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "community-event-actions";
+        const viewBtn = document.createElement("button");
+        viewBtn.type = "button";
+        viewBtn.className = "action-btn community-event-btn";
+        viewBtn.textContent = "View on map";
+        viewBtn.addEventListener("click", () => viewCommunityEvent(event.id));
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "action-btn community-event-btn";
+        copyBtn.textContent = "Copy link";
+        copyBtn.addEventListener("click", () => copyCommunityEventLink(event.id, copyBtn));
+        actions.append(viewBtn, copyBtn);
+        card.appendChild(actions);
+        list.appendChild(card);
       }
       section.append(heading, list);
       body.appendChild(section);
@@ -2242,7 +2658,7 @@
   }
 
   function applyCommunityPayload(payload, mode) {
-    if (mode === "live" && (state.demoMode || state.connectionState !== "live")) return;
+    if (mode === "live" && (state.demoMode || (state.connectionState !== "live" && state.connectionState !== "connecting"))) return;
     if (mode === "demo" && !state.demoMode) return;
     state.community.data = normalizeCommunityData(payload, mode);
     renderCommunity();
@@ -2269,9 +2685,12 @@
     renderCommunity();
   }
 
-  async function maybeRefreshCommunity() {
-    if (state.demoMode || state.connectionState !== "live" || !state.data || document.hidden) return;
+  async function maybeRefreshCommunity({ allowConnecting = false } = {}) {
+    if (state.demoMode || document.hidden) return;
     if (state.community.request) return;
+    const connecting = allowConnecting && state.connectionState === "connecting";
+    if (state.connectionState !== "live" && !connecting) return;
+    if (!state.data && !connecting) return;
     const now = Date.now();
     if (now - state.community.lastAttemptAt < COMMUNITY_REFRESH_MS) return;
     const request = new AbortController();
@@ -2283,7 +2702,8 @@
       const response = await fetch("/api/community", { cache: "no-store", signal: request.signal });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const json = await response.json();
-      if (request.signal.aborted || seq !== state.community.seq || state.demoMode || state.connectionState !== "live") return;
+      if (request.signal.aborted || seq !== state.community.seq || state.demoMode
+        || (state.connectionState !== "live" && state.connectionState !== "connecting")) return;
       if (state.community.request === request) state.community.request = null;
       applyCommunityPayload(json, "live");
     } catch (_err) {
@@ -2677,7 +3097,6 @@
     setRouteOpen(true);
   });
   document.getElementById("routeClose").addEventListener("click", () => setRouteOpen(false));
-  const DEMO_TOUR_STOPS = ["demo-spawn-town", "demo-ow-portal", "demo-nether-portal", "demo-nether-bastion"];
   const demoTourBar = document.getElementById("demoTourBar");
   const demoTourStartWrap = document.getElementById("demoTourStartWrap");
   const demoTourActiveWrap = document.getElementById("demoTourActiveWrap");
@@ -5582,7 +6001,7 @@
 
   const ATLAS_VIEW_VERSION = "1";
   const SHARED_COLLECTION_LIMIT = 48;
-  const ATLAS_QUERY_KEYS = ["atlas", "layers", "collection", "route", "routeVisible", "tour"];
+  const ATLAS_QUERY_KEYS = ["atlas", "layers", "collection", "route", "routeVisible", "tour", "event"];
   const ATLAS_LAYERS = [
     ["elevation", "showElevation", toggleElevationBtn],
     ["terrain", "showTerrain", toggleTerrainBtn],
@@ -6628,6 +7047,10 @@
   });
 
   // Boot (parse initial URL hash deep-link before first poll so it wins over spawn-center)
+  const initialEventId = new URLSearchParams(window.location.search).get("event");
+  if (initialEventId && initialEventId.length <= 120) {
+    state.community.pendingEventId = initialEventId;
+  }
   state.pendingDeepLink = parseMapHash(window.location.hash);
   if (state.pendingDeepLink) {
     const dl = state.pendingDeepLink;
@@ -6645,6 +7068,10 @@
   resizeCanvas();
   renderPinCategoryChips();
   updatePinEditControls();
+  if (state.community.pendingEventId) {
+    if (state.demoMode) applyDemoCommunity();
+    else maybeRefreshCommunity({ allowConnecting: true });
+  }
   pollStatus();
   setInterval(pollStatus, POLL_INTERVAL_MS);
   requestAnimationFrame(renderFrame);
