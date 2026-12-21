@@ -485,6 +485,764 @@
     event.preventDefault();
     changePortalPair(null);
   });
+
+  // Community panel (operator announcements and featured atlas collections)
+  const communityEnabledToggle = el("communityEnabledToggle");
+  const communityStatus = el("communityStatus");
+  const communityFeedback = el("communityFeedback");
+  const communityForm = el("communityForm");
+  const communityFormHeading = el("communityFormHeading");
+  const communityTitle = el("communityTitle");
+  const communityBody = el("communityBody");
+  const communityExpiry = el("communityExpiry");
+  const communityFormFeedback = el("communityFormFeedback");
+  const communitySaveBtn = el("communitySaveBtn");
+  const communityCancelEditBtn = el("communityCancelEditBtn");
+  const communityCount = el("communityCount");
+  const communityListFeedback = el("communityListFeedback");
+  const communityList = el("communityList");
+  const communityCollections = el("communityCollections");
+  const communityCollectionsNote = el("communityCollectionsNote");
+  const communityFeaturedCount = el("communityFeaturedCount");
+  const communityFeaturedSave = el("communityFeaturedSave");
+  const communityFeaturedFeedback = el("communityFeaturedFeedback");
+
+  const COMMUNITY_TITLE_MAX = 80;
+  const COMMUNITY_BODY_MAX = 2000;
+  const COMMUNITY_MAX_ANNOUNCEMENTS = 50;
+  const COMMUNITY_MAX_FEATURED = 8;
+  const COMMUNITY_REFRESH_MS = 5000;
+
+  let communityRequest = null;
+  let communityLastRefresh = 0;
+  let communityData = null;
+  let communityBusy = false;
+  let communityEditingKey = null;
+  let communityEditingId = null;
+  let communityListSignature = "";
+  let communityCollectionsSignature = "";
+  let communityFeaturedDirty = false;
+  let communityFeaturedSelection = new Set();
+  let communityStaleFeaturedCount = 0;
+  let communityDeleteConfirmKey = null;
+  let communityDeleteConfirmTimer = null;
+  let demoCommunity = null;
+
+  function setCommunityFeedback(element, message, isError) {
+    if (!element) return;
+    element.textContent = message || "";
+    element.classList.toggle("error", Boolean(isError));
+  }
+
+  function clearCommunityLoadError() {
+    communityStatus.classList.remove("ops-feedback", "error");
+  }
+
+  function normalizeCommunityData(raw) {
+    const toTime = value => {
+      const number = Number(value);
+      return Number.isFinite(number) ? number : 0;
+    };
+    const announcements = Array.isArray(raw?.announcements) ? raw.announcements
+      .filter(item => item && item.id !== null && item.id !== undefined)
+      .map(item => ({
+        id: item.id,
+        title: typeof item.title === "string" ? item.title : String(item.title ?? ""),
+        body: typeof item.body === "string" ? item.body : String(item.body ?? ""),
+        publishedAt: toTime(item.publishedAt),
+        expiresAt: toTime(item.expiresAt),
+      })) : [];
+    const collections = Array.isArray(raw?.collections) ? raw.collections
+      .filter(item => item && item.id !== null && item.id !== undefined)
+      .map(item => ({
+        id: item.id,
+        name: typeof item.name === "string" ? item.name : String(item.name ?? ""),
+      })) : [];
+    const featuredCollectionIds = Array.isArray(raw?.featuredCollectionIds)
+      ? raw.featuredCollectionIds.filter(id => id !== null && id !== undefined)
+      : [];
+    return { enabled: Boolean(raw?.enabled), announcements, featuredCollectionIds, collections };
+  }
+
+  function createDemoCommunity() {
+    const now = Date.now();
+    return {
+      enabled: false,
+      announcements: [
+        {
+          id: "demo-announcement-welcome",
+          title: "Welcome to the demo server",
+          body: "This sample published announcement shows how operator updates appear in the public Community panel.\n\nUse Demo Preview to try creating a draft, publishing, expiring and selecting featured atlas collections.",
+          publishedAt: now - 3600000,
+          expiresAt: 0,
+        },
+        {
+          id: "demo-announcement-draft",
+          title: "Draft: Weekend build event",
+          body: "This draft is private and stays hidden from the public panel until it is published.",
+          publishedAt: 0,
+          expiresAt: 0,
+        },
+      ],
+      featuredCollectionIds: [],
+      collections: [
+        { id: "demo-collection-spawn", name: "Spawn highlights" },
+        { id: "demo-collection-nether", name: "Nether hubs" },
+        { id: "demo-collection-builds", name: "Community builds" },
+      ],
+    };
+  }
+
+  function ensureDemoCommunity() {
+    if (!demoCommunity) demoCommunity = createDemoCommunity();
+    return demoCommunity;
+  }
+
+  function demoCommunityAction(action) {
+    const data = ensureDemoCommunity();
+    const now = Date.now();
+    const announcements = data.announcements;
+    if (action.action === "setEnabled") {
+      data.enabled = Boolean(action.enabled);
+    } else if (action.action === "setFeatured") {
+      if (!Array.isArray(action.collectionIds) || action.collectionIds.length > COMMUNITY_MAX_FEATURED) {
+        throw new Error(`Choose up to ${COMMUNITY_MAX_FEATURED} featured collections.`);
+      }
+      const validIds = new Set(data.collections.map(item => String(item.id)));
+      const selectedIds = action.collectionIds.map(id => String(id));
+      if (selectedIds.some(id => !validIds.has(id))) {
+        throw new Error("One or more selected collections no longer exist.");
+      }
+      const nextIds = [...new Set(selectedIds)];
+      data.featuredCollectionIds = nextIds.map(id => data.collections.find(item => String(item.id) === id).id);
+    } else if (action.action === "save") {
+      const title = String(action.title ?? "").trim();
+      const body = String(action.body ?? "").trim();
+      const expiresAt = Number(action.expiresAt ?? 0);
+      if (!title || title.length > COMMUNITY_TITLE_MAX) {
+        throw new Error(`Title is required and must be ${COMMUNITY_TITLE_MAX} characters or fewer.`);
+      }
+      if (!body || body.length > COMMUNITY_BODY_MAX) {
+        throw new Error(`Body is required and must be ${COMMUNITY_BODY_MAX.toLocaleString()} characters or fewer.`);
+      }
+      if (!Number.isFinite(expiresAt) || expiresAt < 0) throw new Error("Enter a valid expiry time or leave it blank.");
+      if (action.id !== undefined && action.id !== null) {
+        const record = announcements.find(item => String(item.id) === String(action.id));
+        if (!record) throw new Error("That announcement no longer exists.");
+        if (record.expiresAt > 0 && record.expiresAt <= now && (expiresAt === 0 || expiresAt > now)) {
+          record.publishedAt = 0;
+        }
+        record.title = title;
+        record.body = body;
+        record.expiresAt = Math.trunc(expiresAt);
+      } else {
+        if (announcements.length >= COMMUNITY_MAX_ANNOUNCEMENTS) {
+          throw new Error(`You can keep up to ${COMMUNITY_MAX_ANNOUNCEMENTS} announcements.`);
+        }
+        announcements.push({
+          id: "demo-announcement-" + now + "-" + Math.random().toString(36).slice(2, 7),
+          title,
+          body,
+          publishedAt: 0,
+          expiresAt: Math.trunc(expiresAt),
+        });
+      }
+    } else if (action.action === "publish") {
+      const record = announcements.find(item => String(item.id) === String(action.id));
+      if (!record) throw new Error("That announcement no longer exists.");
+      if (record.expiresAt > 0 && record.expiresAt <= now) {
+        throw new Error("Set an expiry in the future before publishing.");
+      }
+      record.publishedAt = now;
+    } else if (action.action === "expire") {
+      const record = announcements.find(item => String(item.id) === String(action.id));
+      if (!record) throw new Error("That announcement no longer exists.");
+      if (!(record.publishedAt > 0)) throw new Error("Only published announcements can be expired.");
+      record.expiresAt = now;
+    } else if (action.action === "delete") {
+      const index = announcements.findIndex(item => String(item.id) === String(action.id));
+      if (index < 0) throw new Error("That announcement no longer exists.");
+      announcements.splice(index, 1);
+    } else {
+      throw new Error("Unknown community action.");
+    }
+    return data;
+  }
+
+  function clearCommunityDeleteConfirm() {
+    if (communityDeleteConfirmTimer) {
+      clearTimeout(communityDeleteConfirmTimer);
+      communityDeleteConfirmTimer = null;
+    }
+    communityDeleteConfirmKey = null;
+  }
+
+  function communityAnnouncementStatus(item, now) {
+    if (!(item.publishedAt > 0)) return "draft";
+    if (item.expiresAt > 0 && item.expiresAt <= now) return "expired";
+    return "published";
+  }
+
+  function formatCommunityTime(ms) {
+    if (!(ms > 0)) return "unknown";
+    const date = new Date(ms);
+    return Number.isNaN(date.getTime()) ? "unknown" : date.toLocaleString();
+  }
+
+  function toLocalDateTimeValue(ms) {
+    if (!(ms > 0)) return "";
+    const date = new Date(ms);
+    if (Number.isNaN(date.getTime())) return "";
+    const pad = value => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function describeCommunityMeta(item, status) {
+    if (status === "draft") {
+      const expiry = item.expiresAt > 0 ? `expiry ${formatCommunityTime(item.expiresAt)}` : "no expiry";
+      return `Draft · private · ${expiry}`;
+    }
+    if (status === "expired") {
+      return `Published ${formatCommunityTime(item.publishedAt)} · expired ${formatCommunityTime(item.expiresAt)}`;
+    }
+    const expiry = item.expiresAt > 0 ? `expires ${formatCommunityTime(item.expiresAt)}` : "no expiry";
+    return `Published ${formatCommunityTime(item.publishedAt)} · ${expiry}`;
+  }
+
+  function findCommunityAnnouncement(key) {
+    if (!communityData) return null;
+    return communityData.announcements.find(item => String(item.id) === String(key)) || null;
+  }
+
+  function renderCommunityControls(data) {
+    const loaded = Boolean(data);
+    communityEnabledToggle.disabled = !loaded || communityBusy;
+    const enabled = Boolean(data?.enabled);
+    communityEnabledToggle.textContent = enabled ? "On" : "Off";
+    communityEnabledToggle.setAttribute("aria-checked", String(enabled));
+    clearCommunityLoadError();
+    communityStatus.textContent = loaded
+      ? enabled
+        ? "Public panel is on · Published announcements and featured collections are visible to players."
+        : "Public panel is off · Saved announcements, drafts and featured collections stay private."
+      : "Loading community settings…";
+    communityFeaturedSave.disabled = !loaded || communityBusy;
+  }
+
+  function syncCommunityFormControls() {
+    const loaded = Boolean(communityData);
+    const editing = communityEditingKey !== null;
+    communityFormHeading.textContent = editing ? "Edit announcement" : "New announcement";
+    communitySaveBtn.textContent = editing ? "Save changes" : "Save draft";
+    communityCancelEditBtn.classList.toggle("hidden", !editing);
+    communitySaveBtn.disabled = !loaded || communityBusy;
+    communityCancelEditBtn.disabled = communityBusy;
+  }
+
+  function renderCommunityAnnouncements(data) {
+    const now = Date.now();
+    const rowsData = data.announcements.map(item => ({
+      item,
+      key: String(item.id),
+      status: communityAnnouncementStatus(item, now),
+    }));
+    const signature = JSON.stringify([
+      communityBusy,
+      communityDeleteConfirmKey || "",
+      rowsData.map(({ item, key, status }) => [key, item.title, item.body, item.publishedAt, item.expiresAt, status]),
+    ]);
+    if (signature === communityListSignature) return;
+    communityListSignature = signature;
+
+    const active = document.activeElement;
+    const focus = active && communityList.contains(active) && active.dataset?.communityAction
+      ? { action: active.dataset.communityAction, id: active.dataset.communityId || "" }
+      : null;
+
+    const rows = rowsData.map(({ item, key, status }) => {
+      const row = document.createElement("li");
+      const detail = document.createElement("div");
+      const titleEl = document.createElement("strong");
+      const displayTitle = item.title || "Untitled announcement";
+      titleEl.textContent = displayTitle;
+      titleEl.style.overflowWrap = "anywhere";
+      const metaEl = document.createElement("span");
+      metaEl.textContent = " · " + describeCommunityMeta(item, status);
+      const bodyEl = document.createElement("span");
+      bodyEl.style.display = "block";
+      bodyEl.style.whiteSpace = "pre-wrap";
+      bodyEl.textContent = item.body || "";
+      detail.append(titleEl, metaEl, bodyEl);
+
+      const actions = document.createElement("div");
+      actions.className = "demo-scenario-actions";
+      const addAction = (action, label, className, ariaLabel) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = className;
+        button.textContent = label;
+        button.dataset.communityAction = action;
+        button.dataset.communityId = key;
+        button.disabled = communityBusy;
+        button.setAttribute("aria-label", ariaLabel);
+        actions.append(button);
+      };
+      addAction("edit", "Edit", "action-btn", `Edit announcement ${displayTitle}`);
+      if (status === "draft") {
+        addAction("publish", "Publish", "action-btn primary", `Publish announcement ${displayTitle}`);
+      } else if (status === "expired") {
+        addAction("publish", "Republish", "action-btn primary", `Republish announcement ${displayTitle}`);
+      } else {
+        addAction("expire", "Expire", "action-btn", `Expire announcement ${displayTitle}`);
+      }
+      const confirming = communityDeleteConfirmKey === key;
+      addAction("delete", confirming ? "Confirm delete" : "Delete", confirming ? "action-btn danger confirming" : "action-btn danger",
+        confirming ? `Confirm deleting announcement ${displayTitle}` : `Delete announcement ${displayTitle}`);
+      row.append(detail, actions);
+      return row;
+    });
+    if (!rows.length) {
+      const empty = document.createElement("li");
+      empty.className = "meta-subtle";
+      empty.textContent = "No announcements yet. Save a draft to get started.";
+      rows.push(empty);
+    }
+    communityList.replaceChildren(...rows);
+    communityCount.textContent = `${data.announcements.length} / ${COMMUNITY_MAX_ANNOUNCEMENTS}`;
+
+    if (focus) {
+      const next = [...communityList.querySelectorAll("button[data-community-action]")].find(button =>
+        button.dataset.communityAction === focus.action && button.dataset.communityId === focus.id);
+      if (next && !next.disabled) next.focus();
+    }
+  }
+
+  function onCommunityCollectionToggle(event) {
+    const checkbox = event.currentTarget;
+    const key = checkbox.dataset.collectionId || "";
+    if (!communityData || communityBusy) {
+      if (communityData) renderFeaturedCollections(communityData);
+      return;
+    }
+    if (checkbox.checked) {
+      if (communityFeaturedSelection.size >= COMMUNITY_MAX_FEATURED) {
+        checkbox.checked = false;
+        setCommunityFeedback(communityFeaturedFeedback, `Choose up to ${COMMUNITY_MAX_FEATURED} featured collections.`, true);
+        renderFeaturedCollections(communityData);
+        return;
+      }
+      communityFeaturedSelection.add(key);
+    } else {
+      communityFeaturedSelection.delete(key);
+    }
+    communityFeaturedDirty = true;
+    setCommunityFeedback(communityFeaturedFeedback, "", false);
+    renderFeaturedCollections(communityData);
+  }
+
+  function renderFeaturedCollections(data) {
+    const collections = data.collections;
+    const validIds = new Set(collections.map(item => String(item.id)));
+    for (const id of [...communityFeaturedSelection]) {
+      if (!validIds.has(id)) communityFeaturedSelection.delete(id);
+    }
+    const selectedCount = communityFeaturedSelection.size;
+    const atLimit = selectedCount >= COMMUNITY_MAX_FEATURED;
+    const active = document.activeElement;
+    const focusId = active && communityCollections.contains(active) && active.dataset?.collectionId
+      ? active.dataset.collectionId
+      : null;
+    const signature = JSON.stringify([
+      communityBusy,
+      atLimit,
+      [...communityFeaturedSelection].sort(),
+      collections.map(item => [String(item.id), item.name]),
+    ]);
+    if (signature !== communityCollectionsSignature) {
+      communityCollectionsSignature = signature;
+      if (!collections.length) {
+        const empty = document.createElement("span");
+        empty.className = "meta-subtle";
+        empty.textContent = "No atlas collections available yet.";
+        communityCollections.replaceChildren(empty);
+      } else {
+        const names = collections.map(item => (item.name || "").trim() || "Unnamed collection");
+        const nameCounts = new Map();
+        for (const name of names) nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+        const rows = collections.map((item, index) => {
+          const key = String(item.id);
+          const name = names[index];
+          const displayName = (nameCounts.get(name) || 0) > 1 ? `${name} (${key})` : name;
+          const label = document.createElement("label");
+          const text = document.createElement("span");
+          text.textContent = displayName;
+          const checkbox = document.createElement("input");
+          checkbox.type = "checkbox";
+          checkbox.value = key;
+          checkbox.dataset.collectionId = key;
+          checkbox.checked = communityFeaturedSelection.has(key);
+          checkbox.disabled = communityBusy || (atLimit && !checkbox.checked);
+          checkbox.setAttribute("aria-label", `Feature atlas collection ${displayName}`);
+          checkbox.addEventListener("change", onCommunityCollectionToggle);
+          label.append(text, checkbox);
+          return label;
+        });
+        communityCollections.replaceChildren(...rows);
+      }
+      if (focusId) {
+        const next = [...communityCollections.querySelectorAll("input[data-collection-id]")]
+          .find(input => input.dataset.collectionId === focusId);
+        if (next && !next.disabled) next.focus();
+      }
+    }
+    communityFeaturedCount.textContent = `${selectedCount} / ${COMMUNITY_MAX_FEATURED}`;
+    const note = communityStaleFeaturedCount > 0
+      ? `${communityStaleFeaturedCount} featured collection link${communityStaleFeaturedCount === 1 ? "" : "s"} no longer exist in the atlas and will be removed when you save.`
+      : collections.length === 0 && selectedCount === 0
+        ? "Create an atlas collection before featuring collections."
+        : "";
+    communityCollectionsNote.textContent = note;
+    communityCollectionsNote.classList.toggle("error", communityStaleFeaturedCount > 0);
+  }
+
+  function applyCommunityAdminData(data) {
+    communityData = data;
+    if (communityDeleteConfirmKey && !data.announcements.some(item => String(item.id) === communityDeleteConfirmKey)) {
+      clearCommunityDeleteConfirm();
+    }
+    const existingIds = new Set(data.collections.map(item => String(item.id)));
+    if (!communityFeaturedDirty) {
+      communityFeaturedSelection = new Set(data.featuredCollectionIds
+        .filter(id => existingIds.has(String(id)))
+        .map(id => String(id)));
+    } else {
+      for (const id of [...communityFeaturedSelection]) {
+        if (!existingIds.has(id)) communityFeaturedSelection.delete(id);
+      }
+    }
+    communityStaleFeaturedCount = data.featuredCollectionIds
+      .filter(id => !existingIds.has(String(id))).length;
+    renderCommunityControls(data);
+    renderCommunityAnnouncements(data);
+    renderFeaturedCollections(data);
+    syncCommunityFormControls();
+  }
+
+  function syncCommunityBusyState() {
+    if (communityData) {
+      renderCommunityControls(communityData);
+      renderCommunityAnnouncements(communityData);
+      renderFeaturedCollections(communityData);
+    } else {
+      communityEnabledToggle.disabled = true;
+      communityFeaturedSave.disabled = true;
+    }
+    syncCommunityFormControls();
+  }
+
+  function resetCommunityForm(options = {}) {
+    const { clearFeedback = true } = options;
+    communityEditingKey = null;
+    communityEditingId = null;
+    communityTitle.value = "";
+    communityBody.value = "";
+    communityExpiry.value = "";
+    for (const input of [communityTitle, communityBody, communityExpiry]) input.removeAttribute("aria-invalid");
+    if (clearFeedback) setCommunityFeedback(communityFormFeedback, "", false);
+    syncCommunityFormControls();
+  }
+
+  function startCommunityEdit(record) {
+    if (!record || communityBusy) return;
+    communityEditingKey = String(record.id);
+    communityEditingId = record.id;
+    communityTitle.value = record.title;
+    communityBody.value = record.body;
+    communityExpiry.value = toLocalDateTimeValue(record.expiresAt);
+    for (const input of [communityTitle, communityBody, communityExpiry]) input.removeAttribute("aria-invalid");
+    setCommunityFeedback(communityFormFeedback, "", false);
+    syncCommunityFormControls();
+    communityTitle.focus();
+  }
+
+  async function performCommunityAction(action, successMessage, feedbackElement) {
+    if (!state.unlocked || communityBusy || !communityData) return false;
+    const session = state.session;
+    communityRequest?.abort();
+    communityRequest = null;
+    communityBusy = true;
+    clearCommunityDeleteConfirm();
+    setCommunityFeedback(feedbackElement, state.demoMode ? "Updating demo…" : "Saving…", false);
+    syncCommunityBusyState();
+    let data = null;
+    try {
+      if (state.demoMode) {
+        data = normalizeCommunityData(demoCommunityAction(action));
+        demoCommunity = data;
+      } else {
+        const response = await adminFetch("/api/admin/community", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(action),
+        });
+        const body = await response.json().catch(() => ({}));
+        if (session !== state.session) return false;
+        if (!response.ok) {
+          throw new Error(body.error || `Community update failed (HTTP ${response.status}).`);
+        }
+        data = normalizeCommunityData(body);
+      }
+      if (session !== state.session) return false;
+      if (action.action === "setFeatured") communityFeaturedDirty = false;
+      applyCommunityAdminData(data);
+      const message = state.demoMode ? `${successMessage} Demo only · Server unchanged.` : successMessage;
+      setCommunityFeedback(feedbackElement, message, false);
+      return true;
+    } catch (error) {
+      if (session !== state.session || error?.name === "AbortError") return false;
+      const message = error instanceof TypeError
+        ? "Network error. Could not reach the server."
+        : (error?.message || "Could not save community changes.");
+      setCommunityFeedback(feedbackElement, message, true);
+      return false;
+    } finally {
+      if (session === state.session) {
+        communityBusy = false;
+        syncCommunityBusyState();
+      }
+    }
+  }
+
+  async function refreshCommunityAdmin() {
+    if (state.view !== "community" || communityRequest || communityBusy || !state.unlocked) return;
+    if (state.demoMode) {
+      applyCommunityAdminData(normalizeCommunityData(ensureDemoCommunity()));
+      return;
+    }
+    if (!state.token || Date.now() - communityLastRefresh < COMMUNITY_REFRESH_MS) return;
+    const session = state.session;
+    const request = new AbortController();
+    const timeout = setTimeout(() => request.abort(), 8000);
+    communityRequest = request;
+    communityLastRefresh = Date.now();
+    if (!communityData) {
+      clearCommunityLoadError();
+      communityStatus.textContent = "Loading community settings…";
+    }
+    try {
+      const response = await adminFetch("/api/admin/community", { signal: request.signal });
+      const body = await response.json().catch(() => ({}));
+      if (request.signal.aborted || session !== state.session) return;
+      if (!response.ok) {
+        throw new Error(body.error || `Could not load community settings (HTTP ${response.status}).`);
+      }
+      if (state.view !== "community" || state.demoMode) return;
+      applyCommunityAdminData(normalizeCommunityData(body));
+    } catch (error) {
+      if (communityRequest !== request || session !== state.session) return;
+      const message = error instanceof TypeError
+        ? "Network error while loading community settings. Retrying…"
+        : request.signal.aborted ? "Community settings request timed out. Retrying…"
+          : (error?.message || "Could not load community settings.");
+      communityStatus.textContent = message;
+      communityStatus.classList.add("ops-feedback", "error");
+      if (!communityData) {
+        communityListSignature = "";
+        const unavailable = document.createElement("li");
+        unavailable.className = "meta-subtle";
+        unavailable.textContent = "Community settings unavailable.";
+        communityList.replaceChildren(unavailable);
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (communityRequest === request) communityRequest = null;
+    }
+  }
+
+  function resetCommunitySession() {
+    communityRequest?.abort();
+    communityRequest = null;
+    communityLastRefresh = 0;
+    clearCommunityDeleteConfirm();
+    communityBusy = false;
+    communityData = null;
+    communityListSignature = "";
+    communityCollectionsSignature = "";
+    communityFeaturedDirty = false;
+    communityFeaturedSelection = new Set();
+    communityStaleFeaturedCount = 0;
+    demoCommunity = null;
+    resetCommunityForm();
+    setCommunityFeedback(communityFeedback, "", false);
+    setCommunityFeedback(communityListFeedback, "", false);
+    setCommunityFeedback(communityFeaturedFeedback, "", false);
+    communityCount.textContent = `0 / ${COMMUNITY_MAX_ANNOUNCEMENTS}`;
+    communityFeaturedCount.textContent = `0 / ${COMMUNITY_MAX_FEATURED}`;
+    communityCollections.replaceChildren();
+    communityCollectionsNote.textContent = "";
+    communityCollectionsNote.classList.remove("error");
+    const loading = document.createElement("li");
+    loading.className = "meta-subtle";
+    loading.textContent = "Loading announcements…";
+    communityList.replaceChildren(loading);
+    communityEnabledToggle.disabled = true;
+    communityEnabledToggle.textContent = "Off";
+    communityEnabledToggle.setAttribute("aria-checked", "false");
+    communityFeaturedSave.disabled = true;
+    clearCommunityLoadError();
+    communityStatus.textContent = "Loading community settings…";
+  }
+
+  communityEnabledToggle.addEventListener("click", async () => {
+    if (!communityData || communityBusy) return;
+    const next = !communityData.enabled;
+    await performCommunityAction(
+      { action: "setEnabled", enabled: next },
+      next ? "Public Community panel enabled." : "Public Community panel disabled. Saved data remains private.",
+      communityFeedback
+    );
+  });
+
+  communityForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!state.unlocked || communityBusy) return;
+    if (!communityData) {
+      setCommunityFeedback(communityFormFeedback, "Community settings are still loading or unavailable.", true);
+      return;
+    }
+    const title = communityTitle.value.trim();
+    const body = communityBody.value.trim();
+    const expiryRaw = communityExpiry.value.trim();
+    const editing = communityEditingKey !== null;
+    const markInvalid = input => {
+      input.setAttribute("aria-invalid", "true");
+      input.focus();
+    };
+    if (!title) {
+      setCommunityFeedback(communityFormFeedback, "Enter a title for the announcement.", true);
+      markInvalid(communityTitle);
+      return;
+    }
+    if (title.length > COMMUNITY_TITLE_MAX) {
+      setCommunityFeedback(communityFormFeedback, `Title must be ${COMMUNITY_TITLE_MAX} characters or fewer.`, true);
+      markInvalid(communityTitle);
+      return;
+    }
+    if (!body) {
+      setCommunityFeedback(communityFormFeedback, "Enter text for the announcement body.", true);
+      markInvalid(communityBody);
+      return;
+    }
+    if (body.length > COMMUNITY_BODY_MAX) {
+      setCommunityFeedback(communityFormFeedback, `Body must be ${COMMUNITY_BODY_MAX.toLocaleString()} characters or fewer.`, true);
+      markInvalid(communityBody);
+      return;
+    }
+    let expiresAt = 0;
+    if (expiryRaw) {
+      const parsed = new Date(expiryRaw).getTime();
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        setCommunityFeedback(communityFormFeedback, "Enter a valid expiry date and time, or leave it blank.", true);
+        markInvalid(communityExpiry);
+        return;
+      }
+      expiresAt = parsed;
+    }
+    if (!editing && communityData.announcements.length >= COMMUNITY_MAX_ANNOUNCEMENTS) {
+      setCommunityFeedback(communityFormFeedback, `You can keep up to ${COMMUNITY_MAX_ANNOUNCEMENTS} announcements. Delete one before creating another.`, true);
+      return;
+    }
+    const action = { action: "save", title, body, expiresAt };
+    if (editing) action.id = communityEditingId;
+    const success = editing ? "Announcement updated." : "Draft saved.";
+    const ok = await performCommunityAction(action, success, communityFormFeedback);
+    if (ok) resetCommunityForm({ clearFeedback: false });
+  });
+
+  communityCancelEditBtn.addEventListener("click", () => {
+    if (communityBusy) return;
+    resetCommunityForm();
+    communityTitle.focus();
+  });
+
+  for (const input of [communityTitle, communityBody, communityExpiry]) {
+    input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
+  }
+
+  communityFeaturedSave.addEventListener("click", async () => {
+    if (!communityData || communityBusy) return;
+    const selected = communityData.collections
+      .filter(collection => communityFeaturedSelection.has(String(collection.id)))
+      .map(collection => collection.id);
+    if (selected.length > COMMUNITY_MAX_FEATURED) {
+      setCommunityFeedback(communityFeaturedFeedback, `Choose up to ${COMMUNITY_MAX_FEATURED} featured collections.`, true);
+      return;
+    }
+    await performCommunityAction(
+      { action: "setFeatured", collectionIds: selected },
+      "Featured collections saved.",
+      communityFeaturedFeedback
+    );
+  });
+
+  communityList.addEventListener("click", async event => {
+    const button = event.target && event.target.closest
+      ? event.target.closest("button[data-community-action]")
+      : null;
+    if (!button || !communityList.contains(button) || button.disabled || communityBusy) return;
+    const action = button.dataset.communityAction;
+    const key = button.dataset.communityId || "";
+    const record = findCommunityAnnouncement(key);
+    if (!record) {
+      setCommunityFeedback(communityListFeedback, "That announcement no longer exists.", true);
+      return;
+    }
+    if (action === "edit") {
+      const hadDeleteConfirm = communityDeleteConfirmKey !== null;
+      clearCommunityDeleteConfirm();
+      if (hadDeleteConfirm && communityData) renderCommunityAnnouncements(communityData);
+      setCommunityFeedback(communityListFeedback, "", false);
+      startCommunityEdit(record);
+      return;
+    }
+    if (action === "delete") {
+      if (communityDeleteConfirmKey !== key) {
+        clearCommunityDeleteConfirm();
+        communityDeleteConfirmKey = key;
+        communityDeleteConfirmTimer = setTimeout(() => {
+          communityDeleteConfirmTimer = null;
+          communityDeleteConfirmKey = null;
+          if (communityData) renderCommunityAnnouncements(communityData);
+        }, 4000);
+        setCommunityFeedback(communityListFeedback, "Click Confirm delete to remove this announcement.", false);
+        if (communityData) renderCommunityAnnouncements(communityData);
+        return;
+      }
+      clearCommunityDeleteConfirm();
+      const ok = await performCommunityAction(
+        { action: "delete", id: record.id },
+        "Announcement deleted.",
+        communityListFeedback
+      );
+      if (ok && communityEditingKey === key) resetCommunityForm();
+      return;
+    }
+    clearCommunityDeleteConfirm();
+    if (action === "publish") {
+      await performCommunityAction(
+        { action: "publish", id: record.id },
+        "Announcement published.",
+        communityListFeedback
+      );
+    } else if (action === "expire") {
+      await performCommunityAction(
+        { action: "expire", id: record.id },
+        "Announcement expired and hidden from the public panel.",
+        communityListFeedback
+      );
+    }
+  });
+
   const nav = dashboardEl.querySelectorAll(".ops-nav button");
   const demoExperiments = { enabled: [], changes: [], revision: 0 };
   let demoScenario = null;
@@ -1269,6 +2027,7 @@
     chunkView.value = "loaded";
     resetIncidents();
     resetHistory();
+    resetCommunitySession();
     state.session++;
     state.experiments = null;
     state.metrics = null;
@@ -1363,6 +2122,7 @@
     el("queueSummary").textContent = state.metrics.render?.enabled === false ? "Disabled" : (state.metrics.render?.queuedChunks || 0).toLocaleString() + " chunks";
     updateFreshness();
     refreshPortalAdmin();
+    refreshCommunityAdmin();
     renderExperiments();
     const showHistory = state.view === "performance" && state.experiments?.enabled.includes("extendedHistory");
     el("historyPanel").classList.toggle("hidden", !showHistory);

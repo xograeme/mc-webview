@@ -29,6 +29,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -47,6 +48,7 @@ public final class WebViewHttpServer {
     private final ServerOpsTracker opsTracker;
     private final DiscordWebhookBridge discordBridge;
     private final PlayerAvatarManager avatarManager;
+    private final CommunityHub community;
     private final Map<String, StaticAsset> staticAssets = new ConcurrentHashMap<>();
 
     private HttpServer server;
@@ -93,12 +95,25 @@ public final class WebViewHttpServer {
         DiscordWebhookBridge discordBridge,
         PlayerAvatarManager avatarManager
     ) {
+        this(snapshotter, tileManager, pinStore, opsTracker, discordBridge, avatarManager, new CommunityHub());
+    }
+
+    public WebViewHttpServer(
+        ServerStateSnapshotter snapshotter,
+        TerrainTileManager tileManager,
+        PinStore pinStore,
+        ServerOpsTracker opsTracker,
+        DiscordWebhookBridge discordBridge,
+        PlayerAvatarManager avatarManager,
+        CommunityHub community
+    ) {
         this.snapshotter = snapshotter;
         this.tileManager = tileManager;
         this.pinStore = pinStore;
         this.opsTracker = opsTracker;
         this.discordBridge = discordBridge;
         this.avatarManager = avatarManager;
+        this.community = community != null ? community : new CommunityHub();
         loadStaticAssets();
     }
 
@@ -152,6 +167,8 @@ public final class WebViewHttpServer {
         httpServer.createContext("/api/inspect", this::handleApiInspect);
         httpServer.createContext("/api/pins", this::handleApiPins);
         httpServer.createContext("/api/collections", this::handleApiCollections);
+        httpServer.createContext("/api/community", this::handleApiCommunity);
+        httpServer.createContext("/api/admin/community", this::handleApiAdminCommunity);
         httpServer.createContext("/api/admin/portal-pairs", this::handleApiPortalPairs);
         httpServer.createContext("/api/admin/metrics", this::handleApiAdminMetrics);
         httpServer.createContext("/api/admin/players", this::handleApiAdminPlayers);
@@ -1145,6 +1162,83 @@ public final class WebViewHttpServer {
                 sendJsonError(exchange, 400, ex.getMessage());
             } catch (IOException ex) {
                 sendJsonError(exchange, 500, "Could not save waypoint collections");
+            }
+        }
+    }
+
+    private List<CommunityHub.CollectionInfo> currentCollections() {
+        if (pinStore == null) {
+            return List.of();
+        }
+        return pinStore.collections.list().stream()
+            .map(collection -> new CommunityHub.CollectionInfo(collection.id(), collection.name()))
+            .toList();
+    }
+
+    private void handleApiCommunity(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                exchange.getResponseHeaders().set("Allow", "GET, HEAD, OPTIONS");
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            JsonObject payload = community.publicJson(System.currentTimeMillis(), currentCollections());
+            if ("HEAD".equalsIgnoreCase(method)) {
+                Headers headers = exchange.getResponseHeaders();
+                headers.set("Content-Type", "application/json; charset=utf-8");
+                headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+                exchange.sendResponseHeaders(200, -1);
+                return;
+            }
+            sendJson(exchange, 200, GSON.toJson(payload));
+        }
+    }
+
+    private void handleApiAdminCommunity(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            applyPinHeaders(exchange.getResponseHeaders());
+            String method = exchange.getRequestMethod();
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            if (!requireAdmin(exchange)) {
+                return;
+            }
+            if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+                JsonObject payload = community.adminJson(currentCollections());
+                if ("HEAD".equalsIgnoreCase(method)) {
+                    Headers headers = exchange.getResponseHeaders();
+                    headers.set("Content-Type", "application/json; charset=utf-8");
+                    headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+                    exchange.sendResponseHeaders(200, -1);
+                    return;
+                }
+                sendJson(exchange, 200, GSON.toJson(payload));
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(method)) {
+                exchange.getResponseHeaders().set("Allow", "GET, HEAD, POST, OPTIONS");
+                sendJsonError(exchange, 405, "Method Not Allowed");
+                return;
+            }
+            JsonObject body = readJsonObjectBody(exchange, 32 * 1024);
+            if (body == null) {
+                return;
+            }
+            try {
+                JsonObject payload = community.handleAction(body, currentCollections());
+                sendJson(exchange, 200, GSON.toJson(payload));
+            } catch (CommunityHub.CommunityStorageException ex) {
+                sendJsonError(exchange, 503, ex.getMessage());
+            } catch (IllegalArgumentException ex) {
+                sendJsonError(exchange, 400, ex.getMessage());
             }
         }
     }

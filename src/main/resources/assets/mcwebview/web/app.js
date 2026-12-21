@@ -2,6 +2,7 @@
   "use strict";
 
   const POLL_INTERVAL_MS = 1000;
+  const COMMUNITY_REFRESH_MS = 5000;
   const TRAIL_MAX_POINTS = 45;
   const DEATH_MARKER_TTL_MS = 60 * 60 * 1000;
   const AUTHOR_STORAGE_KEY = "mcwebview_author";
@@ -137,6 +138,10 @@
   const atlasSearchResults = document.getElementById("atlasSearchResults");
   const atlasSearchStatus = document.getElementById("atlasSearchStatus");
   const atlasSearchCloseBtn = document.getElementById("atlasSearchCloseBtn");
+  const communityBtn = document.getElementById("communityBtn");
+  const communityPanelEl = document.getElementById("communityPanel");
+  const communityCloseBtn = document.getElementById("communityCloseBtn");
+  const communityBodyEl = document.getElementById("communityBody");
   const ATLAS_RESULT_LIMIT = 30;
   let atlasResultsSignature = null;
   const pinListEl = document.getElementById("pinList");
@@ -322,6 +327,16 @@
     tileCache: new Map(),
     demoTileCache: new Map(),
     coverage: { key: "", areaSignature: "", timer: null, request: null, overlay: null },
+    community: {
+      open: false,
+      data: null,
+      request: null,
+      seq: 0,
+      lastAttemptAt: 0,
+      expiryTimer: null,
+      expiryAt: 0,
+      signature: "",
+    },
     demoMode: new URLSearchParams(window.location.search).get("demo") === "1" || window.location.protocol === "file:",
     connectionState: "connecting", // live | demo | offline | connecting
     consecutiveFailures: 0,
@@ -703,10 +718,14 @@
       const res = await fetch("/api/status", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
+      if (state.demoMode) return;
       state.consecutiveFailures = 0;
       ingestSnapshot(json, "live");
+      maybeRefreshCommunity();
     } catch (_err) {
+      if (state.demoMode) return;
       state.consecutiveFailures++;
+      invalidateCommunityData({ resetThrottle: true });
       if ((!state.data && state.consecutiveFailures >= 2) || state.consecutiveFailures >= 3) {
         setConnectionState("offline");
         syncModeBanner();
@@ -740,6 +759,11 @@
       state.tileSize = snapshot.tileStats.tileSize;
     }
     setConnectionState(mode);
+    if (mode === "demo" && state.demoMode) {
+      applyDemoCommunity();
+    } else {
+      renderCommunity();
+    }
 
     syncModeBanner();
 
@@ -932,6 +956,7 @@
 
   function setDemoMode(enabled) {
     state.demoMode = enabled;
+    invalidateCommunityData({ resetThrottle: true });
     if (!enabled) {
       pendingDemoTour = false;
       exitDemoPortalTour();
@@ -1586,6 +1611,7 @@
   }
 
   function setAtlasSearchOpen(open, restoreFocus = true) {
+    if (open && state.community.open) setCommunityOpen(false, false);
     atlasSearchPanel.classList.toggle("hidden", !open);
     atlasSearchBtn.setAttribute("aria-expanded", String(open));
     if (open) {
@@ -1944,6 +1970,358 @@
     }
   });
 
+  // Optional public Community panel (announcements and featured collections)
+  const DEMO_COMMUNITY_DATA = {
+    enabled: true,
+    announcements: [
+      {
+        id: "demo-community-welcome",
+        title: "Welcome to the community hub",
+        body: "Check the featured collections below for highlighted places on the map.",
+        publishedAt: Date.now() - 2 * 60 * 60 * 1000,
+        expiresAt: 0,
+      },
+      {
+        id: "demo-community-event",
+        title: "Weekend build meetup",
+        body: "Meet at Spawn Plaza on Saturday. Bring blocks and a spare pickaxe!",
+        publishedAt: Date.now() - 26 * 60 * 60 * 1000,
+        expiresAt: 0,
+      },
+    ],
+    featuredCollections: [
+      { id: "demo-portal-tour", name: "Cross-Portal Landmark Tour" },
+      { id: "demo-hub-tour", name: "Hub tour" },
+    ],
+  };
+
+  function normalizeCommunityData(payload, mode) {
+    const raw = payload && typeof payload === "object" ? payload : {};
+    const enabled = raw.enabled === true;
+    const data = { mode, enabled, announcements: [], featuredCollections: [] };
+    if (!enabled) return data;
+    if (Array.isArray(raw.announcements)) {
+      for (const item of raw.announcements) {
+        if (!item || typeof item !== "object") continue;
+        const publishedAt = Number(item.publishedAt);
+        if (!Number.isFinite(publishedAt) || publishedAt <= 0) continue;
+        let expiresAt = Number(item.expiresAt);
+        if (!Number.isFinite(expiresAt) || expiresAt < 0) expiresAt = 0;
+        const title = typeof item.title === "string" ? item.title : "";
+        const body = typeof item.body === "string" ? item.body : "";
+        if (!title.trim() && !body.trim()) continue;
+        data.announcements.push({
+          id: item.id ?? "",
+          title,
+          body,
+          publishedAt,
+          expiresAt,
+        });
+      }
+      data.announcements.sort((a, b) =>
+        b.publishedAt - a.publishedAt || String(a.id).localeCompare(String(b.id)));
+      if (data.announcements.length > 50) data.announcements.length = 50;
+    }
+    if (Array.isArray(raw.featuredCollections)) {
+      const seen = new Set();
+      for (const item of raw.featuredCollections) {
+        if (!item || typeof item !== "object") continue;
+        const id = typeof item.id === "string" ? item.id : "";
+        if (!id || id.length > 200 || seen.has(id)) continue;
+        const name = typeof item.name === "string" && item.name.trim() ? item.name : id;
+        seen.add(id);
+        data.featuredCollections.push({ id, name });
+        if (data.featuredCollections.length >= 8) break;
+      }
+    }
+    return data;
+  }
+
+  function formatCommunityDate(timestamp) {
+    const date = new Date(timestamp);
+    if (Number.isNaN(date.getTime())) return "";
+    try {
+      return date.toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+    } catch {
+      return date.toLocaleString();
+    }
+  }
+
+  function communityMode() {
+    return state.demoMode ? "demo" : "live";
+  }
+
+  function isCommunityAvailable() {
+    const data = state.community.data;
+    if (!data || !data.enabled || data.mode !== communityMode()) return false;
+    return state.demoMode || state.connectionState === "live";
+  }
+
+  function getVisibleCommunityAnnouncements() {
+    const data = state.community.data;
+    if (!data || !data.enabled || data.mode !== communityMode()) return [];
+    const now = Date.now();
+    return data.announcements.filter((item) => item.expiresAt === 0 || item.expiresAt > now);
+  }
+
+  function cancelCommunityExpiry() {
+    if (state.community.expiryTimer) {
+      clearTimeout(state.community.expiryTimer);
+      state.community.expiryTimer = null;
+    }
+    state.community.expiryAt = 0;
+  }
+
+  function scheduleCommunityExpiry(announcements) {
+    let next = Infinity;
+    for (const item of announcements) {
+      if (item.expiresAt > 0 && item.expiresAt < next) next = item.expiresAt;
+    }
+    if (next === Infinity) {
+      cancelCommunityExpiry();
+      return;
+    }
+    if (state.community.expiryTimer && state.community.expiryAt === next) return;
+    cancelCommunityExpiry();
+    state.community.expiryAt = next;
+    const delay = Math.min(Math.max(next - Date.now(), 15), 2147483647);
+    state.community.expiryTimer = setTimeout(() => {
+      state.community.expiryTimer = null;
+      state.community.expiryAt = 0;
+      renderCommunity();
+    }, delay);
+  }
+
+  function renderCommunity() {
+    const available = isCommunityAvailable();
+    communityBtn.classList.toggle("hidden", !available);
+    communityBtn.disabled = !available;
+    if (!available) {
+      if (state.community.open) setCommunityOpen(false, false);
+      cancelCommunityExpiry();
+      if (state.community.signature !== "" || communityBodyEl.childElementCount) {
+        state.community.signature = "";
+        communityBodyEl.replaceChildren();
+      }
+      communityBtn.setAttribute("aria-expanded", "false");
+      return;
+    }
+    if (!state.community.open) {
+      cancelCommunityExpiry();
+      return;
+    }
+    const announcements = getVisibleCommunityAnnouncements();
+    const data = state.community.data;
+    const featured = data && data.mode === communityMode() ? data.featuredCollections : [];
+    const signature = JSON.stringify([
+      communityMode(),
+      announcements.map((item) => [item.id, item.title, item.body, item.publishedAt, item.expiresAt]),
+      featured.map((item) => [item.id, item.name]),
+    ]);
+    scheduleCommunityExpiry(announcements);
+    if (signature === state.community.signature) return;
+    state.community.signature = signature;
+    const focusedCollection = communityBodyEl.contains(document.activeElement)
+      ? document.activeElement.dataset.communityCollection || null
+      : null;
+    const body = document.createDocumentFragment();
+    if (!announcements.length && !featured.length) {
+      const empty = document.createElement("p");
+      empty.className = "community-empty";
+      empty.textContent = "No announcements or featured collections right now.";
+      body.appendChild(empty);
+    }
+    if (announcements.length) {
+      const section = document.createElement("section");
+      section.className = "community-section";
+      section.setAttribute("aria-labelledby", "communityAnnouncementsHeading");
+      const heading = document.createElement("h3");
+      heading.id = "communityAnnouncementsHeading";
+      heading.textContent = "Announcements";
+      const list = document.createElement("div");
+      list.className = "community-announcements";
+      for (const item of announcements) {
+        const article = document.createElement("article");
+        article.className = "community-announcement";
+        const title = document.createElement("h4");
+        title.className = "community-announcement-title";
+        title.textContent = item.title || "Announcement";
+        article.appendChild(title);
+        if (item.body) {
+          const bodyEl = document.createElement("p");
+          bodyEl.className = "community-announcement-body";
+          bodyEl.textContent = item.body;
+          article.appendChild(bodyEl);
+        }
+        const dateText = formatCommunityDate(item.publishedAt);
+        if (dateText) {
+          const meta = document.createElement("p");
+          meta.className = "community-announcement-meta";
+          meta.appendChild(document.createTextNode("Published "));
+          const time = document.createElement("time");
+          try {
+            time.dateTime = new Date(item.publishedAt).toISOString();
+          } catch {
+            // Keep the rendered date text even if the timestamp is out of range.
+          }
+          time.textContent = dateText;
+          meta.appendChild(time);
+          article.appendChild(meta);
+        }
+        list.appendChild(article);
+      }
+      section.append(heading, list);
+      body.appendChild(section);
+    }
+    if (featured.length) {
+      const section = document.createElement("section");
+      section.className = "community-section";
+      section.setAttribute("aria-labelledby", "communityFeaturedHeading");
+      const heading = document.createElement("h3");
+      heading.id = "communityFeaturedHeading";
+      heading.textContent = "Featured collections";
+      const list = document.createElement("ul");
+      list.className = "community-featured-list";
+      for (const item of featured) {
+        const row = document.createElement("li");
+        row.className = "community-featured-item";
+        const link = document.createElement("a");
+        link.className = "community-collection-link";
+        link.href = "/?collection=" + encodeURIComponent(item.id);
+        link.dataset.communityCollection = item.id;
+        link.setAttribute("aria-label", `Featured collection: ${item.name}`);
+        const name = document.createElement("span");
+        name.className = "community-collection-name";
+        name.textContent = item.name;
+        link.append(name);
+        row.appendChild(link);
+        list.appendChild(row);
+      }
+      section.append(heading, list);
+      body.appendChild(section);
+    }
+    communityBodyEl.replaceChildren(body);
+    if (focusedCollection) {
+      const replacement = [...communityBodyEl.querySelectorAll(".community-collection-link")]
+        .find((link) => link.dataset.communityCollection === focusedCollection);
+      if (replacement) replacement.focus({ preventScroll: true });
+      else communityCloseBtn.focus({ preventScroll: true });
+    }
+  }
+
+  function setCommunityOpen(open, restoreFocus = true) {
+    if (open && !isCommunityAvailable()) return;
+    if (open) {
+      if (!atlasSearchPanel.classList.contains("hidden")) setAtlasSearchOpen(false, false);
+      setLayersOpen(false);
+      if (coverageOpen()) setCoverageOpen(false, false);
+      if (!routePanel.classList.contains("hidden")) setRouteOpen(false, false);
+    }
+    const focusWasInside = communityPanelEl.contains(document.activeElement);
+    state.community.open = Boolean(open);
+    communityPanelEl.classList.toggle("hidden", !state.community.open);
+    communityBtn.setAttribute("aria-expanded", String(state.community.open));
+    if (state.community.open) {
+      renderCommunity();
+      communityCloseBtn.focus({ preventScroll: true });
+      maybeRefreshCommunity();
+    } else {
+      cancelCommunityExpiry();
+      if (restoreFocus && isCommunityAvailable()) {
+        communityBtn.focus({ preventScroll: true });
+      } else if (focusWasInside) {
+        document.activeElement.blur();
+      }
+    }
+  }
+
+  function applyCommunityPayload(payload, mode) {
+    if (mode === "live" && (state.demoMode || state.connectionState !== "live")) return;
+    if (mode === "demo" && !state.demoMode) return;
+    state.community.data = normalizeCommunityData(payload, mode);
+    renderCommunity();
+  }
+
+  function applyDemoCommunity() {
+    if (!state.demoMode) return;
+    if (!state.community.data || state.community.data.mode !== "demo") {
+      applyCommunityPayload(DEMO_COMMUNITY_DATA, "demo");
+      return;
+    }
+    renderCommunity();
+  }
+
+  function invalidateCommunityData({ resetThrottle = false } = {}) {
+    state.community.seq++;
+    if (state.community.request) {
+      state.community.request.abort();
+      state.community.request = null;
+    }
+    state.community.data = null;
+    if (resetThrottle) state.community.lastAttemptAt = 0;
+    cancelCommunityExpiry();
+    renderCommunity();
+  }
+
+  async function maybeRefreshCommunity() {
+    if (state.demoMode || state.connectionState !== "live" || !state.data || document.hidden) return;
+    if (state.community.request) return;
+    const now = Date.now();
+    if (now - state.community.lastAttemptAt < COMMUNITY_REFRESH_MS) return;
+    const request = new AbortController();
+    const seq = ++state.community.seq;
+    state.community.request = request;
+    state.community.lastAttemptAt = now;
+    const timeout = setTimeout(() => request.abort(), 8000);
+    try {
+      const response = await fetch("/api/community", { cache: "no-store", signal: request.signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const json = await response.json();
+      if (request.signal.aborted || seq !== state.community.seq || state.demoMode || state.connectionState !== "live") return;
+      if (state.community.request === request) state.community.request = null;
+      applyCommunityPayload(json, "live");
+    } catch (_err) {
+      if (seq === state.community.seq) invalidateCommunityData();
+    } finally {
+      clearTimeout(timeout);
+      if (state.community.request === request) state.community.request = null;
+    }
+  }
+
+  communityBtn.addEventListener("click", () => {
+    setCommunityOpen(!state.community.open);
+  });
+  communityCloseBtn.addEventListener("click", () => setCommunityOpen(false));
+  communityBodyEl.addEventListener("click", (event) => {
+    if (!state.demoMode) return;
+    const link = event.target instanceof Element ? event.target.closest(".community-collection-link") : null;
+    if (!link || !communityBodyEl.contains(link)) return;
+    event.preventDefault();
+    const id = link.dataset.communityCollection || "";
+    if (!collections.length) collections = demoCollections;
+    const group = collections.find((item) => item.id === id);
+    if (!group) {
+      pendingCollections = [];
+      setAtlasViewNotice("Collection unavailable. Showing all places.");
+      return;
+    }
+    pendingCollections = [id];
+    acceptCollections(collections);
+    setCommunityOpen(false, true);
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (state.community.open
+      && !communityPanelEl.contains(event.target) && !communityBtn.contains(event.target)) {
+      setCommunityOpen(false, false);
+    }
+  });
+
   // Route drafts are local to the browser. The planner never requests terrain.
   const ROUTE_STOP_LIMIT = 20;
   const ROUTE_GRID = 16;
@@ -2283,6 +2661,7 @@
   }
 
   function setRouteOpen(open, focusButton = true) {
+    if (open && state.community.open) setCommunityOpen(false, false);
     if (open && coverageOpen()) setCoverageOpen(false, false);
     routePanel.classList.toggle("hidden", !open);
     routeBtn.setAttribute("aria-expanded", String(open));
@@ -2579,6 +2958,7 @@
 
   function setCoverageOpen(open, focusButton = true) {
     if (open) {
+      if (state.community.open) setCommunityOpen(false, false);
       setRouteOpen(false, false);
       setLayersOpen(false);
       clearTimeout(state.inspectTimer);
@@ -6172,6 +6552,11 @@
       if (!atlasSearchPanel.classList.contains("hidden")) {
         e.preventDefault();
         setAtlasSearchOpen(false);
+        return;
+      }
+      if (state.community.open) {
+        e.preventDefault();
+        setCommunityOpen(false);
         return;
       }
       if (coverageOpen()) {

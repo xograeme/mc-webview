@@ -19,6 +19,12 @@ These screenshots use the built-in demo with simulated players and server metric
 | **24-hour performance history** | **Experiments** |
 | [![Six performance charts with a gap in sampling and the loaded-chunk heatmap](docs/screenshots/performance.png)](docs/screenshots/performance.png) | [![Extended history and tick budget switches with the admin change log](docs/screenshots/experiments.png)](docs/screenshots/experiments.png) |
 
+## Community Hub in v2.0.1
+
+Open **Community** in Server Ops to write drafts, publish announcements, set an optional expiry, and feature existing atlas collections. The public map's **Community** panel is off by default. After an operator enables it, visitors can see published, unexpired announcements and open featured collections on the atlas. Drafts and expired announcements remain in Server Ops.
+
+Back up `mcwebview-community.json` in the world directory to preserve Community Hub settings and announcements. Keep it with the matching atlas collection backup to preserve featured links.
+
 ## What's New in v2.0.0 — Atlas & Exploration
 
 `v2.0.0` completes the Atlas & Exploration suite alongside the Apple Design Liquid Glass redesign for both the live map (`/`) and Server Ops (`/admin`):
@@ -283,7 +289,7 @@ Requires **Java 21+**.
 .\gradlew.bat build
 ```
 
-The compiled mod JAR is output to `build/libs/mc-webview-2.0.0.jar`.
+The compiled mod JAR is output to `build/libs/mc-webview-2.0.1.jar`.
 
 ---
 

@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.0.0</span>
+          <span class="version-badge">v2.0.1</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -62,6 +62,7 @@
         <button type="button" data-view="players">Players</button>
         <button type="button" data-view="rendering">Rendering</button>
         <button type="button" data-view="portals">Portal pairs</button>
+        <button type="button" data-view="community">Community</button>
         <button type="button" data-view="experiments">Experiments</button>
       </nav>
       <div id="demoNotice" class="hidden">
@@ -245,6 +246,70 @@
         </form>
         <p id="portalPairFeedback" class="ops-feedback" role="status"></p>
         <ul id="portalPairList" class="portal-pair-list" aria-label="Saved portal pairs"></ul>
+      </section>
+      <section class="hidden" data-views="community" aria-labelledby="communityHeading">
+        <div class="ops-form">
+          <article class="ops-card">
+            <div class="ops-card-head">
+              <h2 id="communityHeading" class="ops-card-title">Community</h2>
+              <button id="communityEnabledToggle" class="ops-switch" type="button" role="switch" aria-label="Public Community panel" aria-checked="false" disabled>Off</button>
+            </div>
+            <p id="communityStatus" role="status" aria-live="polite">Loading community settings…</p>
+            <div id="communityFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
+          </article>
+
+          <article class="ops-card">
+            <div class="ops-card-head">
+              <h2 id="communityFormHeading" class="ops-card-title">New announcement</h2>
+            </div>
+            <form id="communityForm" class="ops-form" novalidate>
+              <div class="form-field">
+                <label for="communityTitle">Title</label>
+                <input id="communityTitle" type="text" maxlength="80" required aria-describedby="communityTitleHint">
+                <small id="communityTitleHint" class="meta-subtle">Plain text · up to 80 characters</small>
+              </div>
+              <div class="form-field">
+                <label for="communityBody">Body</label>
+                <textarea id="communityBody" rows="5" maxlength="2000" required aria-describedby="communityBodyHint"></textarea>
+                <small id="communityBodyHint" class="meta-subtle">Plain text only · up to 2,000 characters</small>
+              </div>
+              <div class="form-field">
+                <label for="communityExpiry">Expiry <span class="label-opt">(optional, local time)</span></label>
+                <input id="communityExpiry" type="datetime-local" step="60" aria-describedby="communityExpiryHint">
+                <small id="communityExpiryHint" class="meta-subtle">Use a future time in your browser’s time zone, or leave blank for no expiry.</small>
+              </div>
+              <div id="communityFormFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
+              <div class="card-actions">
+                <button id="communitySaveBtn" class="action-btn primary" type="submit" disabled>Save draft</button>
+                <button id="communityCancelEditBtn" class="action-btn hidden" type="button" disabled>Cancel edit</button>
+              </div>
+            </form>
+          </article>
+
+          <article class="ops-card">
+            <div class="ops-card-head">
+              <h2 class="ops-card-title">Announcements</h2>
+              <span id="communityCount" class="version-badge">0 / 50</span>
+            </div>
+            <div id="communityListFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
+            <ul id="communityList" class="portal-pair-list" aria-label="Community announcements">
+              <li class="meta-subtle">Loading announcements…</li>
+            </ul>
+          </article>
+
+          <article class="ops-card">
+            <div class="ops-card-head">
+              <h2 class="ops-card-title">Featured atlas collections</h2>
+              <span id="communityFeaturedCount" class="version-badge">0 / 8</span>
+            </div>
+            <div id="communityCollections" class="alert-controls" role="group" aria-label="Featured atlas collections"></div>
+            <p id="communityCollectionsNote" class="ops-feedback"></p>
+            <div class="card-actions">
+              <button id="communityFeaturedSave" class="action-btn primary" type="button" disabled>Save featured collections</button>
+            </div>
+            <div id="communityFeaturedFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
+          </article>
+        </div>
       </section>
       <section class="hidden" data-views="rendering">
         <article class="ops-card">

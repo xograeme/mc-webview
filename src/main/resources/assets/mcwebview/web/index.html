@@ -53,6 +53,15 @@
             </svg>
             <span>Find places</span>
           </button>
+          <button id="communityBtn" class="atlas-search-trigger community-trigger hidden" type="button" aria-label="Community announcements and featured collections" aria-controls="communityPanel" aria-expanded="false" title="Community announcements &amp; featured collections">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+              <circle cx="9" cy="7" r="4"></circle>
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+            </svg>
+            <span>Community</span>
+          </button>
           <button id="toggleSidebarBtn" class="sidebar-pill-btn" type="button" aria-label="Toggle sidebar panel" aria-expanded="false" title="Toggle panel (B)">
             <span class="online-dot" aria-hidden="true"></span>
             <span id="onlineCount" class="pill-count">0</span>
@@ -76,6 +85,14 @@
         <input id="atlasSearchInput" type="search" placeholder="Search waypoints and areas" autocomplete="off" spellcheck="false" aria-controls="atlasSearchResults">
         <p id="atlasSearchStatus" class="atlas-search-status" role="status" aria-atomic="true"></p>
         <div id="atlasSearchResults" class="atlas-search-results"></div>
+      </section>
+
+      <section id="communityPanel" class="community-panel hidden" role="dialog" aria-modal="false" aria-labelledby="communityTitle" tabindex="-1">
+        <div class="community-heading">
+          <h2 id="communityTitle">Community</h2>
+          <button id="communityCloseBtn" class="card-close" type="button" aria-label="Close community panel">&times;</button>
+        </div>
+        <div id="communityBody" class="community-body"></div>
       </section>
 
       <div id="hudTopNotices" class="hud-top-notices">

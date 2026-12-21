@@ -57,6 +57,10 @@ final class WaypointCollections {
         file = null;
     }
 
+    List<Collection> list() {
+        return current;
+    }
+
     List<Collection> list(Set<String> validPins) {
         return current.stream().map(c -> new Collection(c.id(), c.name(),
             c.pinIds().stream().filter(validPins::contains).toList())).toList();

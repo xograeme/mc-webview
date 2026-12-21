@@ -34,6 +34,7 @@ public final class McWebViewMod implements ModInitializer {
     private ServerStateSnapshotter snapshotter;
     private TerrainTileManager tileManager;
     private PinStore pinStore;
+    private CommunityHub community;
     private ActivityTracker activityTracker;
     private ServerOpsTracker opsTracker;
     private DiscordWebhookBridge discordBridge;
@@ -49,6 +50,7 @@ public final class McWebViewMod implements ModInitializer {
         this.snapshotter = new ServerStateSnapshotter();
         this.tileManager = new TerrainTileManager();
         this.pinStore = new PinStore();
+        this.community = new CommunityHub();
         this.activityTracker = new ActivityTracker();
         this.opsTracker = new ServerOpsTracker();
         this.opsTracker.setTerrainManager(tileManager);
@@ -57,13 +59,14 @@ public final class McWebViewMod implements ModInitializer {
         this.avatarManager = new PlayerAvatarManager();
         this.opsTracker.setAvatarManager(avatarManager);
         this.discordBridge.setAvatarManager(avatarManager);
-        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore, opsTracker, discordBridge, avatarManager);
+        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore, opsTracker, discordBridge, avatarManager, community);
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             this.config = WebViewConfig.load(getConfigPath());
             this.tickCounter = 0;
             tileManager.start(server);
             pinStore.start(server);
+            community.start(server);
             activityTracker.start(server);
             avatarManager.start(server);
             opsTracker.start(server);
@@ -96,6 +99,7 @@ public final class McWebViewMod implements ModInitializer {
             httpServer.stop();
             tileManager.stop();
             pinStore.stop();
+            community.stop();
             activityTracker.stop();
             opsTracker.stop();
             avatarManager.stop();
