@@ -1199,6 +1199,7 @@ public final class CommunityHub {
     /** Published, non-cancelled events currently open for participation. */
     public List<MapEvent> getActiveEvents() {
         State state = current;
+        if (!state.enabled()) return List.of();
         List<MapEvent> result = new ArrayList<>();
         long now = System.currentTimeMillis();
         for (MapEvent event : state.events()) {
@@ -1238,9 +1239,11 @@ public final class CommunityHub {
         if (target.isEmpty()) {
             return null;
         }
+        State state = current;
+        if (!state.enabled()) return null;
         MapEvent titleMatch = null;
         boolean ambiguous = false;
-        for (MapEvent event : current.events()) {
+        for (MapEvent event : state.events()) {
             if (event.publishedAt() <= 0 || event.cancelledAt() != 0) {
                 continue;
             }

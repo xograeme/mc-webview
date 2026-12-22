@@ -74,6 +74,12 @@ tasks.register('checkEventRecaps', JavaExec) {
     mainClass = 'com.mcwebview.EventRecapsCheck'
 }
 
+tasks.register('checkCommunityRelease', JavaExec) {
+    dependsOn integrationClasses
+    classpath = sourceSets.integration.runtimeClasspath
+    mainClass = 'com.mcwebview.CommunityReleaseCheck'
+}
+
 tasks.named('check') {
-    dependsOn checkEventRecaps
+    dependsOn checkEventRecaps, checkCommunityRelease
 }

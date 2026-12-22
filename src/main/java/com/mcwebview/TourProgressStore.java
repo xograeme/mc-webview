@@ -299,6 +299,8 @@ public final class TourProgressStore {
                 double px = player.getX();
                 double pz = player.getZ();
                 for (CommunityHub.MapEvent event : activeEvents) {
+                    // Scheduled events allow early enrollment, but check-ins start at the advertised time.
+                    if (now < event.startsAt() || (event.endsAt() > 0 && now >= event.endsAt())) continue;
                     Map<String, PlayerRecord> eventMap = next.get(event.id());
                     if (eventMap == null) {
                         continue;

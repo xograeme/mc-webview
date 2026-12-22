@@ -347,6 +347,7 @@
       signature: "",
       focusedEventId: null,
       pendingEventId: null,
+      walkthroughStep: -1,
     },
     demoMode: new URLSearchParams(window.location.search).get("demo") === "1" || window.location.protocol === "file:",
     holidayPreview: new URLSearchParams(window.location.search).get("holiday") === "1",
@@ -2134,6 +2135,75 @@
     ],
   };
 
+  const DEMO_COMMUNITY_WALKTHROUGH = [
+    {
+      eventId: "demo-event-portal-tour",
+      title: "Route",
+      text: "View on map opens a read-only route. On a server, use the join command on the card and visit each stop during the event.",
+    },
+    {
+      eventId: "demo-event-winter-hunt",
+      title: "Scavenger hunt",
+      text: "The map shows the first clue. In Minecraft, reach each checkpoint to unlock the next clue. Check your progress with /tour status.",
+    },
+    {
+      eventId: "demo-event-archived-landmark-tour",
+      title: "Recap",
+      text: "Three players joined and two finished. Copy recap link shares this result. Names appear only when both the organiser and each named player agree.",
+    },
+  ];
+
+  const walkthrough = document.getElementById("communityWalkthrough");
+  const walkthroughStart = document.getElementById("walkthroughStart");
+  const walkthroughBack = document.getElementById("walkthroughBack");
+  const walkthroughNext = document.getElementById("walkthroughNext");
+
+  function resetCommunityWalkthrough() {
+    state.community.walkthroughStep = -1;
+    walkthrough.classList.add("hidden");
+    walkthrough.querySelector(".community-walkthrough-start").classList.remove("hidden");
+    walkthrough.querySelector(".community-walkthrough-active").classList.add("hidden");
+    syncCommunityWalkthroughHighlight();
+  }
+
+  function syncCommunityWalkthroughHighlight(scroll = false) {
+    const step = DEMO_COMMUNITY_WALKTHROUGH[state.community.walkthroughStep];
+    for (const card of communityBodyEl.querySelectorAll(".community-event-card")) {
+      const selected = state.demoMode && step?.eventId === card.dataset.eventId;
+      card.classList.toggle("community-walkthrough-target", selected);
+      if (selected && scroll) {
+        const top = communityBodyEl.scrollTop + card.getBoundingClientRect().top
+          - communityBodyEl.getBoundingClientRect().top - 4;
+        communityBodyEl.scrollTo({ top, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+      }
+    }
+  }
+
+  function showWalkthroughStep(index) {
+    if (!state.demoMode || !state.community.open) return;
+    const step = DEMO_COMMUNITY_WALKTHROUGH[index];
+    if (!step) {
+      resetCommunityWalkthrough();
+      walkthrough.classList.remove("hidden");
+      walkthroughStart.focus({ preventScroll: true });
+      return;
+    }
+    state.community.walkthroughStep = index;
+    walkthrough.querySelector(".community-walkthrough-start").classList.add("hidden");
+    walkthrough.querySelector(".community-walkthrough-active").classList.remove("hidden");
+    const total = DEMO_COMMUNITY_WALKTHROUGH.length;
+    walkthrough.querySelector(".community-walkthrough-progress").textContent = `Step ${index + 1} of ${total} · ${step.title}`;
+    walkthrough.querySelector(".community-walkthrough-text").textContent = step.text;
+    walkthroughBack.disabled = index === 0;
+    walkthroughNext.textContent = index === total - 1 ? "Finish" : "Next";
+    syncCommunityWalkthroughHighlight(true);
+    if (index === 0) walkthroughNext.focus({ preventScroll: true });
+  }
+
+  walkthroughStart.addEventListener("click", () => showWalkthroughStep(0));
+  walkthroughBack.addEventListener("click", () => showWalkthroughStep(state.community.walkthroughStep - 1));
+  walkthroughNext.addEventListener("click", () => showWalkthroughStep(state.community.walkthroughStep + 1));
+
   function normalizeEventRecap(rawRecap) {
     if (!rawRecap || typeof rawRecap !== "object") return null;
     const rawAttendance = Math.floor(Number(rawRecap.attendance));
@@ -2615,6 +2685,7 @@
     if (!available) {
       if (state.community.open) setCommunityOpen(false, false);
       cancelCommunityExpiry();
+      resetCommunityWalkthrough();
       if (state.community.signature !== "" || communityBodyEl.childElementCount) {
         state.community.signature = "";
         communityBodyEl.replaceChildren();
@@ -2626,6 +2697,7 @@
       cancelCommunityExpiry();
       return;
     }
+    walkthrough.classList.toggle("hidden", !state.demoMode);
     const announcements = getVisibleCommunityAnnouncements();
     const data = state.community.data;
     const events = data && data.mode === communityMode() && Array.isArray(data.events) ? data.events : [];
@@ -2843,7 +2915,7 @@
           card.appendChild(tourMeta);
           const tourHint = document.createElement("p");
           tourHint.className = "community-event-hint";
-          tourHint.textContent = `Join in-game: /tour join "${event.title || "Event"}"`;
+          tourHint.textContent = state.demoMode ? "On a live server, join with /tour join <event ID>." : `Join in-game: /tour join ${event.id}`;
           card.appendChild(tourHint);
         }
 
@@ -2925,6 +2997,7 @@
       body.appendChild(section);
     }
     communityBodyEl.replaceChildren(body);
+    syncCommunityWalkthroughHighlight();
     if (focusedCollection) {
       const replacement = [...communityBodyEl.querySelectorAll(".community-collection-link")]
         .find((link) => link.dataset.communityCollection === focusedCollection);
@@ -2951,6 +3024,7 @@
       maybeRefreshCommunity();
     } else {
       cancelCommunityExpiry();
+      resetCommunityWalkthrough();
       if (restoreFocus && isCommunityAvailable()) {
         communityBtn.focus({ preventScroll: true });
       } else if (focusWasInside) {

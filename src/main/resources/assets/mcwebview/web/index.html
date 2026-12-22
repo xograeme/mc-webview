@@ -93,6 +93,26 @@
           <h2 id="communityTitle">Community</h2>
           <button id="communityCloseBtn" class="card-close" type="button" aria-label="Close community panel">&times;</button>
         </div>
+        <section id="communityWalkthrough" class="community-walkthrough hidden" aria-labelledby="communityWalkthroughTitle">
+          <div class="community-walkthrough-head">
+            <h3 id="communityWalkthroughTitle">Community walkthrough</h3>
+            <span class="community-walkthrough-badge">Offline</span>
+          </div>
+          <div class="community-walkthrough-start">
+            <p>Try a route, a scavenger hunt and an event recap with sample data.</p>
+            <button type="button" id="walkthroughStart" class="action-btn primary community-walkthrough-btn">Start walkthrough</button>
+          </div>
+          <div class="community-walkthrough-active hidden">
+            <div role="status" aria-atomic="true">
+              <p class="community-walkthrough-progress"></p>
+              <p class="community-walkthrough-text"></p>
+            </div>
+            <div class="community-walkthrough-actions">
+              <button type="button" id="walkthroughBack" class="action-btn community-walkthrough-btn">Back</button>
+              <button type="button" id="walkthroughNext" class="action-btn primary community-walkthrough-btn">Next</button>
+            </div>
+          </div>
+        </section>
         <div id="communityBody" class="community-body"></div>
       </section>
 

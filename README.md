@@ -19,6 +19,15 @@ These screenshots use the built-in demo with simulated players and server metric
 | **24-hour performance history** | **Experiments** |
 | [![Six performance charts with a gap in sampling and the loaded-chunk heatmap](docs/screenshots/performance.png)](docs/screenshots/performance.png) | [![Extended history and tick budget switches with the admin change log](docs/screenshots/experiments.png)](docs/screenshots/experiments.png) |
 
+## Community & Events in v2.1.0
+
+Publish announcements, schedule a route or area, and run a guided tour or scavenger hunt. Players join in Minecraft and can opt into named results after the event. Community and all three Discord event notifications start off.
+
+- [Run your first event](docs/first-event.md) or try the interactive walkthrough in **Demo Preview → Community**.
+- [Release checks, upgrades, retention and rollback](docs/release-testing-v2.1.0.md) cover the two supported upgrade rehearsals.
+
+Scheduled events accept early enrollment. Check-ins only count while the event is live and Community is enabled. Players can still use an event ID to leave or withdraw consent when the panel is off.
+
 ## Event recaps in v2.0.6
 
 Give a published event an end time. Once it ends, open **Server Ops → Community** and choose **Publish recap**. The public Community panel must be enabled. Attendance is the number of players still enrolled, including anyone who joined without checking in. Completions count players who reached every required stop. Ended events stop accepting new joins and check-ins.
@@ -328,7 +337,7 @@ Requires **Java 21+**.
 .\gradlew.bat build
 ```
 
-The compiled mod JAR is output to `build/libs/mc-webview-2.0.6.jar`.
+The compiled mod JAR is output to `build/libs/mc-webview-2.1.0.jar`.
 
 ---
 

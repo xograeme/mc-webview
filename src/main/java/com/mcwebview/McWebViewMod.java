@@ -640,17 +640,16 @@ public final class McWebViewMod implements ModInitializer {
             return 0;
         }
         CommunityHub.MapEvent event = community.findPublishedEventByIdOrTitle(query);
-        if (event == null) {
-            source.sendError(Text.literal("Tour not found: " + query));
-            return 0;
-        }
+        // A player can remove their own saved progress by ID even after cancellation or deletion.
+        String id = event == null ? query.trim() : event.id();
+        String label = event == null ? id : event.title();
         try {
-            boolean removed = tourProgress.leave(event.id(), player.getUuidAsString());
+            boolean removed = tourProgress.leave(id, player.getUuidAsString());
             if (!removed) {
-                source.sendError(Text.literal("You are not enrolled in tour: " + event.title()));
+                source.sendError(Text.literal("You are not enrolled in tour: " + label));
                 return 0;
             }
-            source.sendFeedback(() -> Text.literal("Left tour: " + event.title()), false);
+            source.sendFeedback(() -> Text.literal("Left tour: " + label), false);
             return 1;
         } catch (TourProgressStore.TourStorageException | IllegalArgumentException e) {
             source.sendError(Text.literal("Could not leave tour: " + e.getMessage()));
