@@ -32,3 +32,9 @@ config/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Local agent & roadmap notes (kept local only)
+AGENTS.md
+AGENT-LOG.md
+ROADMAP*.md
+HANDOFF*.md
