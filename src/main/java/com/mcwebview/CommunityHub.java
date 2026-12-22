@@ -14,12 +14,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
@@ -183,6 +181,7 @@ public final class CommunityHub {
     private volatile State current = emptyState();
     private Path storageFile;
     private boolean storageReady;
+    private final CommunityStorageHealth health = new CommunityStorageHealth(MAX_FILE_BYTES);
 
     public void start(MinecraftServer server) {
         Path file = server.getSavePath(WorldSavePath.ROOT).resolve("mcwebview-community.json");
@@ -210,6 +209,7 @@ public final class CommunityHub {
             if (scheduler != null) scheduler.shutdownNow();
             scheduler = null;
             bridge = null;
+            health.reset();
             this.storageFile = null;
             this.storageReady = false;
             this.current = emptyState();
@@ -308,6 +308,20 @@ public final class CommunityHub {
         return result;
     }
 
+    private JsonObject storageHealth(State snapshot, TourProgressStore progress) {
+        JsonObject summary = new JsonObject();
+        summary.addProperty("eventLimit", MAX_EVENTS);
+        summary.addProperty("eventCount", storageReady ? snapshot.events().size() : null);
+        summary.add("community", health.json());
+        if (progress == null) {
+            summary.add("progress", new CommunityStorageHealth(TourProgressStore.MAX_FILE_BYTES).json());
+            summary.add("orphanedGroups", JsonNull.INSTANCE);
+        } else {
+            progress.addStorageHealth(summary, storageReady ? snapshot.events() : null);
+        }
+        return summary;
+    }
+
     public JsonObject adminJson(List<CollectionInfo> collections) {
         return adminJson(collections, List.of(), null);
     }
@@ -321,11 +335,15 @@ public final class CommunityHub {
         List<PinInfo> pins,
         TourProgressStore tourProgress
     ) {
-        State state = current;
+        State state;
+        JsonObject result = new JsonObject();
+        synchronized (lock) {
+            state = current;
+            result.add("storageHealth", storageHealth(state, tourProgress));
+        }
         List<CollectionInfo> safeCollections = collections == null ? List.of() : collections;
         List<PinInfo> safePins = pins == null ? List.of() : pins;
 
-        JsonObject result = new JsonObject();
         result.addProperty("enabled", state.enabled());
         result.addProperty("holidayMode", state.holidayMode());
 
@@ -853,29 +871,8 @@ public final class CommunityHub {
         State defaults = emptyState();
         current = defaults;
         try {
-            if (Files.notExists(storageFile)) {
-                return true;
-            }
-            if (Files.size(storageFile) > MAX_FILE_BYTES) {
-                LOGGER.warn(
-                    "MC WebView community file exceeds {} bytes. Community writes disabled for {}",
-                    MAX_FILE_BYTES,
-                    storageFile
-                );
-                return false;
-            }
-            byte[] raw;
-            try (InputStream in = Files.newInputStream(storageFile)) {
-                raw = in.readNBytes((int) MAX_FILE_BYTES + 1);
-            }
-            if (raw.length > MAX_FILE_BYTES) {
-                LOGGER.warn(
-                    "MC WebView community file exceeds {} bytes. Community writes disabled for {}",
-                    MAX_FILE_BYTES,
-                    storageFile
-                );
-                return false;
-            }
+            byte[] raw = health.read(storageFile);
+            if (raw == null) return true;
             String text = new String(raw, StandardCharsets.UTF_8);
             JsonElement parsed = JsonParser.parseString(text);
             if (parsed == null || !parsed.isJsonObject()) {
@@ -994,8 +991,7 @@ public final class CommunityHub {
                 List.copyOf(featuredCollectionIds),
                 List.copyOf(events), notifications
             );
-            return true;
-        } catch (NoSuchFileException e) {
+            health.loaded(storageFile);
             return true;
         } catch (IOException | RuntimeException e) {
             current = defaults;
@@ -1018,7 +1014,8 @@ public final class CommunityHub {
                 try (Writer writer = Files.newBufferedWriter(tempFile, StandardCharsets.UTF_8)) {
                     GSON.toJson(toStorageJson(next), writer);
                 }
-                if (Files.size(tempFile) > MAX_FILE_BYTES) {
+                long size = Files.size(tempFile);
+                if (size > MAX_FILE_BYTES) {
                     throw new CommunityStorageException("The change would exceed the community storage limit.");
                 }
                 try {
@@ -1031,10 +1028,12 @@ public final class CommunityHub {
                 } catch (AtomicMoveNotSupportedException e) {
                     Files.move(tempFile, storageFile, StandardCopyOption.REPLACE_EXISTING);
                 }
+                health.saved(size);
             } finally {
                 Files.deleteIfExists(tempFile);
             }
         } catch (IOException | JsonIOException e) {
+            health.writeFailed();
             LOGGER.error("Failed to save community data to {}", storageFile, e);
             throw new CommunityStorageException("Could not save community data. Check the server log.");
         }

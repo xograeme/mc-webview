@@ -19,7 +19,6 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
@@ -86,6 +85,7 @@ public final class TourProgressStore {
     private Map<String, Map<String, PlayerRecord>> events = new LinkedHashMap<>();
     private Path storageFile;
     private boolean storageReady;
+    private final CommunityStorageHealth health = new CommunityStorageHealth(MAX_FILE_BYTES);
 
     public void start(MinecraftServer server) {
         Path file = server.getSavePath(WorldSavePath.ROOT).resolve("mcwebview-tour-progress.json");
@@ -114,6 +114,7 @@ public final class TourProgressStore {
 
     public void stop() {
         synchronized (lock) {
+            health.reset();
             this.storageFile = null;
             this.storageReady = false;
             this.events = new LinkedHashMap<>();
@@ -410,6 +411,21 @@ public final class TourProgressStore {
         }
     }
 
+    void addStorageHealth(JsonObject summary, List<CommunityHub.MapEvent> knownEvents) {
+        synchronized (lock) {
+            summary.add("progress", health.json());
+            Integer orphaned = null;
+            if (storageReady && knownEvents != null) {
+                // Only visit the bounded list of events, never the player records.
+                orphaned = events.size();
+                for (var event : knownEvents) {
+                    if (events.containsKey(event.id())) orphaned--;
+                }
+            }
+            summary.addProperty("orphanedGroups", orphaned);
+        }
+    }
+
     public int[] aggregateCounts(String eventId) {
         int enrolled = 0;
         int completed = 0;
@@ -526,26 +542,8 @@ public final class TourProgressStore {
     private boolean loadFromDiskLocked() {
         events = new LinkedHashMap<>();
         try {
-            if (Files.notExists(storageFile)) {
-                return true;
-            }
-            if (Files.size(storageFile) > MAX_FILE_BYTES) {
-                LOGGER.warn(
-                    "MC WebView tour progress file exceeds {} bytes. Tour writes disabled for {}",
-                    MAX_FILE_BYTES,
-                    storageFile
-                );
-                return false;
-            }
-            byte[] raw = Files.readAllBytes(storageFile);
-            if (raw.length > MAX_FILE_BYTES) {
-                LOGGER.warn(
-                    "MC WebView tour progress file exceeds {} bytes. Tour writes disabled for {}",
-                    MAX_FILE_BYTES,
-                    storageFile
-                );
-                return false;
-            }
+            byte[] raw = health.read(storageFile);
+            if (raw == null) return true;
             String text = new String(raw, StandardCharsets.UTF_8);
             JsonElement parsed = JsonParser.parseString(text);
             if (parsed == null || !parsed.isJsonObject()) {
@@ -648,8 +646,7 @@ public final class TourProgressStore {
                 }
             }
             events = loaded;
-            return true;
-        } catch (NoSuchFileException e) {
+            health.loaded(storageFile);
             return true;
         } catch (IOException | RuntimeException e) {
             events = new LinkedHashMap<>();
@@ -676,7 +673,8 @@ public final class TourProgressStore {
                 try (Writer writer = Files.newBufferedWriter(tempFile, StandardCharsets.UTF_8)) {
                     GSON.toJson(toStorageJson(next), writer);
                 }
-                if (Files.size(tempFile) > MAX_FILE_BYTES) {
+                long size = Files.size(tempFile);
+                if (size > MAX_FILE_BYTES) {
                     throw new TourStorageException(
                         "Tour progress exceeds the " + MAX_FILE_BYTES + " byte storage limit"
                     );
@@ -691,10 +689,12 @@ public final class TourProgressStore {
                 } catch (AtomicMoveNotSupportedException e) {
                     Files.move(tempFile, storageFile, StandardCopyOption.REPLACE_EXISTING);
                 }
+                health.saved(size);
             } finally {
                 Files.deleteIfExists(tempFile);
             }
         } catch (IOException | JsonIOException e) {
+            health.writeFailed();
             LOGGER.error("Failed to save tour progress to {}", storageFile, e);
             throw new TourStorageException("Could not save tour progress. Check the server log.");
         }

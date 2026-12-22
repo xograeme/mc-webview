@@ -492,6 +492,23 @@
   const holidayModeFeedback = el("holidayModeFeedback");
   const communityStatus = el("communityStatus");
   const communityFeedback = el("communityFeedback");
+  const communityStorageBadge = el("communityStorageBadge");
+  const communityStorageSummary = el("communityStorageSummary");
+  const communityStorageDemo = el("communityStorageDemo");
+  const communityStorageDemoScenario = el("communityStorageDemoScenario");
+  const communityStorageEventSlots = el("communityStorageEventSlots");
+  const communityStorageOrphaned = el("communityStorageOrphaned");
+  const communityStorageCommunityState = el("communityStorageCommunityState");
+  const communityStorageCommunityMeter = el("communityStorageCommunityMeter");
+  const communityStorageCommunityBar = el("communityStorageCommunityBar");
+  const communityStorageCommunityUsage = el("communityStorageCommunityUsage");
+  const communityStorageCommunityWrite = el("communityStorageCommunityWrite");
+  const communityStorageProgressState = el("communityStorageProgressState");
+  const communityStorageProgressMeter = el("communityStorageProgressMeter");
+  const communityStorageProgressBar = el("communityStorageProgressBar");
+  const communityStorageProgressUsage = el("communityStorageProgressUsage");
+  const communityStorageProgressWrite = el("communityStorageProgressWrite");
+  const communityStorageGuidance = el("communityStorageGuidance");
   const communityForm = el("communityForm");
   const communityFormHeading = el("communityFormHeading");
   const communityTitle = el("communityTitle");
@@ -590,6 +607,16 @@
     ended: "#94a3b8",
     cancelled: "#fca5a5",
   };
+  const STORAGE_STATES = new Set(["missing", "ready", "unreadable", "oversized", "write_failed", "unavailable"]);
+  const STORAGE_STATE_LABELS = {
+    missing: "Not created",
+    ready: "Ready",
+    unreadable: "Unreadable",
+    oversized: "Over limit",
+    write_failed: "Save failed",
+    unavailable: "Unavailable",
+  };
+  const STORAGE_LIMIT_DEFAULTS = { community: 1048576, progress: 2097152 };
 
   let communityRequest = null;
   let communityLastRefresh = 0;
@@ -605,6 +632,7 @@
   let communityDeleteConfirmKey = null;
   let communityDeleteConfirmTimer = null;
   let demoCommunity = null;
+  let demoStorageScenario = "healthy";
   let demoTourProgress = null;
   let eventEditingKey = null;
   let eventEditingId = null;
@@ -693,6 +721,25 @@
       };
     }
     return null;
+  }
+
+  function normalizeStorageHealth(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const toNullableCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const toLimit = (value, fallback) => toNullableCount(value) || fallback;
+    const normalizeFile = (file, fallbackLimit) => ({
+      state: STORAGE_STATES.has(file?.state) ? file.state : "unavailable",
+      bytes: toNullableCount(file?.bytes),
+      limitBytes: toLimit(file?.limitBytes, fallbackLimit),
+      writable: typeof file?.writable === "boolean" ? file.writable : null,
+    });
+    return {
+      eventCount: toNullableCount(raw.eventCount),
+      eventLimit: toLimit(raw.eventLimit, COMMUNITY_EVENT_MAX),
+      orphanedGroups: toNullableCount(raw.orphanedGroups),
+      community: normalizeFile(raw.community, STORAGE_LIMIT_DEFAULTS.community),
+      progress: normalizeFile(raw.progress, STORAGE_LIMIT_DEFAULTS.progress),
+    };
   }
 
   function normalizeCommunityData(raw) {
@@ -798,6 +845,7 @@
       events,
       areas,
       places,
+      storageHealth: normalizeStorageHealth(raw?.storageHealth),
     };
   }
 
@@ -839,6 +887,35 @@
       completedCount: toCount(raw?.completedCount),
       totalStops: toCount(raw?.totalStops),
       participants,
+    };
+  }
+
+  function createDemoStorageHealth(scenario, eventCount) {
+    const count = Number.isFinite(Number(eventCount)) ? Math.max(0, Math.trunc(Number(eventCount))) : 0;
+    if (scenario === "nearLimit") {
+      return {
+        eventCount: count,
+        eventLimit: COMMUNITY_EVENT_MAX,
+        orphanedGroups: 2,
+        community: { state: "ready", bytes: 1007616, limitBytes: STORAGE_LIMIT_DEFAULTS.community, writable: true },
+        progress: { state: "ready", bytes: 2031616, limitBytes: STORAGE_LIMIT_DEFAULTS.progress, writable: true },
+      };
+    }
+    if (scenario === "recovery") {
+      return {
+        eventCount: null,
+        eventLimit: COMMUNITY_EVENT_MAX,
+        orphanedGroups: null,
+        community: { state: "unreadable", bytes: null, limitBytes: STORAGE_LIMIT_DEFAULTS.community, writable: false },
+        progress: { state: "write_failed", bytes: 1572864, limitBytes: STORAGE_LIMIT_DEFAULTS.progress, writable: false },
+      };
+    }
+    return {
+      eventCount: count,
+      eventLimit: COMMUNITY_EVENT_MAX,
+      orphanedGroups: 0,
+      community: { state: "ready", bytes: 28672, limitBytes: STORAGE_LIMIT_DEFAULTS.community, writable: true },
+      progress: { state: "ready", bytes: 18432, limitBytes: STORAGE_LIMIT_DEFAULTS.progress, writable: true },
     };
   }
 
@@ -973,7 +1050,10 @@
   }
 
   function ensureDemoCommunity() {
-    if (!demoCommunity) demoCommunity = createDemoCommunity();
+    if (!demoCommunity) {
+      demoCommunity = createDemoCommunity();
+      demoCommunity.storageHealth = createDemoStorageHealth(demoStorageScenario, demoCommunity.events.length);
+    }
     return demoCommunity;
   }
 
@@ -1320,6 +1400,7 @@
     } else {
       throw new Error("Unknown community action.");
     }
+    data.storageHealth = createDemoStorageHealth(demoStorageScenario, events.length);
     return data;
   }
 
@@ -1592,7 +1673,197 @@
     communityNotifyTest.title = configured ? "" : "Discord webhook is not configured.";
   }
 
+  function formatStorageBytes(value) {
+    return Number(value).toLocaleString("en-US");
+  }
+
+  function formatStorageMiB(limitBytes) {
+    const mib = limitBytes / 1048576;
+    const text = Number.isInteger(mib) ? String(mib) : mib.toFixed(2).replace(/\.?0+$/, "");
+    return `${text} MiB`;
+  }
+
+  function storageStateTone(file) {
+    if (!file) return "unknown";
+    if (["unreadable", "oversized", "write_failed", "unavailable"].includes(file.state)) return "bad";
+    if (file.writable !== true || file.bytes === null) return "warn";
+    if (file.state === "missing" || file.state === "ready") {
+      return file.bytes !== null && file.limitBytes > 0 && file.bytes / file.limitBytes >= 0.9 ? "warn" : "ok";
+    }
+    return "warn";
+  }
+
+  function setStorageBadge(element, text, tone) {
+    element.textContent = text;
+    element.className = "version-badge storage-state" + (tone && tone !== "unknown" ? ` ${tone}` : "");
+  }
+
+  function setStorageSummary(text) {
+    if (communityStorageSummary.textContent !== text) communityStorageSummary.textContent = text;
+  }
+
+  function storageWriteLabel(file) {
+    if (!file) return "Unknown";
+    if (file.state === "write_failed") return "Last save failed";
+    if (file.writable === true) return "Writable";
+    if (file.writable === false) return "Read-only";
+    return "Unknown";
+  }
+
+  function renderStorageFile(file, refs) {
+    setStorageBadge(refs.state, STORAGE_STATE_LABELS[file?.state] || "Unknown", storageStateTone(file));
+    const limit = file && file.limitBytes > 0 ? file.limitBytes : 0;
+    const bytes = file && file.bytes !== null && file.bytes !== undefined ? file.bytes : null;
+    const pct = limit > 0 && bytes !== null ? (bytes / limit) * 100 : null;
+    if (!file) {
+      refs.usage.textContent = "Usage unknown";
+    } else if (pct === null) {
+      refs.usage.textContent = `Unknown usage · ${formatStorageMiB(limit)} limit (${formatStorageBytes(limit)} bytes)`;
+    } else {
+      refs.usage.textContent = `${formatStorageBytes(bytes)} bytes used · ${formatStorageMiB(limit)} limit (${formatStorageBytes(limit)} bytes) · ${pct.toFixed(1)}%`;
+    }
+    refs.meter.classList.remove("warn", "over", "unknown");
+    if (pct === null) {
+      refs.bar.style.width = "0%";
+      refs.meter.removeAttribute("aria-valuenow");
+      refs.meter.setAttribute("aria-valuetext", "Usage unknown");
+      refs.meter.classList.add("unknown");
+    } else {
+      const width = Math.min(100, Math.max(0, pct));
+      refs.bar.style.width = `${width}%`;
+      refs.meter.setAttribute("aria-valuenow", String(Math.round(width)));
+      refs.meter.setAttribute("aria-valuetext", `${formatStorageBytes(bytes)} bytes of ${formatStorageMiB(limit)} used, ${pct.toFixed(1)} percent`);
+      if (file.state === "oversized" || pct >= 100) refs.meter.classList.add("over");
+      else if (pct >= 90) refs.meter.classList.add("warn");
+    }
+    refs.write.textContent = `Write status: ${storageWriteLabel(file)}`;
+  }
+
+  function renderStorageFileLoading(refs) {
+    refs.state.textContent = "—";
+    refs.state.className = "version-badge storage-state";
+    refs.meter.className = "storage-meter unknown";
+    refs.meter.removeAttribute("aria-valuenow");
+    refs.meter.setAttribute("aria-valuetext", "Loading");
+    refs.bar.style.width = "0%";
+    refs.usage.textContent = "—";
+    refs.write.textContent = "Write status: —";
+  }
+
+  function buildStorageGuidance(health) {
+    if (!health) {
+      return ["Storage health is not available from this server. Reload the panel or check the server logs."];
+    }
+    const items = [];
+    const addFileGuidance = (label, file) => {
+      if (!file) {
+        items.push(`${label} status is unknown. Reload the panel or check the server logs.`);
+        return;
+      }
+      const state = file.state;
+      if (state === "missing") {
+        items.push(`${label} will be created on the first successful save.`);
+      } else if (state === "unreadable" || state === "oversized") {
+        const issue = state === "oversized" ? "exceeds its size limit" : "could not be loaded";
+        items.push(`${label} ${issue}. Stop the server, back up the affected file, restore a valid backup within the limit and restart.`);
+      } else if (state === "write_failed") {
+        items.push(`The last save to the ${label.toLowerCase()} failed. Check free disk space and world-folder permissions, then retry.`);
+      } else if (state === "unavailable") {
+        items.push(`${label} is unavailable. Check the world folder and server logs, then restart the server.`);
+      }
+      if (state === "ready" && file.bytes !== null && file.limitBytes > 0 && file.bytes / file.limitBytes >= 0.9) {
+        items.push(`${label} has little or no free space. Back up the world before making changes.`);
+      }
+      if (file.writable === false && (state === "missing" || state === "ready")) {
+        items.push(`${label} is read-only. Check file permissions in the world folder before saving.`);
+      }
+    };
+    if (health.eventCount >= health.eventLimit) items.push("All event slots are in use. You can still edit existing events.");
+    addFileGuidance("Community file", health.community);
+    addFileGuidance("Progress file", health.progress);
+    if (health.orphanedGroups !== null && health.orphanedGroups > 0) {
+      items.push(`${health.orphanedGroups} saved progress ${health.orphanedGroups === 1 ? "group has" : "groups have"} no matching event. Deleting an event leaves its progress intact.`);
+    }
+    if (items.length === 0) {
+      items.push("Keep regular backups of both files.");
+    }
+    return items;
+  }
+
+  function renderStorageGuidance(items) {
+    communityStorageGuidance.replaceChildren(...items.map(text => {
+      const item = document.createElement("li");
+      item.textContent = text;
+      return item;
+    }));
+  }
+
+  function renderCommunityStorageHealth(data) {
+    const loaded = Boolean(data);
+    const health = loaded ? data.storageHealth : null;
+    communityStorageDemo.classList.toggle("hidden", !loaded || !state.demoMode);
+    communityStorageDemoScenario.value = demoStorageScenario;
+    const communityRefs = {
+      state: communityStorageCommunityState,
+      meter: communityStorageCommunityMeter,
+      bar: communityStorageCommunityBar,
+      usage: communityStorageCommunityUsage,
+      write: communityStorageCommunityWrite,
+    };
+    const progressRefs = {
+      state: communityStorageProgressState,
+      meter: communityStorageProgressMeter,
+      bar: communityStorageProgressBar,
+      usage: communityStorageProgressUsage,
+      write: communityStorageProgressWrite,
+    };
+    if (!loaded) {
+      setStorageBadge(communityStorageBadge, "Loading", "unknown");
+      setStorageSummary("Loading storage health…");
+      communityStorageEventSlots.textContent = "—";
+      communityStorageOrphaned.textContent = "—";
+      renderStorageFileLoading(communityRefs);
+      renderStorageFileLoading(progressRefs);
+      renderStorageGuidance(["Storage health appears after community settings load."]);
+      return;
+    }
+    if (!health) {
+      setStorageBadge(communityStorageBadge, "Unavailable", "bad");
+      setStorageSummary("Storage health is unavailable from this server.");
+      communityStorageEventSlots.textContent = "Unknown";
+      communityStorageOrphaned.textContent = "Unknown";
+      renderStorageFile(null, communityRefs);
+      renderStorageFile(null, progressRefs);
+      renderStorageGuidance(buildStorageGuidance(null));
+      return;
+    }
+    const communityTone = storageStateTone(health.community);
+    const progressTone = storageStateTone(health.progress);
+    const bad = communityTone === "bad" || progressTone === "bad";
+    const attention = bad
+      || health.eventCount === null || health.orphanedGroups === null
+      || health.eventCount >= health.eventLimit
+      || communityTone === "warn"
+      || progressTone === "warn"
+      || (health.orphanedGroups !== null && health.orphanedGroups > 0);
+    setStorageBadge(communityStorageBadge, attention ? "Needs attention" : "Healthy", bad ? "bad" : attention ? "warn" : "ok");
+    setStorageSummary(attention
+      ? "Review the guidance below before making changes."
+      : "Both stores are writable. All saved progress matches existing events.");
+    const eventLimit = health.eventLimit > 0 ? health.eventLimit : COMMUNITY_EVENT_MAX;
+    communityStorageEventSlots.textContent = health.eventCount === null
+      ? `Unknown / ${eventLimit}`
+      : `${health.eventCount.toLocaleString("en-US")} / ${eventLimit}`;
+    communityStorageOrphaned.textContent = health.orphanedGroups === null
+      ? "Unknown"
+      : `${health.orphanedGroups} ${health.orphanedGroups === 1 ? "group" : "groups"}`;
+    renderStorageFile(health.community, communityRefs);
+    renderStorageFile(health.progress, progressRefs);
+    renderStorageGuidance(buildStorageGuidance(health));
+  }
+
   function renderCommunityControls(data) {
+    renderCommunityStorageHealth(data);
     const loaded = Boolean(data);
     communityEnabledToggle.disabled = !loaded || communityBusy;
     const enabled = Boolean(data?.enabled);
@@ -2691,6 +2962,7 @@
         eventsUnavailable.className = "meta-subtle";
         eventsUnavailable.textContent = "Map events unavailable.";
         eventList.replaceChildren(eventsUnavailable);
+        renderCommunityStorageHealth({ storageHealth: null });
       }
     } finally {
       clearTimeout(timeout);
@@ -2718,6 +2990,7 @@
     eventRouteClues = [];
     eventStagePreview = new Map();
     demoCommunity = null;
+    demoStorageScenario = "healthy";
     demoTourProgress = null;
     for (const controller of eventProgressRequests.values()) controller.abort();
     eventProgressRequests.clear();
@@ -2733,6 +3006,8 @@
     setCommunityFeedback(eventFormFeedback, "", false);
     setCommunityFeedback(eventListFeedback, "", false);
     renderCommunityNotifications(null);
+    communityStorageDemoScenario.value = "healthy";
+    renderCommunityStorageHealth(null);
     communityCount.textContent = `0 / ${COMMUNITY_MAX_ANNOUNCEMENTS}`;
     communityFeaturedCount.textContent = `0 / ${COMMUNITY_MAX_FEATURED}`;
     eventCount.textContent = `0 / ${COMMUNITY_EVENT_MAX}`;
@@ -2756,6 +3031,16 @@
     clearCommunityLoadError();
     communityStatus.textContent = "Loading community settings…";
   }
+
+  communityStorageDemoScenario.addEventListener("change", () => {
+    if (!state.demoMode || !state.unlocked) return;
+    const value = communityStorageDemoScenario.value;
+    demoStorageScenario = value === "nearLimit" || value === "recovery" ? value : "healthy";
+    const demo = ensureDemoCommunity();
+    demo.storageHealth = createDemoStorageHealth(demoStorageScenario, Array.isArray(demo.events) ? demo.events.length : 0);
+    communityData.storageHealth = demo.storageHealth;
+    renderCommunityStorageHealth(communityData);
+  });
 
   communityEnabledToggle.addEventListener("click", async () => {
     if (!communityData || communityBusy) return;

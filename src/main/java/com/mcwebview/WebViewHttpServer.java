@@ -1291,7 +1291,7 @@ public final class WebViewHttpServer {
                     exchange.sendResponseHeaders(200, -1);
                     return;
                 }
-                sendJson(exchange, 200, GSON.toJson(payload));
+                sendJson(exchange, 200, payload.toString());
                 return;
             }
             if (!"POST".equalsIgnoreCase(method)) {
@@ -1308,7 +1308,7 @@ public final class WebViewHttpServer {
                 var pins = currentPins();
                 community.handleAction(body, collections, pins);
                 JsonObject payload = community.adminJson(collections, pins, tourProgressStore);
-                sendJson(exchange, 200, GSON.toJson(payload));
+                sendJson(exchange, 200, payload.toString());
             } catch (CommunityHub.CommunityStorageException ex) {
                 sendJsonError(exchange, 503, ex.getMessage());
             } catch (IllegalArgumentException ex) {

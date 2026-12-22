@@ -80,6 +80,12 @@ tasks.register('checkCommunityRelease', JavaExec) {
     mainClass = 'com.mcwebview.CommunityReleaseCheck'
 }
 
+tasks.register('checkCommunityStorage', JavaExec) {
+    dependsOn integrationClasses
+    classpath = sourceSets.integration.runtimeClasspath
+    mainClass = 'com.mcwebview.CommunityStorageCheck'
+}
+
 tasks.named('check') {
-    dependsOn checkEventRecaps, checkCommunityRelease
+    dependsOn checkEventRecaps, checkCommunityRelease, checkCommunityStorage
 }

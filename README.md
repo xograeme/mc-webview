@@ -19,6 +19,14 @@ These screenshots use the built-in demo with simulated players and server metric
 | **24-hour performance history** | **Experiments** |
 | [![Six performance charts with a gap in sampling and the loaded-chunk heatmap](docs/screenshots/performance.png)](docs/screenshots/performance.png) | [![Extended history and tick budget switches with the admin change log](docs/screenshots/experiments.png)](docs/screenshots/experiments.png) |
 
+## Community storage health in v2.1.1
+
+Open **Server Ops → Community** to check the 50 event slots, Community file usage (1 MiB), tour progress usage (2 MiB) and write status. The read-only card flags files at 90% of capacity. Each orphaned group represents one deleted or missing event with saved progress, regardless of player count. Cancelling an event keeps the event and its progress linked.
+
+The authenticated `/api/admin/community` response includes aggregate `storageHealth` values. Sizes and write status reflect the last load or save attempt. Refreshing the card never rereads or changes world files. **Not created** is normal before the first save. A valid empty JSON object (`{}`) shows **Ready**. An empty or damaged file can block writes and leave counts **Unknown**.
+
+If a file fails to load, stop the server and copy both `mcwebview-community.json` and `mcwebview-tour-progress.json` from the world folder if present. Keep those copies separate. Restore the affected file from a known-good backup within its limit, restart and check the card again. For a failed save, check free space and permissions before retrying.
+
 ## Community & Events in v2.1.0
 
 Publish announcements, schedule a route or area, and run a guided tour or scavenger hunt. Players join in Minecraft and can opt into named results after the event. Community and all three Discord event notifications start off.
@@ -337,7 +345,7 @@ Requires **Java 21+**.
 .\gradlew.bat build
 ```
 
-The compiled mod JAR is output to `build/libs/mc-webview-2.1.0.jar`.
+The compiled mod JAR is output to `build/libs/mc-webview-2.1.1.jar`.
 
 ---
 

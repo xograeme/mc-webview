@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.1.0</span>
+          <span class="version-badge">v2.1.1</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -264,6 +264,65 @@
             </div>
             <p id="communityStatus" role="status" aria-live="polite">Loading community settings…</p>
             <div id="communityFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
+          </article>
+
+          <article class="ops-card storage-health" id="communityStorageCard" aria-labelledby="communityStorageHeading">
+            <div class="ops-card-head">
+              <h2 id="communityStorageHeading" class="ops-card-title">Community storage</h2>
+              <span id="communityStorageBadge" class="version-badge storage-state">Loading</span>
+            </div>
+            <p id="communityStorageSummary" class="storage-summary" role="status" aria-live="polite">Loading storage health…</p>
+            <div id="communityStorageDemo" class="ms-hunt-preview hidden">
+              <div class="ms-hunt-preview-head">
+                <label class="ms-preview-label" for="communityStorageDemoScenario">Demo storage scenario</label>
+                <select id="communityStorageDemoScenario" class="ms-preview-select">
+                  <option value="healthy">Healthy</option>
+                  <option value="nearLimit">Near limit</option>
+                  <option value="recovery">Recovery</option>
+                </select>
+              </div>
+              <p class="meta-subtle storage-note">Simulated locally · No server requests or data changes.</p>
+            </div>
+            <dl class="storage-facts">
+              <div class="storage-fact">
+                <dt>Event slots</dt>
+                <dd id="communityStorageEventSlots">—</dd>
+              </div>
+              <div class="storage-fact">
+                <dt>Orphaned groups</dt>
+                <dd id="communityStorageOrphaned">—</dd>
+              </div>
+            </dl>
+            <div class="storage-files">
+              <div class="storage-file">
+                <div class="storage-file-head">
+                  <h3 class="storage-file-title">Community file</h3>
+                  <span id="communityStorageCommunityState" class="version-badge storage-state">—</span>
+                </div>
+                <div id="communityStorageCommunityMeter" class="storage-meter" role="progressbar" aria-label="Community file storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Loading">
+                  <span id="communityStorageCommunityBar"></span>
+                </div>
+                <p id="communityStorageCommunityUsage" class="storage-usage">—</p>
+                <p id="communityStorageCommunityWrite" class="storage-write">Write status: —</p>
+              </div>
+              <div class="storage-file">
+                <div class="storage-file-head">
+                  <h3 class="storage-file-title">Progress file</h3>
+                  <span id="communityStorageProgressState" class="version-badge storage-state">—</span>
+                </div>
+                <div id="communityStorageProgressMeter" class="storage-meter" role="progressbar" aria-label="Progress file storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Loading">
+                  <span id="communityStorageProgressBar"></span>
+                </div>
+                <p id="communityStorageProgressUsage" class="storage-usage">—</p>
+                <p id="communityStorageProgressWrite" class="storage-write">Write status: —</p>
+              </div>
+            </div>
+            <div class="storage-guidance">
+              <h3 class="storage-guidance-title">Recovery guidance</h3>
+              <ul id="communityStorageGuidance" class="storage-guidance-list">
+                <li>Storage health appears after community settings load.</li>
+              </ul>
+            </div>
           </article>
 
           <article class="ops-card">
