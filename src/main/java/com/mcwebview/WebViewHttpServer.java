@@ -1304,7 +1304,10 @@ public final class WebViewHttpServer {
                 return;
             }
             try {
-                JsonObject payload = community.handleAction(body, currentCollections(), currentPins());
+                var collections = currentCollections();
+                var pins = currentPins();
+                community.handleAction(body, collections, pins);
+                JsonObject payload = community.adminJson(collections, pins, tourProgressStore);
                 sendJson(exchange, 200, GSON.toJson(payload));
             } catch (CommunityHub.CommunityStorageException ex) {
                 sendJsonError(exchange, 503, ex.getMessage());

@@ -67,3 +67,13 @@ tasks.register('checkEventNotifications', JavaExec) {
     classpath = sourceSets.integration.runtimeClasspath
     mainClass = 'com.mcwebview.EventNotificationsCheck'
 }
+
+tasks.register('checkEventRecaps', JavaExec) {
+    dependsOn integrationClasses
+    classpath = sourceSets.integration.runtimeClasspath
+    mainClass = 'com.mcwebview.EventRecapsCheck'
+}
+
+tasks.named('check') {
+    dependsOn checkEventRecaps
+}

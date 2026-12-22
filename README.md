@@ -19,6 +19,16 @@ These screenshots use the built-in demo with simulated players and server metric
 | **24-hour performance history** | **Experiments** |
 | [![Six performance charts with a gap in sampling and the loaded-chunk heatmap](docs/screenshots/performance.png)](docs/screenshots/performance.png) | [![Extended history and tick budget switches with the admin change log](docs/screenshots/experiments.png)](docs/screenshots/experiments.png) |
 
+## Event recaps in v2.0.6
+
+Give a published event an end time. Once it ends, open **Server Ops → Community** and choose **Publish recap**. The public Community panel must be enabled. Attendance is the number of players still enrolled, including anyone who joined without checking in. Completions count players who reached every required stop. Ended events stop accepting new joins and check-ins.
+
+**Copy recap link** shares the event and opens its route or area on the map. Hunt links keep unreleased checkpoints hidden. Editing an event withdraws its recap. **Withdraw recap** removes the recap from that link and resets the organiser’s names option. The event itself and its existing aggregate counts remain public.
+
+Names are off by default. To show a player’s name and completion status, the organiser must select **Include consenting names** and that player must run `/tour share <event>` in Minecraft. Use the event ID or title. Players can run `/tour unshare <event>` after the event ends. These choices are per event and survive server restarts. Public recaps omit player IDs, check-in times and personal checklists.
+
+Run `./gradlew checkEventRecaps` to test publishing, consent, restart and withdrawal. The standard build also runs this check.
+
 ## Discord event notifications in v2.0.5
 
 Set `discordWebhookUrl` in `config/mcwebview.json` and run `/webview reload`. Open **Server Ops → Community → Discord event notifications** to preview a sample. **Send test notification** queues that sample even when automatic notices are off. Demo Preview only simulates the test.
@@ -318,7 +328,7 @@ Requires **Java 21+**.
 .\gradlew.bat build
 ```
 
-The compiled mod JAR is output to `build/libs/mc-webview-2.0.5.jar`.
+The compiled mod JAR is output to `build/libs/mc-webview-2.0.6.jar`.
 
 ---
 

@@ -1053,6 +1053,56 @@ html, body {
   word-break: break-word;
 }
 
+[data-event-recap-group] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+[data-event-recap-group] .meta-subtle {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+[data-event-recap-group] label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-event-recap-group] label > span {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  color: var(--text);
+}
+
+[data-event-recap-group] input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: #22c55e;
+}
+
+.community-event-recap {
+  padding: 8px 10px;
+  border-left: 2px solid var(--accent);
+  background: var(--surface-chrome);
+  border-radius: 4px;
+}
+
+.community-event-recap .community-event-tour-meta {
+  margin: 0;
+  color: var(--text);
+}
+
 .community-event-tour-meta {
   margin: 7px 0 0;
   color: var(--text-dim);

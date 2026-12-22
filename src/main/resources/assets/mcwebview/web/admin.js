@@ -768,6 +768,8 @@
         publishedAt: toTime(item.publishedAt),
         cancelledAt: toTime(item.cancelledAt),
         updatedAt: toTime(item.updatedAt),
+        recapPublished: Boolean(item.recapPublished),
+        recapNamesEnabled: Boolean(item.recapNamesEnabled),
         enrolledCount: toCount(item.enrolledCount),
         completedCount: toCount(item.completedCount),
         destination: normalizeEventDestination(item.destination),
@@ -881,6 +883,8 @@
           publishedAt: now - 86400000,
           cancelledAt: 0,
           updatedAt: now - 1800000,
+          recapPublished: false,
+          recapNamesEnabled: false,
           enrolledCount: 2,
           completedCount: 1,
         },
@@ -899,6 +903,8 @@
           publishedAt: 0,
           cancelledAt: 0,
           updatedAt: now - 3600000,
+          recapPublished: false,
+          recapNamesEnabled: false,
           enrolledCount: 0,
           completedCount: 0,
         },
@@ -921,8 +927,30 @@
           publishedAt: now - 3600000,
           cancelledAt: 0,
           updatedAt: now - 900000,
+          recapPublished: false,
+          recapNamesEnabled: false,
           enrolledCount: 3,
           completedCount: 1,
+        },
+        {
+          id: "demo-event-lantern-walk",
+          title: "Lantern Walk",
+          description: "An evening lantern walk around Spawn Plaza. Ended events can publish a recap for players.",
+          startsAt: now - 10800000,
+          endsAt: now - 1800000,
+          targetType: "area",
+          areaPinId: "demo-pin-spawn",
+          routePinIds: [],
+          huntMode: false,
+          sequentialClues: true,
+          clues: [],
+          publishedAt: now - 86400000,
+          cancelledAt: 0,
+          updatedAt: now - 1800000,
+          recapPublished: false,
+          recapNamesEnabled: false,
+          enrolledCount: 3,
+          completedCount: 2,
         },
       ],
       areas: [
@@ -1004,6 +1032,45 @@
             playerUuid: "00000000-0000-0000-0000-000000000002",
             playerName: "Steve",
             enrolledAt: now - 1200000,
+            completedAt: 0,
+            checkedInCount: 0,
+            totalStops: 1,
+            checkIns: [],
+          },
+        ],
+      },
+      "demo-event-lantern-walk": {
+        eventId: "demo-event-lantern-walk",
+        enrolledCount: 3,
+        completedCount: 2,
+        totalStops: 1,
+        participants: [
+          {
+            playerUuid: "00000000-0000-0000-0000-000000000001",
+            playerName: "Alex",
+            enrolledAt: now - 10000000,
+            completedAt: now - 9000000,
+            checkedInCount: 1,
+            totalStops: 1,
+            checkIns: [
+              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 9000000 },
+            ],
+          },
+          {
+            playerUuid: "00000000-0000-0000-0000-000000000002",
+            playerName: "Steve",
+            enrolledAt: now - 9600000,
+            completedAt: now - 8400000,
+            checkedInCount: 1,
+            totalStops: 1,
+            checkIns: [
+              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 8400000 },
+            ],
+          },
+          {
+            playerUuid: "00000000-0000-0000-0000-000000000003",
+            playerName: "Casey",
+            enrolledAt: now - 8000000,
             completedAt: 0,
             checkedInCount: 0,
             totalStops: 1,
@@ -1193,6 +1260,8 @@
         record.huntMode = huntMode;
         record.sequentialClues = sequentialClues;
         record.clues = clues;
+        record.recapPublished = false;
+        record.recapNamesEnabled = false;
         record.updatedAt = now;
       } else {
         if (events.length >= COMMUNITY_EVENT_MAX) {
@@ -1213,8 +1282,25 @@
           publishedAt: 0,
           cancelledAt: 0,
           updatedAt: now,
+          recapPublished: false,
+          recapNamesEnabled: false,
         });
       }
+    } else if (action.action === "setRecap") {
+      const record = events.find(item => String(item.id) === String(action.id));
+      if (!record) throw new Error("That map event no longer exists.");
+      if (communityEventStatus(record, now) !== "ended") {
+        throw new Error("Only ended events are eligible for a recap.");
+      }
+      if (typeof action.recapPublished !== "boolean") {
+        throw new Error("Field 'recapPublished' must be a boolean.");
+      }
+      if (typeof action.recapNamesEnabled !== "boolean") {
+        throw new Error("Field 'recapNamesEnabled' must be a boolean.");
+      }
+      record.recapPublished = action.recapPublished;
+      record.recapNamesEnabled = action.recapPublished ? action.recapNamesEnabled : false;
+      record.updatedAt = now;
     } else if (action.action === "publishEvent") {
       const record = events.find(item => String(item.id) === String(action.id));
       if (!record) throw new Error("That map event no longer exists.");
@@ -2100,6 +2186,56 @@
     return wrapper;
   }
 
+  function buildEventRecapControls(item, key, displayTitle, index) {
+    const published = Boolean(item.recapPublished);
+    const namesEnabled = published && Boolean(item.recapNamesEnabled);
+    const group = document.createElement("div");
+    group.dataset.eventRecapGroup = key;
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", `Event recap for ${displayTitle}`);
+
+    const status = document.createElement("span");
+    status.className = "meta-subtle";
+    status.textContent = published
+      ? (namesEnabled ? "Recap published · consenting names" : "Recap published · counts only")
+      : "Recap not published";
+    status.dataset.eventRecapStatus = key;
+    group.append(status);
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = published ? "action-btn" : "action-btn primary";
+    toggle.textContent = published ? "Withdraw recap" : "Publish recap";
+    toggle.dataset.eventAction = published ? "recapWithdraw" : "recapPublish";
+    toggle.dataset.eventId = key;
+    toggle.disabled = communityBusy;
+    toggle.setAttribute("aria-label", `${published ? "Withdraw" : "Publish"} recap for ended event ${displayTitle}`);
+    group.append(toggle);
+
+    const hintId = `eventRecapNamesHint-${index}`;
+    const namesLabel = document.createElement("label");
+    const namesInput = document.createElement("input");
+    namesInput.type = "checkbox";
+    namesInput.checked = namesEnabled;
+    namesInput.disabled = communityBusy || !published;
+    namesInput.dataset.eventRecapNames = key;
+    namesInput.setAttribute("aria-label", `Include consenting names in recap for event ${displayTitle}`);
+    namesInput.setAttribute("aria-describedby", hintId);
+    const namesText = document.createElement("span");
+    const namesTitle = document.createElement("span");
+    namesTitle.textContent = "Include consenting names";
+    const namesHint = document.createElement("small");
+    namesHint.id = hintId;
+    namesHint.className = "meta-subtle";
+    namesHint.textContent = published
+      ? "Players can opt in with /tour share <event> and withdraw with /tour unshare <event>."
+      : "Publish the recap to enable names. Players opt in with /tour share <event>.";
+    namesText.append(namesTitle, namesHint);
+    namesLabel.append(namesInput, namesText);
+    group.append(namesLabel);
+    return group;
+  }
+
   function renderCommunityEvents(data) {
     const now = Date.now();
     const rowsData = (data.events || []).map(item => {
@@ -2117,7 +2253,8 @@
         key, item.title, item.description, item.startsAt, item.endsAt,
         item.targetType, item.areaPinId, item.routePinIds, item.huntMode,
         item.sequentialClues, item.clues, item.publishedAt,
-        item.cancelledAt, item.updatedAt, item.enrolledCount, item.completedCount,
+        item.cancelledAt, item.updatedAt, item.recapPublished, item.recapNamesEnabled,
+        item.enrolledCount, item.completedCount,
         status, destination, hunt,
       ]),
     ]);
@@ -2125,11 +2262,16 @@
     eventListSignature = signature;
 
     const active = document.activeElement;
-    const focus = active && eventList.contains(active) && active.dataset?.eventAction
-      ? { action: active.dataset.eventAction, id: active.dataset.eventId || "" }
-      : null;
+    let focus = null;
+    if (active && eventList.contains(active)) {
+      if (active.dataset?.eventAction) {
+        focus = { action: active.dataset.eventAction, id: active.dataset.eventId || "" };
+      } else if (active.dataset?.eventRecapNames) {
+        focus = { action: "recapNames", id: active.dataset.eventRecapNames };
+      }
+    }
 
-    const rows = rowsData.map(({ item, key, status, destination, hunt }) => {
+    const rows = rowsData.map(({ item, key, status, destination, hunt }, rowIndex) => {
       const row = document.createElement("li");
       const published = item.publishedAt > 0;
       const detail = document.createElement("div");
@@ -2195,6 +2337,9 @@
         countsEl.dataset.eventCounts = key;
         detail.append(countsEl);
       }
+      if (status === "ended") {
+        detail.append(buildEventRecapControls(item, key, displayTitle, rowIndex));
+      }
       if (item.description) {
         const descriptionEl = document.createElement("span");
         descriptionEl.style.display = "block";
@@ -2240,7 +2385,7 @@
         const progressBtn = actions.lastElementChild;
         if (progressBtn) progressBtn.setAttribute("aria-expanded", String(open));
       }
-      addAction("copy", "Copy link", "action-btn", `Copy link for event ${displayTitle}`);
+      addAction("copy", item.recapPublished ? "Copy recap link" : "Copy link", "action-btn", `Copy link for event ${displayTitle}`);
       const confirming = eventDeleteConfirmKey === key;
       addAction("delete", confirming ? "Confirm delete" : "Delete", confirming ? "action-btn danger confirming" : "action-btn danger",
         confirming ? `Confirm delete event ${displayTitle}` : `Delete event ${displayTitle}`);
@@ -2260,8 +2405,11 @@
     eventCount.textContent = `${(data.events || []).length} / ${COMMUNITY_EVENT_MAX}`;
 
     if (focus) {
-      const next = [...eventList.querySelectorAll("button[data-event-action]")].find(button =>
-        button.dataset.eventAction === focus.action && button.dataset.eventId === focus.id);
+      const next = focus.action === "recapNames"
+        ? [...eventList.querySelectorAll("input[data-event-recap-names]")].find(input =>
+          input.dataset.eventRecapNames === focus.id)
+        : [...eventList.querySelectorAll("button[data-event-action]")].find(button =>
+          button.dataset.eventAction === focus.action && button.dataset.eventId === focus.id);
       if (next && !next.disabled) next.focus();
     }
   }
@@ -3034,6 +3182,34 @@
     if (output) fillHuntStageOutput(output, record, communityData, stage);
   });
 
+  eventList.addEventListener("change", async event => {
+    const checkbox = event.target && event.target.closest
+      ? event.target.closest("input[data-event-recap-names]")
+      : null;
+    if (!checkbox || !eventList.contains(checkbox)) return;
+    if (!communityData || communityBusy) {
+      if (communityData) renderCommunityEvents(communityData);
+      return;
+    }
+    const key = checkbox.dataset.eventRecapNames || "";
+    const record = findCommunityEvent(key);
+    if (!record) {
+      setCommunityFeedback(eventListFeedback, "That map event no longer exists.", true);
+      return;
+    }
+    if (communityEventStatus(record, Date.now()) !== "ended" || !record.recapPublished) {
+      setCommunityFeedback(eventListFeedback, "Only published recaps for ended events can include consenting names.", true);
+      renderCommunityEvents(communityData);
+      return;
+    }
+    const recapNamesEnabled = checkbox.checked;
+    await performCommunityAction(
+      { action: "setRecap", id: record.id, recapPublished: true, recapNamesEnabled },
+      recapNamesEnabled ? "Consenting names included in event recap." : "Event recap now shows counts only.",
+      eventListFeedback
+    );
+  });
+
   for (const input of [eventTitle, eventDescription, eventStartsAt, eventEndsAt, eventTargetType, eventAreaPinId, eventRoutePlace]) {
     input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
     input.addEventListener("change", () => input.removeAttribute("aria-invalid"));
@@ -3093,7 +3269,19 @@
       return;
     }
     clearEventDeleteConfirm();
-    if (action === "publish") {
+    if (action === "recapPublish" || action === "recapWithdraw") {
+      if (communityEventStatus(record, Date.now()) !== "ended") {
+        setCommunityFeedback(eventListFeedback, "Only ended events are eligible for a recap.", true);
+        if (communityData) renderCommunityEvents(communityData);
+        return;
+      }
+      const publish = action === "recapPublish";
+      await performCommunityAction(
+        { action: "setRecap", id: record.id, recapPublished: publish, recapNamesEnabled: false },
+        publish ? "Event recap published." : "Event recap withdrawn.",
+        eventListFeedback
+      );
+    } else if (action === "publish") {
       await performCommunityAction(
         { action: "publishEvent", id: record.id },
         "Event published.",

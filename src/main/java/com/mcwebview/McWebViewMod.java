@@ -406,6 +406,24 @@ public final class McWebViewMod implements ModInitializer {
                         ))
                     )
                 )
+                .then(CommandManager.literal("share")
+                    .then(CommandManager.argument("event", StringArgumentType.greedyString())
+                        .executes(ctx -> handleTourShare(
+                            ctx.getSource(),
+                            StringArgumentType.getString(ctx, "event"),
+                            true
+                        ))
+                    )
+                )
+                .then(CommandManager.literal("unshare")
+                    .then(CommandManager.argument("event", StringArgumentType.greedyString())
+                        .executes(ctx -> handleTourShare(
+                            ctx.getSource(),
+                            StringArgumentType.getString(ctx, "event"),
+                            false
+                        ))
+                    )
+                )
                 .then(CommandManager.literal("status")
                     .executes(ctx -> handleTourStatus(ctx.getSource(), null))
                     .then(CommandManager.argument("event", StringArgumentType.greedyString())
@@ -589,6 +607,10 @@ public final class McWebViewMod implements ModInitializer {
             source.sendError(Text.literal("Tour not found: " + query));
             return 0;
         }
+        if (event.endsAt() > 0 && event.endsAt() <= System.currentTimeMillis()) {
+            source.sendError(Text.literal("This tour has ended."));
+            return 0;
+        }
         String playerUuid = player.getUuidAsString();
         try {
             boolean already = tourProgress.status(event.id(), playerUuid) != null;
@@ -632,6 +654,37 @@ public final class McWebViewMod implements ModInitializer {
             return 1;
         } catch (TourProgressStore.TourStorageException | IllegalArgumentException e) {
             source.sendError(Text.literal("Could not leave tour: " + e.getMessage()));
+            return 0;
+        }
+    }
+
+    private int handleTourShare(ServerCommandSource source, String query, boolean consent) {
+        ServerPlayerEntity player = source.getPlayer();
+        if (player == null) {
+            source.sendError(Text.literal("Only players can use /tour."));
+            return 0;
+        }
+        try {
+            CommunityHub.MapEvent event = community.findPublishedEventByIdOrTitle(query, true);
+            if (consent && event == null) {
+                source.sendError(Text.literal("Tour not found: " + query));
+                return 0;
+            }
+            // Allow withdrawal by ID even after cancellation or deletion.
+            String eventId = event != null ? event.id() : query.trim();
+            String eventLabel = event != null ? event.title() : eventId;
+            boolean updated = tourProgress.setRecapConsent(eventId, player.getUuidAsString(), consent);
+            if (!updated) {
+                source.sendError(Text.literal("You are not enrolled in tour: " + eventLabel));
+                return 0;
+            }
+            String message = consent
+                ? "Recap sharing enabled for tour: " + eventLabel
+                : "Recap sharing disabled for tour: " + eventLabel;
+            source.sendFeedback(() -> Text.literal(message), false);
+            return 1;
+        } catch (TourProgressStore.TourStorageException | IllegalArgumentException e) {
+            source.sendError(Text.literal("Could not update tour recap sharing: " + e.getMessage()));
             return 0;
         }
     }

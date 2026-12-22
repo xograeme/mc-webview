@@ -2077,6 +2077,30 @@
         completedCount: 0,
       },
       {
+        id: "demo-event-archived-landmark-tour",
+        title: "Cross-Portal Landmark Tour Recap",
+        description: "A completed guided route from Spawn Plaza through the Overworld and Nether hubs.",
+        startsAt: Date.now() - 3 * 24 * 60 * 60 * 1000,
+        endsAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+        targetType: "route",
+        areaPinId: "",
+        routePinIds: [...DEMO_TOUR_STOPS],
+        publishedAt: Date.now() - 4 * 24 * 60 * 60 * 1000,
+        cancelledAt: 0,
+        updatedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+        enrolledCount: 3,
+        completedCount: 2,
+        recap: {
+          attendance: 3,
+          completed: 2,
+          results: [
+            { name: "Alex", completed: true },
+            { name: "Sam", completed: true },
+            { name: "Pat", completed: false },
+          ],
+        },
+      },
+      {
         id: "demo-event-winter-hunt",
         title: "Winter Lantern Scavenger Hunt",
         description: "Follow the clues one stage at a time through spawn. Join in-game and check in at each hidden lantern to reveal the next clue.",
@@ -2109,6 +2133,24 @@
       { id: "demo-hub-tour", name: "Hub tour" },
     ],
   };
+
+  function normalizeEventRecap(rawRecap) {
+    if (!rawRecap || typeof rawRecap !== "object") return null;
+    const rawAttendance = Math.floor(Number(rawRecap.attendance));
+    const rawCompleted = Math.floor(Number(rawRecap.completed));
+    const attendance = Number.isFinite(rawAttendance) && rawAttendance > 0 ? rawAttendance : 0;
+    const completed = Number.isFinite(rawCompleted) && rawCompleted > 0 ? rawCompleted : 0;
+    const results = [];
+    if (Array.isArray(rawRecap.results)) {
+      for (const entry of rawRecap.results) {
+        if (!entry || typeof entry !== "object") continue;
+        const name = typeof entry.name === "string" ? entry.name.trim().slice(0, 100) : "";
+        if (!name) continue;
+        results.push({ name, completed: entry.completed === true });
+      }
+    }
+    return { attendance, completed, results };
+  }
 
   function normalizeCommunityData(payload, mode) {
     const raw = payload && typeof payload === "object" ? payload : {};
@@ -2195,6 +2237,7 @@
         }
         const rawEnrolled = Math.floor(Number(item.enrolledCount));
         const rawCompleted = Math.floor(Number(item.completedCount));
+        const recap = normalizeEventRecap(item.recap);
         data.events.push({
           id,
           title: typeof item.title === "string" ? item.title : "",
@@ -2215,6 +2258,7 @@
           enrolledCount: Number.isFinite(rawEnrolled) && rawEnrolled > 0 ? rawEnrolled : 0,
           completedCount: Number.isFinite(rawCompleted) && rawCompleted > 0 ? rawCompleted : 0,
           destination,
+          recap,
         });
         if (data.events.length >= 50) break;
       }
@@ -2608,6 +2652,10 @@
         event.updatedAt,
         event.enrolledCount,
         event.completedCount,
+        event.recap
+          ? [event.recap.attendance, event.recap.completed,
+              event.recap.results.map((result) => [result.name, result.completed])]
+          : null,
         computeEventStatus(event),
         describeEventDestination(event),
       ]),
@@ -2788,7 +2836,7 @@
           card.appendChild(destination);
         }
 
-        if (!event.cancelledAt) {
+        if (!event.cancelledAt && status !== "ended") {
           const tourMeta = document.createElement("p");
           tourMeta.className = "community-event-tour-meta";
           tourMeta.textContent = `${event.enrolledCount} enrolled · ${event.completedCount} completed`;
@@ -2797,6 +2845,27 @@
           tourHint.className = "community-event-hint";
           tourHint.textContent = `Join in-game: /tour join "${event.title || "Event"}"`;
           card.appendChild(tourHint);
+        }
+
+        const recap = status === "ended" ? event.recap : null;
+        if (recap) {
+          const recapGroup = document.createElement("div");
+          recapGroup.className = "community-event-recap";
+          recapGroup.setAttribute("role", "group");
+          recapGroup.setAttribute("aria-label", "Event recap");
+          const recapCounts = document.createElement("p");
+          recapCounts.className = "community-event-tour-meta";
+          recapCounts.textContent = `Recap · Attendance ${recap.attendance} · Completed ${recap.completed}`;
+          recapGroup.appendChild(recapCounts);
+          if (recap.results.length) {
+            const recapResults = document.createElement("p");
+            recapResults.className = "community-event-hint";
+            recapResults.textContent = "Shared results · " + recap.results
+              .map((result) => `${result.name}: ${result.completed ? "Completed" : "Not completed"}`)
+              .join(" · ");
+            recapGroup.appendChild(recapResults);
+          }
+          card.appendChild(recapGroup);
         }
 
         if (event.description) {
@@ -2819,7 +2888,7 @@
         const copyBtn = document.createElement("button");
         copyBtn.type = "button";
         copyBtn.className = "action-btn community-event-btn";
-        copyBtn.textContent = "Copy link";
+        copyBtn.textContent = recap ? "Copy recap link" : "Copy link";
         copyBtn.addEventListener("click", () => copyCommunityEventLink(event.id, copyBtn));
         actions.appendChild(copyBtn);
         card.appendChild(actions);

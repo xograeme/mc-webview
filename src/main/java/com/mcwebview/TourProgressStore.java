@@ -64,17 +64,19 @@ public final class TourProgressStore {
         final long enrolledAt;
         long completedAt;
         final Map<String, Long> checkIns;
+        boolean recapConsent;
 
-        PlayerRecord(String playerUuid, String playerName, long enrolledAt, long completedAt, Map<String, Long> checkIns) {
+        PlayerRecord(String playerUuid, String playerName, long enrolledAt, long completedAt, Map<String, Long> checkIns, boolean recapConsent) {
             this.playerUuid = playerUuid;
             this.playerName = playerName;
             this.enrolledAt = enrolledAt;
             this.completedAt = completedAt;
             this.checkIns = checkIns;
+            this.recapConsent = recapConsent;
         }
 
         PlayerRecord copy() {
-            return new PlayerRecord(playerUuid, playerName, enrolledAt, completedAt, new LinkedHashMap<>(checkIns));
+            return new PlayerRecord(playerUuid, playerName, enrolledAt, completedAt, new LinkedHashMap<>(checkIns), recapConsent);
         }
     }
 
@@ -140,7 +142,8 @@ public final class TourProgressStore {
                 cleanName,
                 System.currentTimeMillis(),
                 0,
-                new LinkedHashMap<>()
+                new LinkedHashMap<>(),
+                false
             );
             eventMap.put(cleanUuid, created);
             persist(next);
@@ -189,6 +192,58 @@ public final class TourProgressStore {
             }
             return snapshot(cleanEventId, record.copy());
         }
+    }
+
+    public boolean setRecapConsent(String eventId, String playerUuid, boolean consent) {
+        String cleanEventId = validateEventId(eventId);
+        String cleanUuid = validatePlayerUuid(playerUuid);
+        synchronized (lock) {
+            requireWritableStorage();
+            Map<String, PlayerRecord> eventMap = events.get(cleanEventId);
+            if (eventMap == null) {
+                return false;
+            }
+            PlayerRecord existing = eventMap.get(cleanUuid);
+            if (existing == null) {
+                return false;
+            }
+            if (existing.recapConsent == consent) {
+                return true;
+            }
+            Map<String, Map<String, PlayerRecord>> next = deepCopy(events);
+            next.get(cleanEventId).get(cleanUuid).recapConsent = consent;
+            persist(next);
+            events = next;
+            return true;
+        }
+    }
+
+    public JsonArray recapResults(String eventId) {
+        JsonArray results = new JsonArray();
+        if (eventId == null || eventId.isBlank()) {
+            return results;
+        }
+        String cleanEventId = eventId.trim();
+        List<PlayerRecord> participants = new ArrayList<>();
+        synchronized (lock) {
+            Map<String, PlayerRecord> eventMap = events.get(cleanEventId);
+            if (eventMap != null) {
+                for (PlayerRecord record : eventMap.values()) {
+                    if (record.recapConsent) {
+                        participants.add(record.copy());
+                    }
+                }
+            }
+        }
+        participants.sort(Comparator.comparingLong((PlayerRecord r) -> r.enrolledAt)
+            .thenComparing(r -> r.playerUuid));
+        for (PlayerRecord record : participants) {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("name", record.playerName);
+            entry.addProperty("completed", record.completedAt > 0);
+            results.add(entry);
+        }
+        return results;
     }
 
     public void tickCheckIns(MinecraftServer server, CommunityHub community, PinStore pinStore) {
@@ -541,6 +596,15 @@ public final class TourProgressStore {
                         }
                         long enrolledAt = requireLong(recordObj, "enrolledAt");
                         long completedAt = requireLong(recordObj, "completedAt");
+                        boolean recapConsent = false;
+                        if (recordObj.has("recapConsent")) {
+                            JsonElement consentEl = recordObj.get("recapConsent");
+                            if (consentEl == null || !consentEl.isJsonPrimitive()
+                                || !consentEl.getAsJsonPrimitive().isBoolean()) {
+                                throw new IOException("Field 'recapConsent' must be a boolean");
+                            }
+                            recapConsent = consentEl.getAsBoolean();
+                        }
                         Map<String, Long> checkIns = new LinkedHashMap<>();
                         JsonElement checkInsEl = recordObj.get("checkIns");
                         if (checkInsEl != null && !checkInsEl.isJsonNull()) {
@@ -574,7 +638,8 @@ public final class TourProgressStore {
                             playerName,
                             enrolledAt,
                             completedAt,
-                            checkIns
+                            checkIns,
+                            recapConsent
                         ));
                     }
                     loaded.put(eventId, players);
@@ -645,6 +710,7 @@ public final class TourProgressStore {
                 obj.addProperty("playerName", record.playerName);
                 obj.addProperty("enrolledAt", record.enrolledAt);
                 obj.addProperty("completedAt", record.completedAt);
+                obj.addProperty("recapConsent", record.recapConsent);
                 JsonObject checkIns = new JsonObject();
                 for (Map.Entry<String, Long> checkIn : record.checkIns.entrySet()) {
                     checkIns.addProperty(checkIn.getKey(), checkIn.getValue());

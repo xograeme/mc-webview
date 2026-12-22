@@ -89,8 +89,25 @@ public final class CommunityHub {
         long updatedAt,
         boolean huntMode,
         boolean sequentialClues,
-        List<String> clues
+        List<String> clues,
+        boolean recapPublished,
+        boolean recapNamesEnabled
     ) {
+        // New and edited events require an explicit decision to publish results.
+        public MapEvent(String id, String title, String description, long startsAt, long endsAt,
+                        String targetType, String areaPinId, List<String> routePinIds,
+                        long publishedAt, long cancelledAt, long updatedAt, boolean huntMode,
+                        boolean sequentialClues, List<String> clues) {
+            this(id, title, description, startsAt, endsAt, targetType, areaPinId, routePinIds,
+                publishedAt, cancelledAt, updatedAt, huntMode, sequentialClues, clues, false, false);
+        }
+
+        MapEvent withRecap(boolean publish, boolean names) {
+            return new MapEvent(id, title, description, startsAt, endsAt, targetType, areaPinId,
+                routePinIds, publishedAt, cancelledAt, updatedAt, huntMode, sequentialClues, clues,
+                publish, publish && names);
+        }
+
         /** Backwards-compatible constructor for callers that omit hunt fields. */
         public MapEvent(
             String id,
@@ -269,7 +286,19 @@ public final class CommunityHub {
             }
             published.sort(publicEventComparator(now));
             for (MapEvent event : published) {
-                events.add(toPublicEventJson(event, now, pinIndex, countsFor(tourProgress, event.id())));
+                int[] counts = countsFor(tourProgress, event.id());
+                JsonObject item = toPublicEventJson(event, now, pinIndex, counts);
+                if (event.recapPublished() && "ended".equals(statusOf(event, now))) {
+                    JsonObject recap = new JsonObject();
+                    recap.addProperty("attendance", counts[0]);
+                    recap.addProperty("completed", counts[1]);
+                    if (event.recapNamesEnabled() && tourProgress != null) {
+                        JsonArray results = tourProgress.recapResults(event.id());
+                        if (!results.isEmpty()) recap.add("results", results);
+                    }
+                    item.add("recap", recap);
+                }
+                events.add(item);
             }
         }
 
@@ -533,6 +562,20 @@ public final class CommunityHub {
                     }
                     next.remove(index);
                     return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
+                }
+                case "setRecap": {
+                    String id = requireId(body);
+                    int index = indexOfEvent(state.events(), id);
+                    if (index < 0) throw new IllegalArgumentException("Event not found");
+                    MapEvent event = state.events().get(index);
+                    boolean publish = requireBoolean(body, "recapPublished");
+                    boolean names = requireBoolean(body, "recapNamesEnabled");
+                    if (publish && !"ended".equals(statusOf(event, System.currentTimeMillis()))) {
+                        throw new IllegalArgumentException("Only ended events can have a public recap.");
+                    }
+                    List<MapEvent> next = new ArrayList<>(state.events());
+                    next.set(index, event.withRecap(publish, names));
+                    return commitEvents(state, id, next, safeCollections, safePins);
                 }
                 case "saveEvent": {
                     String id = optionalString(body, "id");
@@ -1023,6 +1066,13 @@ public final class CommunityHub {
     }
 
     private static JsonObject toStorageJson(MapEvent event) {
+        JsonObject obj = eventFields(event);
+        obj.addProperty("recapPublished", event.recapPublished());
+        obj.addProperty("recapNamesEnabled", event.recapNamesEnabled());
+        return obj;
+    }
+
+    private static JsonObject eventFields(MapEvent event) {
         JsonObject obj = new JsonObject();
         obj.addProperty("id", event.id());
         obj.addProperty("title", event.title());
@@ -1074,7 +1124,7 @@ public final class CommunityHub {
         int[] counts
     ) {
         if (!event.huntMode()) {
-            JsonObject obj = toStorageJson(event);
+            JsonObject obj = eventFields(event);
             obj.addProperty("status", statusOf(event, now));
             obj.add("destination", destinationOf(event, pinIndex));
             obj.addProperty("enrolledCount", counts[0]);
@@ -1082,7 +1132,7 @@ public final class CommunityHub {
             return obj;
         }
 
-        JsonObject obj = toStorageJson(event);
+        JsonObject obj = eventFields(event);
         obj.addProperty("status", statusOf(event, now));
         List<String> routeIds = event.routePinIds() == null ? List.of() : event.routePinIds();
         List<String> eventClues = event.clues() == null ? List.of() : event.clues();
@@ -1150,8 +1200,9 @@ public final class CommunityHub {
     public List<MapEvent> getActiveEvents() {
         State state = current;
         List<MapEvent> result = new ArrayList<>();
+        long now = System.currentTimeMillis();
         for (MapEvent event : state.events()) {
-            if (event.publishedAt() > 0 && event.cancelledAt() == 0) {
+            if (isActiveStatus(statusOf(event, now))) {
                 result.add(event);
             }
         }
@@ -1176,6 +1227,10 @@ public final class CommunityHub {
     }
 
     public MapEvent findPublishedEventByIdOrTitle(String query) {
+        return findPublishedEventByIdOrTitle(query, false);
+    }
+
+    MapEvent findPublishedEventByIdOrTitle(String query, boolean requireUniqueTitle) {
         if (query == null) {
             return null;
         }
@@ -1184,6 +1239,7 @@ public final class CommunityHub {
             return null;
         }
         MapEvent titleMatch = null;
+        boolean ambiguous = false;
         for (MapEvent event : current.events()) {
             if (event.publishedAt() <= 0 || event.cancelledAt() != 0) {
                 continue;
@@ -1191,9 +1247,13 @@ public final class CommunityHub {
             if (event.id().equals(target)) {
                 return event;
             }
-            if (titleMatch == null && event.title().equalsIgnoreCase(target)) {
-                titleMatch = event;
+            if (event.title().equalsIgnoreCase(target)) {
+                if (titleMatch == null) titleMatch = event;
+                else ambiguous = true;
             }
+        }
+        if (ambiguous && requireUniqueTitle) {
+            throw new IllegalArgumentException("Several events have this title. Use the event ID from the map link.");
         }
         return titleMatch;
     }
@@ -1402,7 +1462,8 @@ public final class CommunityHub {
             huntMode,
             sequentialClues,
             clues
-        );
+        ).withRecap(parseOptionalBoolean(obj, "recapPublished", false),
+            parseOptionalBoolean(obj, "recapNamesEnabled", false));
     }
 
     private static List<String> parseCluesForLoad(JsonObject obj) throws IOException {
