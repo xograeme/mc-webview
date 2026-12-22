@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.1.1</span>
+          <span class="version-badge">v2.1.2</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -322,6 +322,38 @@
               <ul id="communityStorageGuidance" class="storage-guidance-list">
                 <li>Storage health appears after community settings load.</li>
               </ul>
+            </div>
+          </article>
+
+          <article class="ops-card clear-records" id="communityClearCard" aria-labelledby="communityClearHeading">
+            <div class="ops-card-head">
+              <h2 id="communityClearHeading" class="ops-card-title">Review and clear old records</h2>
+              <span id="communityClearStatus" class="version-badge">—</span>
+            </div>
+            <p id="communityClearSummary" class="storage-summary" role="status" aria-live="polite">Loading…</p>
+
+            <section class="clear-section" id="communityClearAnnouncementsSection" aria-labelledby="communityClearAnnouncementsHeading">
+              <div class="clear-section-head">
+                <h3 id="communityClearAnnouncementsHeading" class="storage-file-title">Expired announcements</h3>
+                <span id="communityClearAnnouncementsCount" class="version-badge">0</span>
+              </div>
+              <ul id="communityClearAnnouncementsList" class="clear-list" aria-label="Expired announcements"></ul>
+            </section>
+
+            <section class="clear-section" id="communityClearProgressSection" aria-labelledby="communityClearProgressHeading">
+              <div class="clear-section-head">
+                <h3 id="communityClearProgressHeading" class="storage-file-title">Progress without an event</h3>
+                <span id="communityClearProgressCount" class="version-badge">0</span>
+              </div>
+              <ul id="communityClearProgressList" class="clear-list" aria-label="Progress groups without an event"></ul>
+            </section>
+
+            <p id="communityClearReclaim" class="storage-usage">Estimated space reclaimed: —</p>
+            <p class="meta-subtle clear-note">Automatic cleanup stays off. Clearing removes only the selected records from this world; a backup still keeps the prior data. Progress for cancelled events is never cleared because those events can reopen.</p>
+
+            <div class="clear-actions">
+              <button id="communityClearConfirm" class="action-btn" type="button" disabled>Clear selected</button>
+              <div id="communityClearFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
             </div>
           </article>
 

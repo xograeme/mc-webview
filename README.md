@@ -27,6 +27,14 @@ The authenticated `/api/admin/community` response includes aggregate `storageHea
 
 If a file fails to load, stop the server and copy both `mcwebview-community.json` and `mcwebview-tour-progress.json` from the world folder if present. Keep those copies separate. Restore the affected file from a known-good backup within its limit, restart and check the card again. For a failed save, check free space and permissions before retrying.
 
+## Review and clear old records in v2.1.2
+
+Open **Server Ops → Community → Review and clear old records** to preview expired announcements and saved progress for deleted events. Each record shows its count and estimated space. Select the records to remove and confirm. Automatic cleanup stays off, and a backup still keeps the prior data.
+
+Clearing an expired announcement removes it from the Community file. Clearing progress removes only saved progress whose event no longer exists; progress for cancelled events is kept because those events can reopen. The preview never lists progress as orphaned when the Community file could not be loaded.
+
+The authenticated `/api/admin/community` response includes a `clearPreview` summary, and the `clearRecords` action only applies a preview that has not changed since it was shown. Run `./gradlew checkCommunityClear` to test previewing, stale-preview rejection, clearing, failed saves and recovery. The standard build also runs this check.
+
 ## Community & Events in v2.1.0
 
 Publish announcements, schedule a route or area, and run a guided tour or scavenger hunt. Players join in Minecraft and can opt into named results after the event. Community and all three Discord event notifications start off.
@@ -345,7 +353,7 @@ Requires **Java 21+**.
 .\gradlew.bat build
 ```
 
-The compiled mod JAR is output to `build/libs/mc-webview-2.1.1.jar`.
+The compiled mod JAR is output to `build/libs/mc-webview-2.1.2.jar`.
 
 ---
 

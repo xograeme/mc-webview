@@ -509,6 +509,15 @@
   const communityStorageProgressUsage = el("communityStorageProgressUsage");
   const communityStorageProgressWrite = el("communityStorageProgressWrite");
   const communityStorageGuidance = el("communityStorageGuidance");
+  const communityClearStatus = el("communityClearStatus");
+  const communityClearSummary = el("communityClearSummary");
+  const communityClearAnnouncementsCount = el("communityClearAnnouncementsCount");
+  const communityClearAnnouncementsList = el("communityClearAnnouncementsList");
+  const communityClearProgressCount = el("communityClearProgressCount");
+  const communityClearProgressList = el("communityClearProgressList");
+  const communityClearReclaim = el("communityClearReclaim");
+  const communityClearConfirm = el("communityClearConfirm");
+  const communityClearFeedback = el("communityClearFeedback");
   const communityForm = el("communityForm");
   const communityFormHeading = el("communityFormHeading");
   const communityTitle = el("communityTitle");
@@ -631,6 +640,11 @@
   let communityStaleFeaturedCount = 0;
   let communityDeleteConfirmKey = null;
   let communityDeleteConfirmTimer = null;
+  let communityClearAnnouncementSelection = new Set();
+  let communityClearProgressSelection = new Set();
+  let communityClearConfirmArmed = false;
+  let communityClearConfirmTimer = null;
+  let communityClearListSignature = "";
   let demoCommunity = null;
   let demoStorageScenario = "healthy";
   let demoTourProgress = null;
@@ -742,6 +756,42 @@
     };
   }
 
+  function normalizeClearPreview(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const toText = value => typeof value === "string" ? value : String(value ?? "");
+    const toNumber = value => {
+      const number = Number(value);
+      return Number.isFinite(number) ? number : 0;
+    };
+    const toNullableCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const expiredAnnouncements = Array.isArray(raw.expiredAnnouncements) ? raw.expiredAnnouncements
+      .filter(item => item && item.id !== null && item.id !== undefined)
+      .map(item => ({
+        id: toText(item.id),
+        title: toText(item.title),
+        publishedAt: toNumber(item.publishedAt),
+        expiresAt: toNumber(item.expiresAt),
+      })) : [];
+    const orphanedProgress = Array.isArray(raw.orphanedProgress) ? raw.orphanedProgress
+      .filter(item => item && item.eventId !== null && item.eventId !== undefined)
+      .map(item => ({
+        eventId: toText(item.eventId),
+        playerCount: toNumber(item.playerCount),
+        estimatedBytes: toNumber(item.estimatedBytes),
+      })) : [];
+    return {
+      available: Boolean(raw.available),
+      revision: raw.revision === null || raw.revision === undefined ? null : toText(raw.revision),
+      reason: toText(raw.reason),
+      expiredAnnouncements,
+      expiredAnnouncementCount: toNullableCount(raw.expiredAnnouncementCount),
+      expiredAnnouncementBytes: toNullableCount(raw.expiredAnnouncementBytes),
+      orphanedProgress,
+      orphanedGroupCount: toNullableCount(raw.orphanedGroupCount),
+      orphanedProgressBytes: toNullableCount(raw.orphanedProgressBytes),
+    };
+  }
+
   function normalizeCommunityData(raw) {
     const toTime = value => {
       const number = Number(value);
@@ -846,6 +896,7 @@
       areas,
       places,
       storageHealth: normalizeStorageHealth(raw?.storageHealth),
+      clearPreview: normalizeClearPreview(raw?.clearPreview),
     };
   }
 
@@ -945,6 +996,13 @@
           body: "This draft is private and stays hidden from the public panel until it is published.",
           publishedAt: 0,
           expiresAt: 0,
+        },
+        {
+          id: "demo-announcement-expired",
+          title: "Expired: Spring reset",
+          body: "This sample expired announcement stays in the community file until an operator clears old records.",
+          publishedAt: now - 172800000,
+          expiresAt: now - 86400000,
         },
       ],
       events: [
@@ -1046,6 +1104,59 @@
         { id: "demo-collection-nether", name: "Nether hubs" },
         { id: "demo-collection-builds", name: "Community builds" },
       ],
+      clearPreview: {
+        available: true,
+        revision: "demo-revision",
+        expiredAnnouncements: [{
+          id: "demo-announcement-expired",
+          title: "Expired: Spring reset",
+          publishedAt: now - 172800000,
+          expiresAt: now - 86400000,
+        }],
+        expiredAnnouncementCount: 1,
+        expiredAnnouncementBytes: 128,
+        orphanedProgress: [{ eventId: "demo-event-deleted", playerCount: 2, estimatedBytes: 256 }],
+        orphanedGroupCount: 1,
+        orphanedProgressBytes: 256,
+      },
+    };
+  }
+
+  function demoOrphanedProgress(data) {
+    const existing = data?.clearPreview?.orphanedProgress;
+    if (Array.isArray(existing)) {
+      return existing.map(item => ({
+        eventId: String(item.eventId ?? ""),
+        playerCount: Number(item.playerCount) || 0,
+        estimatedBytes: Number(item.estimatedBytes) || 0,
+      }));
+    }
+    return [{ eventId: "demo-event-deleted", playerCount: 2, estimatedBytes: 256 }];
+  }
+
+  function buildDemoClearPreview(data, orphanedProgress) {
+    const now = Date.now();
+    const announcements = Array.isArray(data?.announcements) ? data.announcements : [];
+    const expired = announcements
+      .filter(item => communityAnnouncementStatus(item, now) === "expired")
+      .map(item => ({
+        id: String(item.id),
+        title: item.title || "",
+        publishedAt: item.publishedAt || 0,
+        expiresAt: item.expiresAt || 0,
+      }))
+      .sort((left, right) => (left.expiresAt - right.expiresAt) || left.id.localeCompare(right.id));
+    const orphans = Array.isArray(orphanedProgress) ? orphanedProgress : demoOrphanedProgress(data);
+    const orphanBytes = orphans.reduce((sum, item) => sum + (Number(item.estimatedBytes) || 0), 0);
+    return {
+      available: true,
+      revision: `demo-revision-${now}-${Math.random().toString(36).slice(2, 8)}`,
+      expiredAnnouncements: expired,
+      expiredAnnouncementCount: expired.length,
+      expiredAnnouncementBytes: expired.length * 128,
+      orphanedProgress: orphans,
+      orphanedGroupCount: orphans.length,
+      orphanedProgressBytes: orphanBytes,
     };
   }
 
@@ -1053,6 +1164,9 @@
     if (!demoCommunity) {
       demoCommunity = createDemoCommunity();
       demoCommunity.storageHealth = createDemoStorageHealth(demoStorageScenario, demoCommunity.events.length);
+    }
+    if (!demoCommunity.clearPreview) {
+      demoCommunity.clearPreview = buildDemoClearPreview(demoCommunity, demoOrphanedProgress(demoCommunity));
     }
     return demoCommunity;
   }
@@ -1268,6 +1382,18 @@
       const index = announcements.findIndex(item => String(item.id) === String(action.id));
       if (index < 0) throw new Error("That announcement no longer exists.");
       announcements.splice(index, 1);
+    } else if (action.action === "clearRecords") {
+      const announcementIds = new Set((Array.isArray(action.announcementIds) ? action.announcementIds : []).map(id => String(id)));
+      const progressEventIds = new Set((Array.isArray(action.progressEventIds) ? action.progressEventIds : []).map(id => String(id)));
+      for (let index = announcements.length - 1; index >= 0; index -= 1) {
+        const item = announcements[index];
+        if (announcementIds.has(String(item.id)) && communityAnnouncementStatus(item, now) === "expired") {
+          announcements.splice(index, 1);
+        }
+      }
+      const remainingProgress = demoOrphanedProgress(data)
+        .filter(item => !progressEventIds.has(String(item.eventId)));
+      data.clearPreview = buildDemoClearPreview(data, remainingProgress);
     } else if (action.action === "saveEvent") {
       const title = String(action.title ?? "").trim();
       const description = String(action.description ?? "").trim();
@@ -1401,6 +1527,9 @@
       throw new Error("Unknown community action.");
     }
     data.storageHealth = createDemoStorageHealth(demoStorageScenario, events.length);
+    if (action.action !== "clearRecords") {
+      data.clearPreview = buildDemoClearPreview(data, demoOrphanedProgress(data));
+    }
     return data;
   }
 
@@ -1410,6 +1539,236 @@
       communityDeleteConfirmTimer = null;
     }
     communityDeleteConfirmKey = null;
+  }
+
+  function clearCommunityClearConfirm() {
+    if (communityClearConfirmTimer) {
+      clearTimeout(communityClearConfirmTimer);
+      communityClearConfirmTimer = null;
+    }
+    communityClearConfirmArmed = false;
+    syncCommunityClearSelection();
+  }
+
+  function syncCommunityClearSelection(data = communityData) {
+    const preview = data?.clearPreview && data.clearPreview.available ? data.clearPreview : null;
+    const selectedAnnouncements = preview
+      ? preview.expiredAnnouncements.filter(item => communityClearAnnouncementSelection.has(item.id))
+      : [];
+    const selectedProgress = preview
+      ? preview.orphanedProgress.filter(item => communityClearProgressSelection.has(item.eventId))
+      : [];
+    const selectedCount = selectedAnnouncements.length + selectedProgress.length;
+    const canClear = Boolean(preview && preview.revision) && selectedCount > 0 && !communityBusy;
+    if (communityClearConfirmArmed && !canClear) {
+      if (communityClearConfirmTimer) {
+        clearTimeout(communityClearConfirmTimer);
+        communityClearConfirmTimer = null;
+      }
+      communityClearConfirmArmed = false;
+    }
+    if (!preview || selectedCount === 0) {
+      communityClearReclaim.textContent = "Estimated space reclaimed: —";
+    } else {
+      const orphanBytes = selectedProgress.reduce((sum, item) => sum + (Number(item.estimatedBytes) || 0), 0);
+      const allAnnouncements = preview.expiredAnnouncements.length > 0
+        && selectedAnnouncements.length === preview.expiredAnnouncements.length;
+      const announcementBytes = allAnnouncements && preview.expiredAnnouncementBytes !== null
+        ? preview.expiredAnnouncementBytes
+        : 0;
+      const strictSubset = selectedAnnouncements.length > 0
+        && selectedAnnouncements.length < preview.expiredAnnouncements.length;
+      let reclaim = `Estimated space reclaimed: ${formatStorageBytes(orphanBytes + announcementBytes)} bytes`;
+      if (strictSubset) reclaim += " + some expired announcements";
+      communityClearReclaim.textContent = reclaim;
+    }
+    communityClearConfirm.disabled = !canClear;
+    if (communityClearConfirmArmed) {
+      communityClearConfirm.textContent = `Confirm clearing ${selectedCount} records?`;
+      communityClearConfirm.className = "action-btn danger confirming";
+    } else {
+      communityClearConfirm.textContent = selectedCount > 0 ? `Clear ${selectedCount} selected` : "Clear selected";
+      communityClearConfirm.className = canClear ? "action-btn danger" : "action-btn";
+    }
+  }
+
+  function renderCommunityClear(data) {
+    const loaded = Boolean(data);
+    const preview = loaded ? data.clearPreview : null;
+    if (!loaded) {
+      communityClearListSignature = "";
+      setStorageBadge(communityClearStatus, "—", "unknown");
+      communityClearSummary.textContent = "Loading…";
+      communityClearAnnouncementsCount.textContent = "—";
+      communityClearProgressCount.textContent = "—";
+      const loadingAnnouncements = document.createElement("li");
+      loadingAnnouncements.className = "meta-subtle";
+      loadingAnnouncements.textContent = "Loading expired announcements…";
+      communityClearAnnouncementsList.replaceChildren(loadingAnnouncements);
+      const loadingProgress = document.createElement("li");
+      loadingProgress.className = "meta-subtle";
+      loadingProgress.textContent = "Loading progress groups…";
+      communityClearProgressList.replaceChildren(loadingProgress);
+      communityClearReclaim.textContent = "Estimated space reclaimed: —";
+      if (communityClearConfirmTimer) {
+        clearTimeout(communityClearConfirmTimer);
+        communityClearConfirmTimer = null;
+      }
+      communityClearConfirmArmed = false;
+      communityClearConfirm.disabled = true;
+      communityClearConfirm.textContent = "Clear selected";
+      communityClearConfirm.className = "action-btn";
+      return;
+    }
+    if (!preview || !preview.available) {
+      communityClearListSignature = "";
+      setStorageBadge(communityClearStatus, "Unavailable", "bad");
+      communityClearSummary.textContent = preview?.reason || "Review is unavailable from this server.";
+      communityClearAnnouncementsCount.textContent = "—";
+      communityClearProgressCount.textContent = "—";
+      communityClearAnnouncementsList.replaceChildren();
+      communityClearProgressList.replaceChildren();
+      communityClearReclaim.textContent = "Estimated space reclaimed: —";
+      if (communityClearConfirmTimer) {
+        clearTimeout(communityClearConfirmTimer);
+        communityClearConfirmTimer = null;
+      }
+      communityClearConfirmArmed = false;
+      communityClearConfirm.disabled = true;
+      communityClearConfirm.textContent = "Clear selected";
+      communityClearConfirm.className = "action-btn";
+      return;
+    }
+    const announcementIds = new Set(preview.expiredAnnouncements.map(item => item.id));
+    for (const id of [...communityClearAnnouncementSelection]) {
+      if (!announcementIds.has(id)) communityClearAnnouncementSelection.delete(id);
+    }
+    const progressIds = new Set(preview.orphanedProgress.map(item => item.eventId));
+    for (const id of [...communityClearProgressSelection]) {
+      if (!progressIds.has(id)) communityClearProgressSelection.delete(id);
+    }
+    const announcementCount = preview.expiredAnnouncementCount;
+    const groupCount = preview.orphanedGroupCount;
+    const totalToClear = (announcementCount ?? 0) + (groupCount ?? 0);
+    const unknown = announcementCount === null || groupCount === null;
+    setStorageBadge(communityClearStatus, `${totalToClear} to clear`, totalToClear > 0 ? "warn" : "ok");
+    communityClearSummary.textContent = unknown
+      ? "Some old records could not be counted. Review the available items below."
+      : totalToClear > 0
+        ? `${totalToClear} old record${totalToClear === 1 ? "" : "s"} can be cleared. Select the records you want to remove.`
+        : "No old records to clear.";
+    communityClearAnnouncementsCount.textContent = announcementCount === null ? "Unknown" : String(announcementCount);
+    communityClearProgressCount.textContent = groupCount === null ? "Unknown" : String(groupCount);
+
+    const signature = JSON.stringify([
+      communityBusy,
+      preview,
+      [...communityClearAnnouncementSelection].sort(),
+      [...communityClearProgressSelection].sort(),
+    ]);
+    if (signature !== communityClearListSignature) {
+      communityClearListSignature = signature;
+      const active = document.activeElement;
+      const focus = active
+        && (communityClearAnnouncementsList.contains(active) || communityClearProgressList.contains(active))
+        && active.dataset?.kind
+        ? { kind: active.dataset.kind, value: active.value }
+        : null;
+      const announcementRows = preview.expiredAnnouncements.map(item => {
+        const row = document.createElement("li");
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.value = item.id;
+        checkbox.dataset.kind = "announcement";
+        checkbox.checked = communityClearAnnouncementSelection.has(item.id);
+        checkbox.disabled = communityBusy;
+        const displayTitle = item.title || "Untitled announcement";
+        checkbox.setAttribute("aria-label", `Select expired announcement ${displayTitle}`);
+        const text = document.createElement("span");
+        text.className = "clear-item-text";
+        const titleEl = document.createElement("strong");
+        titleEl.textContent = displayTitle;
+        const metaEl = document.createElement("span");
+        metaEl.className = "meta-subtle";
+        metaEl.textContent = `Expired ${formatEventTime(item.expiresAt)}`;
+        text.append(titleEl, metaEl);
+        label.append(checkbox, text);
+        row.append(label);
+        return row;
+      });
+      if (!announcementRows.length) {
+        const empty = document.createElement("li");
+        empty.className = "meta-subtle";
+        empty.textContent = announcementCount === null
+          ? "Expired announcements could not be counted."
+          : "No expired announcements.";
+        announcementRows.push(empty);
+      }
+      communityClearAnnouncementsList.replaceChildren(...announcementRows);
+
+      const progressRows = preview.orphanedProgress.map(item => {
+        const row = document.createElement("li");
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.value = item.eventId;
+        checkbox.dataset.kind = "progress";
+        checkbox.checked = communityClearProgressSelection.has(item.eventId);
+        checkbox.disabled = communityBusy;
+        checkbox.setAttribute("aria-label", `Select progress group for event ${item.eventId}`);
+        const text = document.createElement("span");
+        text.className = "clear-item-text";
+        const summaryEl = document.createElement("span");
+        const code = document.createElement("code");
+        code.textContent = item.eventId;
+        summaryEl.append("Event ", code, ` · ${item.playerCount} player${item.playerCount === 1 ? "" : "s"}`);
+        const metaEl = document.createElement("span");
+        metaEl.className = "meta-subtle";
+        metaEl.textContent = `Estimated ${formatStorageBytes(item.estimatedBytes)} bytes`;
+        text.append(summaryEl, metaEl);
+        label.append(checkbox, text);
+        row.append(label);
+        return row;
+      });
+      if (!progressRows.length) {
+        const empty = document.createElement("li");
+        empty.className = "meta-subtle";
+        empty.textContent = groupCount === null
+          ? "Progress groups could not be checked because the progress file is unavailable."
+          : "No progress groups without an event.";
+        progressRows.push(empty);
+      }
+      communityClearProgressList.replaceChildren(...progressRows);
+
+      if (focus) {
+        const list = focus.kind === "announcement" ? communityClearAnnouncementsList : communityClearProgressList;
+        const next = [...list.querySelectorAll('input[type="checkbox"]')].find(input => input.value === focus.value);
+        if (next && !next.disabled) next.focus();
+      }
+    }
+    syncCommunityClearSelection(data);
+  }
+
+  function onCommunityClearSelectionChange(event) {
+    const checkbox = event.target;
+    if (!checkbox || checkbox.type !== "checkbox") return;
+    const kind = checkbox.dataset.kind;
+    const value = checkbox.value;
+    const selection = kind === "announcement"
+      ? communityClearAnnouncementSelection
+      : kind === "progress"
+        ? communityClearProgressSelection
+        : null;
+    if (!selection) return;
+    if (!communityData || communityBusy) {
+      renderCommunityClear(communityData);
+      return;
+    }
+    clearCommunityClearConfirm();
+    if (checkbox.checked) selection.add(value);
+    else selection.delete(value);
+    syncCommunityClearSelection(communityData);
   }
 
   function communityAnnouncementStatus(item, now) {
@@ -2774,6 +3133,13 @@
   }
 
   function applyCommunityAdminData(data) {
+    const previousRevision = communityData?.clearPreview?.revision ?? null;
+    const nextRevision = data?.clearPreview?.revision ?? null;
+    if (communityData && previousRevision !== nextRevision) {
+      communityClearAnnouncementSelection = new Set();
+      communityClearProgressSelection = new Set();
+      clearCommunityClearConfirm();
+    }
     communityData = data;
     for (const key of [...eventProgressOpen]) {
       const record = data.events.find(item => String(item.id) === key);
@@ -2823,6 +3189,7 @@
     renderEventRouteStops();
     renderCommunityEvents(data);
     renderFeaturedCollections(data);
+    renderCommunityClear(data);
     syncCommunityFormControls();
     syncEventFormControls();
   }
@@ -2834,11 +3201,13 @@
       renderCommunityEvents(communityData);
       renderEventRouteStops();
       renderFeaturedCollections(communityData);
+      renderCommunityClear(communityData);
     } else {
       communityEnabledToggle.disabled = true;
       renderHolidayModeControl(null);
       renderCommunityNotifications(null);
       communityFeaturedSave.disabled = true;
+      renderCommunityClear(null);
     }
     syncCommunityFormControls();
     syncEventFormControls();
@@ -2877,6 +3246,7 @@
     communityBusy = true;
     clearCommunityDeleteConfirm();
     clearEventDeleteConfirm();
+    clearCommunityClearConfirm();
     setCommunityFeedback(feedbackElement, state.demoMode ? "Updating demo…" : "Saving…", false);
     syncCommunityBusyState();
     let data = null;
@@ -2976,6 +3346,10 @@
     communityLastRefresh = 0;
     clearCommunityDeleteConfirm();
     clearEventDeleteConfirm();
+    clearCommunityClearConfirm();
+    communityClearAnnouncementSelection = new Set();
+    communityClearProgressSelection = new Set();
+    communityClearListSignature = "";
     communityBusy = false;
     communityData = null;
     communityListSignature = "";
@@ -3003,11 +3377,13 @@
     setCommunityFeedback(communityNotifyFeedback, "", false);
     setCommunityFeedback(communityListFeedback, "", false);
     setCommunityFeedback(communityFeaturedFeedback, "", false);
+    setCommunityFeedback(communityClearFeedback, "", false);
     setCommunityFeedback(eventFormFeedback, "", false);
     setCommunityFeedback(eventListFeedback, "", false);
     renderCommunityNotifications(null);
     communityStorageDemoScenario.value = "healthy";
     renderCommunityStorageHealth(null);
+    renderCommunityClear(null);
     communityCount.textContent = `0 / ${COMMUNITY_MAX_ANNOUNCEMENTS}`;
     communityFeaturedCount.textContent = `0 / ${COMMUNITY_MAX_FEATURED}`;
     eventCount.textContent = `0 / ${COMMUNITY_EVENT_MAX}`;
@@ -3040,6 +3416,43 @@
     demo.storageHealth = createDemoStorageHealth(demoStorageScenario, Array.isArray(demo.events) ? demo.events.length : 0);
     communityData.storageHealth = demo.storageHealth;
     renderCommunityStorageHealth(communityData);
+  });
+
+  communityClearAnnouncementsList.addEventListener("change", onCommunityClearSelectionChange);
+  communityClearProgressList.addEventListener("change", onCommunityClearSelectionChange);
+
+  communityClearConfirm.addEventListener("click", async () => {
+    if (!communityData || communityBusy) return;
+    const preview = communityData.clearPreview;
+    if (!preview || !preview.available || !preview.revision) return;
+    const announcementIds = [...communityClearAnnouncementSelection];
+    const progressEventIds = [...communityClearProgressSelection];
+    const count = announcementIds.length + progressEventIds.length;
+    if (count === 0) return;
+    if (!communityClearConfirmArmed) {
+      clearCommunityClearConfirm();
+      communityClearConfirmArmed = true;
+      communityClearConfirmTimer = setTimeout(() => {
+        communityClearConfirmTimer = null;
+        clearCommunityClearConfirm();
+      }, 5000);
+      syncCommunityClearSelection(communityData);
+      return;
+    }
+    if (communityClearConfirmTimer) {
+      clearTimeout(communityClearConfirmTimer);
+      communityClearConfirmTimer = null;
+    }
+    communityClearConfirmArmed = false;
+    communityClearAnnouncementSelection = new Set();
+    communityClearProgressSelection = new Set();
+    const action = {
+      action: "clearRecords",
+      revision: preview.revision,
+      announcementIds,
+      progressEventIds,
+    };
+    await performCommunityAction(action, `Cleared ${count} old records.`, communityClearFeedback);
   });
 
   communityEnabledToggle.addEventListener("click", async () => {

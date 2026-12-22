@@ -57,6 +57,8 @@ public final class TourProgressStore {
         Map<String, Long> checkIns
     ) {}
 
+    public record OrphanGroup(String eventId, int playerCount, long estimatedBytes) {}
+
     private static final class PlayerRecord {
         final String playerUuid;
         String playerName;
@@ -409,6 +411,77 @@ public final class TourProgressStore {
                 player.sendMessage(Text.literal(feedbackMessages.get(i)), false);
             }
         }
+    }
+
+    public List<OrphanGroup> orphanedGroups(List<CommunityHub.MapEvent> knownEvents) {
+        if (knownEvents == null) {
+            return List.of();
+        }
+        Set<String> knownIds = new LinkedHashSet<>();
+        for (CommunityHub.MapEvent event : knownEvents) {
+            if (event != null && event.id() != null) {
+                knownIds.add(event.id());
+            }
+        }
+        List<OrphanGroup> result = new ArrayList<>();
+        synchronized (lock) {
+            for (Map.Entry<String, Map<String, PlayerRecord>> entry : events.entrySet()) {
+                if (knownIds.contains(entry.getKey())) {
+                    continue;
+                }
+                Map<String, PlayerRecord> group = entry.getValue();
+                int playerCount = group == null ? 0 : group.size();
+                result.add(new OrphanGroup(entry.getKey(), playerCount, estimateGroupBytes(entry.getKey(), group)));
+            }
+        }
+        result.sort(Comparator.comparing(OrphanGroup::eventId));
+        return List.copyOf(result);
+    }
+
+    public int clearOrphans(List<String> eventIds, List<CommunityHub.MapEvent> knownEvents) {
+        Set<String> requested = new LinkedHashSet<>();
+        if (eventIds != null) {
+            for (String eventId : eventIds) {
+                if (eventId != null) {
+                    requested.add(eventId);
+                }
+            }
+        }
+        Set<String> knownIds = new LinkedHashSet<>();
+        if (knownEvents != null) {
+            for (CommunityHub.MapEvent event : knownEvents) {
+                if (event != null && event.id() != null) {
+                    knownIds.add(event.id());
+                }
+            }
+        }
+        synchronized (lock) {
+            requireWritableStorage();
+            if (requested.isEmpty()) {
+                return 0;
+            }
+            Map<String, Map<String, PlayerRecord>> next = deepCopy(events);
+            int removed = 0;
+            for (String eventId : requested) {
+                if (knownIds.contains(eventId) || !events.containsKey(eventId)) {
+                    continue;
+                }
+                next.remove(eventId);
+                removed++;
+            }
+            if (removed == 0) {
+                return 0;
+            }
+            persist(next);
+            events = next;
+            return removed;
+        }
+    }
+
+    private static long estimateGroupBytes(String eventId, Map<String, PlayerRecord> group) {
+        Map<String, PlayerRecord> safe = group == null ? Map.of() : group;
+        Map<String, Map<String, PlayerRecord>> oneEntryMap = Map.of(eventId, safe);
+        return GSON.toJson(toStorageJson(oneEntryMap)).getBytes(StandardCharsets.UTF_8).length;
     }
 
     void addStorageHealth(JsonObject summary, List<CommunityHub.MapEvent> knownEvents) {

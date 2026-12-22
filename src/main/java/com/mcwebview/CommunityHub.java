@@ -322,6 +322,110 @@ public final class CommunityHub {
         return summary;
     }
 
+    private static boolean isExpiredAnnouncement(Announcement a, long now) {
+        return a.publishedAt() > 0 && a.expiresAt() > 0 && a.expiresAt() <= now;
+    }
+
+    private static long estimateAnnouncementBytes(Announcement a) {
+        return GSON.toJson(toJson(a)).getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    private static String sha256Prefix(String input, int chars) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest) hex.append(String.format("%02x", b));
+            return hex.substring(0, Math.min(chars, hex.length()));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String clearRevision(List<Announcement> expired, List<TourProgressStore.OrphanGroup> orphans) {
+        StringBuilder text = new StringBuilder();
+        if (expired != null) {
+            for (Announcement announcement : expired) {
+                text.append("A|")
+                    .append(announcement.id()).append('|')
+                    .append(announcement.title()).append('|')
+                    .append(announcement.publishedAt()).append('|')
+                    .append(announcement.expiresAt()).append('\n');
+            }
+        }
+        if (orphans != null) {
+            for (TourProgressStore.OrphanGroup orphan : orphans) {
+                text.append("P|")
+                    .append(orphan.eventId()).append('|')
+                    .append(orphan.playerCount()).append('\n');
+            }
+        }
+        return sha256Prefix(text.toString(), 12);
+    }
+
+    private JsonObject clearPreview(State state, TourProgressStore progress, long now) {
+        JsonObject result = new JsonObject();
+        if (!storageReady) {
+            result.addProperty("available", false);
+            result.add("revision", JsonNull.INSTANCE);
+            result.addProperty("reason", "Community storage could not be loaded.");
+            result.add("expiredAnnouncements", new JsonArray());
+            result.add("expiredAnnouncementCount", JsonNull.INSTANCE);
+            result.add("expiredAnnouncementBytes", JsonNull.INSTANCE);
+            result.add("orphanedProgress", new JsonArray());
+            result.add("orphanedGroupCount", JsonNull.INSTANCE);
+            result.add("orphanedProgressBytes", JsonNull.INSTANCE);
+            return result;
+        }
+        List<Announcement> expired = new ArrayList<>();
+        for (Announcement announcement : state.announcements()) {
+            if (isExpiredAnnouncement(announcement, now)) {
+                expired.add(announcement);
+            }
+        }
+        expired.sort(Comparator.comparingLong(Announcement::expiresAt).thenComparing(Announcement::id));
+        List<TourProgressStore.OrphanGroup> orphans = progress == null
+            ? List.of()
+            : progress.orphanedGroups(state.events());
+
+        result.addProperty("available", true);
+        result.addProperty("revision", clearRevision(expired, orphans));
+
+        JsonArray expiredArray = new JsonArray();
+        long expiredBytes = 0;
+        for (Announcement announcement : expired) {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("id", announcement.id());
+            entry.addProperty("title", announcement.title());
+            entry.addProperty("publishedAt", announcement.publishedAt());
+            entry.addProperty("expiresAt", announcement.expiresAt());
+            expiredArray.add(entry);
+            expiredBytes += estimateAnnouncementBytes(announcement);
+        }
+        result.add("expiredAnnouncements", expiredArray);
+        result.addProperty("expiredAnnouncementCount", expired.size());
+        result.addProperty("expiredAnnouncementBytes", expiredBytes);
+
+        JsonArray orphanArray = new JsonArray();
+        long orphanBytes = 0;
+        for (TourProgressStore.OrphanGroup orphan : orphans) {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("eventId", orphan.eventId());
+            entry.addProperty("playerCount", orphan.playerCount());
+            entry.addProperty("estimatedBytes", orphan.estimatedBytes());
+            orphanArray.add(entry);
+            orphanBytes += orphan.estimatedBytes();
+        }
+        result.add("orphanedProgress", orphanArray);
+        if (progress == null) {
+            result.add("orphanedGroupCount", JsonNull.INSTANCE);
+            result.add("orphanedProgressBytes", JsonNull.INSTANCE);
+        } else {
+            result.addProperty("orphanedGroupCount", orphans.size());
+            result.addProperty("orphanedProgressBytes", orphanBytes);
+        }
+        return result;
+    }
+
     public JsonObject adminJson(List<CollectionInfo> collections) {
         return adminJson(collections, List.of(), null);
     }
@@ -340,6 +444,7 @@ public final class CommunityHub {
         synchronized (lock) {
             state = current;
             result.add("storageHealth", storageHealth(state, tourProgress));
+            result.add("clearPreview", clearPreview(state, tourProgress, System.currentTimeMillis()));
         }
         List<CollectionInfo> safeCollections = collections == null ? List.of() : collections;
         List<PinInfo> safePins = pins == null ? List.of() : pins;
@@ -433,6 +538,10 @@ public final class CommunityHub {
     }
 
     public JsonObject handleAction(JsonObject body, List<CollectionInfo> collections, List<PinInfo> pins) {
+        return handleAction(body, collections, pins, null);
+    }
+
+    public JsonObject handleAction(JsonObject body, List<CollectionInfo> collections, List<PinInfo> pins, TourProgressStore tourProgress) {
         if (body == null) {
             throw new IllegalArgumentException("Request body must be a JSON object");
         }
@@ -746,6 +855,43 @@ public final class CommunityHub {
                     }
                     next.remove(index);
                     return commitEvents(state, id, next, safeCollections, safePins);
+                }
+                case "clearRecords": {
+                    String revision = requireString(body, "revision").trim();
+                    List<String> announcementIds = parseStringList(body, "announcementIds");
+                    List<String> progressEventIds = parseStringList(body, "progressEventIds");
+                    long now = System.currentTimeMillis();
+                    List<Announcement> expired = new ArrayList<>();
+                    for (Announcement a : state.announcements()) {
+                        if (isExpiredAnnouncement(a, now)) expired.add(a);
+                    }
+                    expired.sort(Comparator.comparingLong(Announcement::expiresAt).thenComparing(Announcement::id));
+                    List<TourProgressStore.OrphanGroup> orphans = tourProgress == null ? List.of() : tourProgress.orphanedGroups(state.events());
+                    String currentRevision = clearRevision(expired, orphans);
+                    if (!currentRevision.equals(revision)) {
+                        throw new IllegalArgumentException("Records changed since you reviewed them. Review again before clearing.");
+                    }
+                    Set<String> removeAnnouncements = new HashSet<>(announcementIds);
+                    List<Announcement> nextAnnouncements = null;
+                    if (!removeAnnouncements.isEmpty()) {
+                        List<Announcement> kept = new ArrayList<>();
+                        for (Announcement a : state.announcements()) {
+                            if (isExpiredAnnouncement(a, now) && removeAnnouncements.contains(a.id())) continue;
+                            kept.add(a);
+                        }
+                        if (kept.size() != state.announcements().size()) nextAnnouncements = List.copyOf(kept);
+                    }
+                    int removedGroups = 0;
+                    if (!progressEventIds.isEmpty() && tourProgress != null) {
+                        removedGroups = tourProgress.clearOrphans(progressEventIds, state.events());
+                    }
+                    if (nextAnnouncements != null) {
+                        State next = new State(state.enabled(), state.holidayMode(), nextAnnouncements,
+                            state.featuredCollectionIds(), state.events(), state.notifications());
+                        persist(next);
+                        current = next;
+                    }
+                    return adminJson(safeCollections, safePins, tourProgress);
                 }
                 default:
                     throw new IllegalArgumentException("Unknown community action: " + action);
@@ -1729,6 +1875,20 @@ public final class CommunityHub {
             throw new IllegalArgumentException("Field 'id' is required");
         }
         return id;
+    }
+
+    private static List<String> parseStringList(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        if (el == null || el.isJsonNull()) return List.of();
+        if (!el.isJsonArray()) throw new IllegalArgumentException("Field '" + key + "' must be an array of strings");
+        List<String> result = new ArrayList<>();
+        for (JsonElement entry : el.getAsJsonArray()) {
+            if (entry == null || !entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString()) {
+                throw new IllegalArgumentException("Field '" + key + "' must contain only strings");
+            }
+            result.add(entry.getAsString());
+        }
+        return List.copyOf(result);
     }
 
     private static String optionalString(JsonObject obj, String key) {

@@ -1306,9 +1306,11 @@ public final class WebViewHttpServer {
             try {
                 var collections = currentCollections();
                 var pins = currentPins();
-                community.handleAction(body, collections, pins);
+                community.handleAction(body, collections, pins, tourProgressStore);
                 JsonObject payload = community.adminJson(collections, pins, tourProgressStore);
                 sendJson(exchange, 200, payload.toString());
+            } catch (TourProgressStore.TourStorageException ex) {
+                sendJsonError(exchange, 503, ex.getMessage());
             } catch (CommunityHub.CommunityStorageException ex) {
                 sendJsonError(exchange, 503, ex.getMessage());
             } catch (IllegalArgumentException ex) {
