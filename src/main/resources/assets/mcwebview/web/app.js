@@ -2990,6 +2990,7 @@
     routeVisible.checked = true;
     sharedRouteControls.classList.remove("hidden");
     routeGeometryKey = routeChoicesKey = "";
+    renderRouteLibrary();
     if (first && first.dimension && first.dimension !== state.activeDimension) {
       setActiveDimension(first.dimension, true);
     }
@@ -3670,6 +3671,8 @@
 
   // Route drafts are local to the browser. The planner never requests terrain.
   const ROUTE_STOP_LIMIT = 20;
+  const ROUTE_LIBRARY_LIMIT = 24;
+  const ROUTE_NAME_MAX = 64;
   const ROUTE_GRID = 16;
   const ROUTE_GRID_LIMIT = 1024;
   const coverageBtn = document.getElementById("coverageBtn");
@@ -3688,9 +3691,28 @@
   const routeStatus = document.getElementById("routeStatus");
   const routeClear = document.getElementById("routeClear");
   const sharedRouteControls = document.getElementById("sharedRouteControls");
+  const saveSharedRouteCopyBtn = document.getElementById("saveSharedRouteCopy");
+  const routeStorageWarning = document.getElementById("routeStorageWarning");
+  const routeMissingWarning = document.getElementById("routeMissingWarning");
+  const routeLibraryCount = document.getElementById("routeLibraryCount");
+  const routeNewDraftBtn = document.getElementById("routeNewDraftBtn");
+  const routeLibraryScopeNote = document.getElementById("routeLibraryScopeNote");
+  const routeSaveForm = document.getElementById("routeSaveForm");
+  const routeSaveName = document.getElementById("routeSaveName");
+  const routeSaveBtn = document.getElementById("routeSaveBtn");
+  const routeLibraryStatus = document.getElementById("routeLibraryStatus");
+  const routeLibraryList = document.getElementById("routeLibraryList");
   const routeMaskCache = new WeakMap();
+  const routeMemory = {
+    demo: { draft: { ids: [], visible: true }, library: { activeId: null, routes: [] } },
+    live: { draft: { ids: [], visible: true }, library: { activeId: null, routes: [] } },
+  };
   let routeMaskCanvas;
   let routeIds = [];
+  let savedRoutes = [];
+  let activeSavedRouteId = null;
+  let renamingRouteId = null;
+  let routeStorageUnavailable = false;
   let sharedRoute = false;
   let routeStops = [];
   let routeLegs = [];
@@ -3737,32 +3759,424 @@
     );
   }
 
+  function routeModeKey() {
+    return state.demoMode ? "demo" : "live";
+  }
+
   function routeStorageKey() {
-    return "mcwebview_route_v1_" + (state.demoMode ? "demo" : "live");
+    return "mcwebview_route_v1_" + routeModeKey();
+  }
+
+  function routeLibraryStorageKey() {
+    return "mcwebview_route_library_v1_" + routeModeKey();
+  }
+
+  function cleanRouteName(raw) {
+    return String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, ROUTE_NAME_MAX);
+  }
+
+  function sanitizeRouteIds(raw) {
+    return Array.isArray(raw)
+      ? raw.filter(id => typeof id === "string" && id.length <= 120).slice(0, ROUTE_STOP_LIMIT)
+      : [];
+  }
+
+  function sanitizeRouteLibrary(raw) {
+    const list = Array.isArray(raw?.routes) ? raw.routes : [];
+    const seen = new Set();
+    const routes = [];
+    for (const item of list) {
+      if (routes.length >= ROUTE_LIBRARY_LIMIT) break;
+      if (!item || typeof item.id !== "string") continue;
+      const id = item.id.trim().slice(0, 80);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const name = cleanRouteName(item.name) || `Route ${routes.length + 1}`;
+      const ids = sanitizeRouteIds(item.ids);
+      const updatedAt = Number.isFinite(item.updatedAt) && item.updatedAt > 0 ? Math.floor(item.updatedAt) : Date.now();
+      routes.push({ id, name, ids, updatedAt });
+    }
+    const activeId = typeof raw?.activeId === "string" && seen.has(raw.activeId) ? raw.activeId : null;
+    return { activeId, routes };
+  }
+
+  function makeRouteEntryId() {
+    return "rt-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);
+  }
+
+  function makeUniqueRouteName(base = "Route") {
+    const existing = new Set(savedRoutes.map(route => route.name.toLowerCase()));
+    const cleanBase = cleanRouteName(base) || "Route";
+    if (base !== "Route" && !existing.has(cleanBase.toLowerCase())) {
+      return cleanBase;
+    }
+    let n = 1;
+    while (n < 1000) {
+      const suffix = ` ${n}`;
+      const candidate = cleanBase.slice(0, ROUTE_NAME_MAX - suffix.length).trimEnd() + suffix;
+      if (!existing.has(candidate.toLowerCase())) return candidate;
+      n++;
+    }
+    return cleanBase.slice(0, ROUTE_NAME_MAX);
+  }
+
+  function makeUniqueCopyName(name) {
+    const existing = new Set(savedRoutes.map(route => route.name.toLowerCase()));
+    const clean = cleanRouteName(name) || "Route";
+    const base = clean.endsWith(" copy") ? clean : `${clean.slice(0, ROUTE_NAME_MAX - 5).trimEnd()} copy`;
+    if (!existing.has(base.toLowerCase())) return base;
+    let n = 2;
+    while (n < 1000) {
+      const suffix = ` ${n}`;
+      const candidate = base.slice(0, ROUTE_NAME_MAX - suffix.length).trimEnd() + suffix;
+      if (!existing.has(candidate.toLowerCase())) return candidate;
+      n++;
+    }
+    return base.slice(0, ROUTE_NAME_MAX);
+  }
+
+  function updateRouteStorageWarning() {
+    if (!routeStorageWarning) return;
+    if (routeStorageUnavailable) {
+      routeStorageWarning.textContent = "Browser storage is unavailable. Your route stays usable in this tab until you close it.";
+      routeStorageWarning.classList.remove("hidden");
+    } else {
+      routeStorageWarning.textContent = "";
+      routeStorageWarning.classList.add("hidden");
+    }
+  }
+
+  function updateRouteLibraryScopeNote() {
+    if (!routeLibraryScopeNote) return;
+    routeLibraryScopeNote.textContent = state.demoMode
+      ? "Demo Preview routes stay in this browser and are kept separate from live routes."
+      : "Saved routes stay in this browser only and are kept separate from Demo Preview.";
+  }
+
+  function stripSharedRouteParams() {
+    try {
+      const url = new URL(location.href);
+      if (!url.searchParams.has("route") && !url.searchParams.has("routeVisible")) return;
+      url.searchParams.delete("route");
+      url.searchParams.delete("routeVisible");
+      history.replaceState(null, "", url);
+    } catch {
+      // Ignore restricted history environments
+    }
+  }
+
+  function readRouteStorageJson(key) {
+    try {
+      const raw = localStorage.getItem(key);
+      return { ok: true, value: raw ? JSON.parse(raw) : null };
+    } catch {
+      routeStorageUnavailable = true;
+      return { ok: false, value: null };
+    }
+  }
+
+  function writeRouteStorageJson(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch {
+      routeStorageUnavailable = true;
+      return false;
+    }
+  }
+
+  function syncRouteLibraryMemory() {
+    routeMemory[routeModeKey()].library = {
+      activeId: activeSavedRouteId,
+      routes: savedRoutes.map(route => ({ ...route, ids: [...route.ids] })),
+    };
+  }
+
+  function syncRouteDraftMemory() {
+    routeMemory[routeModeKey()].draft = {
+      ids: [...routeIds],
+      visible: routeVisible.checked,
+    };
+  }
+
+  function saveRouteLibrary() {
+    syncRouteLibraryMemory();
+    const ok = writeRouteStorageJson(routeLibraryStorageKey(), {
+      activeId: activeSavedRouteId,
+      routes: savedRoutes,
+    });
+    if (ok) routeStorageUnavailable = false;
+    updateRouteStorageWarning();
   }
 
   function loadRouteDraft() {
     sharedRoute = false;
+    renamingRouteId = null;
     sharedRouteControls.classList.add("hidden");
-    let draft;
-    try {
-      draft = JSON.parse(localStorage.getItem(routeStorageKey()) || "null");
-    } catch {
-      // Storage can be denied by the browser.
+    const mode = routeModeKey();
+    const libRead = readRouteStorageJson(routeLibraryStorageKey());
+    const draftRead = readRouteStorageJson(routeStorageKey());
+    if (libRead.ok && draftRead.ok) routeStorageUnavailable = false;
+
+    const library = libRead.ok
+      ? sanitizeRouteLibrary(libRead.value)
+      : sanitizeRouteLibrary(routeMemory[mode].library);
+    savedRoutes = library.routes;
+    activeSavedRouteId = library.activeId;
+    syncRouteLibraryMemory();
+
+    const draft = draftRead.ok && draftRead.value && typeof draftRead.value === "object"
+      ? { ids: sanitizeRouteIds(draftRead.value.ids), visible: draftRead.value.visible !== false }
+      : { ids: sanitizeRouteIds(routeMemory[mode].draft?.ids), visible: routeMemory[mode].draft?.visible !== false };
+
+    const activeEntry = activeSavedRouteId ? savedRoutes.find(route => route.id === activeSavedRouteId) : null;
+    if (activeEntry && Array.isArray(activeEntry.ids)) {
+      routeIds = [...activeEntry.ids];
+    } else {
+      activeSavedRouteId = null;
+      routeIds = [...draft.ids];
     }
-    routeIds = Array.isArray(draft?.ids) ? draft.ids.filter(id => typeof id === "string" && id.length <= 120)
-      .slice(0, ROUTE_STOP_LIMIT) : [];
-    routeVisible.checked = draft?.visible !== false;
+    routeVisible.checked = draft.visible !== false;
+    syncRouteDraftMemory();
     routeGeometryKey = routeChoicesKey = "";
+    updateRouteStorageWarning();
+    updateRouteLibraryScopeNote();
+    renderRouteLibrary();
   }
 
   function saveRouteDraft() {
     if (sharedRoute) return;
-    try {
-      localStorage.setItem(routeStorageKey(), JSON.stringify({ids: routeIds, visible: routeVisible.checked}));
-    } catch {
-      // The route stays usable for the current tab.
+    let ok = true;
+    const activeEntry = activeSavedRouteId ? savedRoutes.find(route => route.id === activeSavedRouteId) : null;
+    if (activeEntry) {
+      activeEntry.ids = [...routeIds];
+      activeEntry.updatedAt = Date.now();
+      syncRouteLibraryMemory();
+      ok = writeRouteStorageJson(routeLibraryStorageKey(), {
+        activeId: activeSavedRouteId,
+        routes: savedRoutes,
+      }) && ok;
     }
+    syncRouteDraftMemory();
+    const draftOk = writeRouteStorageJson(routeStorageKey(), { ids: routeIds, visible: routeVisible.checked });
+    if (activeEntry && ok && draftOk) routeStorageUnavailable = false;
+    updateRouteStorageWarning();
+    renderRouteLibrary();
+  }
+
+  function setRouteLibraryStatus(message) {
+    if (routeLibraryStatus) routeLibraryStatus.textContent = message;
+  }
+
+  function openSavedRoute(entry) {
+    if (!entry) return;
+    if (demoTourStep >= 0) {
+      demoTourStep = -1;
+      syncDemoTourBar();
+    }
+    stripSharedRouteParams();
+    sharedRoute = false;
+    renamingRouteId = null;
+    sharedRouteControls.classList.add("hidden");
+    routeIds = [...entry.ids];
+    activeSavedRouteId = entry.id;
+    routeGeometryKey = routeChoicesKey = "";
+    saveRouteLibrary();
+    saveRouteDraft();
+    syncRoute();
+    renderRouteLibrary();
+    setRouteLibraryStatus(`Opened saved route "${entry.name}".`);
+  }
+
+  function commitRouteRename(entry, rawName) {
+    const nextName = cleanRouteName(rawName);
+    if (!nextName) {
+      setRouteLibraryStatus("Enter a route name.");
+      routeLibraryList?.querySelector(".route-rename-input")?.focus();
+      return false;
+    }
+    entry.name = nextName;
+    entry.updatedAt = Date.now();
+    renamingRouteId = null;
+    saveRouteLibrary();
+    renderRouteLibrary();
+    setRouteLibraryStatus(`Renamed route to "${nextName}".`);
+    const row = [...(routeLibraryList?.children || [])].find(el => el.dataset.routeId === entry.id);
+    row?.querySelector(".route-library-open")?.focus({ preventScroll: true });
+    return true;
+  }
+
+  function duplicateSavedRoute(entry) {
+    if (!entry) return;
+    if (savedRoutes.length >= ROUTE_LIBRARY_LIMIT) {
+      setRouteLibraryStatus(`You can save up to ${ROUTE_LIBRARY_LIMIT} routes in this browser. Delete one to save another.`);
+      return;
+    }
+    const copy = {
+      id: makeRouteEntryId(),
+      name: makeUniqueCopyName(entry.name),
+      ids: [...entry.ids],
+      updatedAt: Date.now(),
+    };
+    const index = savedRoutes.findIndex(item => item.id === entry.id);
+    if (index >= 0) savedRoutes.splice(index + 1, 0, copy);
+    else savedRoutes.unshift(copy);
+    saveRouteLibrary();
+    renderRouteLibrary();
+    setRouteLibraryStatus(`Duplicated "${entry.name}".`);
+    const row = [...(routeLibraryList?.children || [])].find(el => el.dataset.routeId === copy.id);
+    row?.querySelector(".route-library-open")?.focus({ preventScroll: true });
+  }
+
+  function deleteSavedRoute(entry) {
+    if (!entry) return;
+    const index = savedRoutes.findIndex(item => item.id === entry.id);
+    if (index < 0) return;
+    savedRoutes.splice(index, 1);
+    if (activeSavedRouteId === entry.id) activeSavedRouteId = null;
+    if (renamingRouteId === entry.id) renamingRouteId = null;
+    saveRouteLibrary();
+    if (!sharedRoute) saveRouteDraft();
+    renderRouteLibrary();
+    setRouteLibraryStatus(`Deleted saved route "${entry.name}".`);
+    const nextRow = routeLibraryList?.children[Math.min(index, savedRoutes.length - 1)];
+    const target = nextRow?.querySelector(".route-library-open") || routeSaveName;
+    target?.focus({ preventScroll: true });
+  }
+
+  function saveCurrentRouteAs(rawName, options = {}) {
+    if (!routeIds.length) {
+      setRouteLibraryStatus("Add at least one stop before saving a route.");
+      routeSearch?.focus();
+      return null;
+    }
+    if (savedRoutes.length >= ROUTE_LIBRARY_LIMIT) {
+      setRouteLibraryStatus(`You can save up to ${ROUTE_LIBRARY_LIMIT} routes in this browser. Delete one to save another.`);
+      return null;
+    }
+    const cleaned = cleanRouteName(rawName);
+    const name = cleaned || makeUniqueRouteName(options.defaultBase || "Route");
+    const entry = {
+      id: makeRouteEntryId(),
+      name,
+      ids: [...routeIds],
+      updatedAt: Date.now(),
+    };
+    if (demoTourStep >= 0) {
+      demoTourStep = -1;
+      syncDemoTourBar();
+    }
+    savedRoutes.unshift(entry);
+    activeSavedRouteId = entry.id;
+    renamingRouteId = null;
+    if (sharedRoute) {
+      sharedRoute = false;
+      sharedRouteControls.classList.add("hidden");
+      stripSharedRouteParams();
+    }
+    saveRouteLibrary();
+    saveRouteDraft();
+    syncRoute();
+    renderRouteLibrary();
+    setRouteLibraryStatus(options.message ? options.message(name) : `Saved "${name}" in this browser.`);
+    return entry;
+  }
+
+  function renderRouteLibrary() {
+    if (!routeLibraryList || !routeLibraryCount) return;
+    routeLibraryCount.textContent = String(savedRoutes.length);
+    updateRouteLibraryScopeNote();
+    if (routeSaveBtn) routeSaveBtn.disabled = savedRoutes.length >= ROUTE_LIBRARY_LIMIT;
+    if (!savedRoutes.length) {
+      const empty = document.createElement("li");
+      empty.className = "route-library-empty";
+      empty.textContent = "No saved routes yet.";
+      routeLibraryList.replaceChildren(empty);
+      return;
+    }
+    const atLimit = savedRoutes.length >= ROUTE_LIBRARY_LIMIT;
+    const rows = savedRoutes.map(entry => {
+      const row = document.createElement("li");
+      row.className = "route-library-item";
+      row.dataset.routeId = entry.id;
+      const isActive = !sharedRoute && entry.id === activeSavedRouteId;
+      if (isActive) row.classList.add("active");
+
+      if (renamingRouteId === entry.id) {
+        const form = document.createElement("form");
+        form.className = "route-rename-row";
+        form.noValidate = true;
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "route-rename-input";
+        input.maxLength = ROUTE_NAME_MAX;
+        input.value = entry.name;
+        input.autocomplete = "off";
+        input.setAttribute("aria-label", `New name for ${entry.name}`);
+        input.addEventListener("keydown", event => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          renamingRouteId = null;
+          renderRouteLibrary();
+          setRouteLibraryStatus("Rename canceled.");
+          const orig = [...routeLibraryList.children].find(el => el.dataset.routeId === entry.id);
+          orig?.querySelector(".route-rename-btn")?.focus({ preventScroll: true });
+        });
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "submit";
+        saveBtn.className = "action-btn primary";
+        saveBtn.textContent = "Save";
+        const cancelBtn = routeAction("Cancel", () => {
+          renamingRouteId = null;
+          renderRouteLibrary();
+          setRouteLibraryStatus("Rename canceled.");
+          const orig = [...routeLibraryList.children].find(el => el.dataset.routeId === entry.id);
+          orig?.querySelector(".route-rename-btn")?.focus({ preventScroll: true });
+        });
+        form.addEventListener("submit", event => {
+          event.preventDefault();
+          commitRouteRename(entry, input.value);
+        });
+        form.append(input, saveBtn, cancelBtn);
+        row.append(form);
+        return row;
+      }
+
+      const openBtn = routeAction(entry.name, () => openSavedRoute(entry));
+      openBtn.classList.add("route-library-open");
+      openBtn.setAttribute("aria-pressed", String(isActive));
+
+      const meta = document.createElement("span");
+      meta.className = "route-library-meta";
+      const count = entry.ids.length;
+      meta.textContent = `${count} ${count === 1 ? "stop" : "stops"}${isActive ? " · Active" : ""}`;
+
+      const actions = document.createElement("div");
+      actions.className = "route-library-actions";
+      const renameBtn = routeAction("Rename", () => {
+        renamingRouteId = entry.id;
+        renderRouteLibrary();
+        const target = [...routeLibraryList.children].find(el => el.dataset.routeId === entry.id);
+        const input = target?.querySelector(".route-rename-input");
+        if (input) {
+          input.focus();
+          input.select();
+        }
+      });
+      renameBtn.classList.add("route-rename-btn");
+      renameBtn.setAttribute("aria-label", `Rename ${entry.name}`);
+
+      const duplicateBtn = routeAction("Duplicate", () => duplicateSavedRoute(entry), atLimit);
+      duplicateBtn.setAttribute("aria-label", `Duplicate ${entry.name}`);
+
+      const deleteBtn = routeAction("Delete", () => deleteSavedRoute(entry));
+      deleteBtn.setAttribute("aria-label", `Delete ${entry.name}`);
+
+      actions.append(renameBtn, duplicateBtn, deleteBtn);
+      row.append(openBtn, meta, actions);
+      return row;
+    });
+    routeLibraryList.replaceChildren(...rows);
   }
 
   function traceRouteLeg(from, to) {
@@ -3934,6 +4348,16 @@
       const total = routeLegs.reduce((sum, leg) => sum + (leg?.distance || 0), 0);
       const gaps = routeLegs.filter(leg => leg.kind === "open" || leg.kind === "broken").length;
       const portals = routeLegs.filter(leg => leg.kind === "portal").length;
+      const missingCount = stops.filter(stop => !stop).length;
+      if (routeMissingWarning) {
+        if (missingCount > 0) {
+          routeMissingWarning.textContent = `${missingCount} ${missingCount === 1 ? "stop" : "stops"} in this route ${missingCount === 1 ? "was" : "were"} deleted. Remove or replace missing stops; remaining legs stay usable.`;
+          routeMissingWarning.classList.remove("hidden");
+        } else {
+          routeMissingWarning.textContent = "";
+          routeMissingWarning.classList.add("hidden");
+        }
+      }
       document.getElementById("routeTotal").textContent = `${Math.round(total).toLocaleString()} blocks${portals ? ` · ${portals} portal ${portals === 1 ? "hop" : "hops"}` : ""}${gaps ? ` · ${gaps} open ${gaps === 1 ? "leg" : "legs"}` : ""}`;
       routeClear.disabled = !routeIds.length;
     }
@@ -4054,6 +4478,7 @@
     routeVisible.checked = true;
     sharedRouteControls.classList.add("hidden");
     demoTourStep = 0;
+    renderRouteLibrary();
     syncRoute();
     setRouteOpen(true, false);
     focusPin(DEMO_TOUR_STOPS[0], true);
@@ -4090,6 +4515,40 @@
     clearSharedRoute();
     routeSearch.focus();
   });
+  saveSharedRouteCopyBtn?.addEventListener("click", () => {
+    const saved = saveCurrentRouteAs(makeUniqueRouteName("Shared route"), {
+      defaultBase: "Shared route",
+      message: name => `Saved a copy as "${name}" in this browser.`,
+    });
+    if (saved) routeSaveName?.focus({ preventScroll: true });
+  });
+  routeSaveForm?.addEventListener("submit", event => {
+    event.preventDefault();
+    const saved = saveCurrentRouteAs(routeSaveName?.value || "");
+    if (saved && routeSaveName) {
+      routeSaveName.value = "";
+      routeSaveName.focus({ preventScroll: true });
+    }
+  });
+  routeNewDraftBtn?.addEventListener("click", () => {
+    if (demoTourStep >= 0) {
+      demoTourStep = -1;
+      syncDemoTourBar();
+    }
+    stripSharedRouteParams();
+    activeSavedRouteId = null;
+    sharedRoute = false;
+    renamingRouteId = null;
+    sharedRouteControls.classList.add("hidden");
+    routeIds = [];
+    routeGeometryKey = routeChoicesKey = "";
+    saveRouteLibrary();
+    saveRouteDraft();
+    syncRoute();
+    renderRouteLibrary();
+    setRouteLibraryStatus("Started a new route draft.");
+    routeSearch.focus();
+  });
   routeSearch.addEventListener("input", renderRouteChoices);
   routeSearch.addEventListener("keydown", event => {
     if (event.isComposing) return;
@@ -4109,9 +4568,14 @@
       demoTourStep = -1;
       syncDemoTourBar();
     }
+    if (!sharedRoute && activeSavedRouteId !== null) {
+      activeSavedRouteId = null;
+      saveRouteLibrary();
+    }
     routeIds = [];
     saveRouteDraft();
     syncRoute();
+    renderRouteLibrary();
     routeStatus.textContent = "Route cleared.";
     routeSearch.focus();
   });
@@ -7136,19 +7600,13 @@
     routeIds = stops;
     routeVisible.checked = query.get("routeVisible") !== "0";
     sharedRouteControls.classList.remove("hidden");
+    renderRouteLibrary();
     if (!coverageOpen()) setRouteOpen(true, false);
   }
 
   function clearSharedRoute() {
     if (!sharedRoute) return;
-    const url = new URL(location.href);
-    url.searchParams.delete("route");
-    url.searchParams.delete("routeVisible");
-    try {
-      history.replaceState(null, "", url);
-    } catch {
-      // Ignore restricted history environments
-    }
+    stripSharedRouteParams();
     loadRouteDraft();
     syncRoute();
   }

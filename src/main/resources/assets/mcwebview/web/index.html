@@ -339,8 +339,13 @@
           </div>
           <div id="sharedRouteControls" class="hidden">
             <p class="route-note">Shared route. Changes stay in this tab.</p>
-            <button id="returnToRouteDraft" class="action-btn" type="button">Return to saved route</button>
+            <div class="route-shared-actions">
+              <button id="returnToRouteDraft" class="action-btn" type="button">Return to saved route</button>
+              <button id="saveSharedRouteCopy" class="action-btn primary" type="button">Save a copy</button>
+            </div>
           </div>
+          <p id="routeStorageWarning" class="route-warning hidden" role="status" aria-live="polite"></p>
+          <p id="routeMissingWarning" class="route-warning hidden" role="status" aria-live="polite"></p>
           <div id="demoTourBar" class="demo-tour-bar hidden">
             <div id="demoTourStartWrap">
               <p class="route-note">4-stop Overworld → Nether tour</p>
@@ -365,6 +370,19 @@
             <button id="routeClear" class="action-btn" type="button" disabled>Clear route</button>
           </div>
           <label class="route-visibility"><input id="routeVisible" type="checkbox" checked> Show route on map</label>
+          <div id="routeLibrarySection" class="route-library" aria-labelledby="routeLibraryHeading">
+            <div class="route-library-head">
+              <h3 id="routeLibraryHeading" class="ops-subhead">Saved routes <span id="routeLibraryCount" class="version-badge">0</span></h3>
+              <button id="routeNewDraftBtn" class="action-btn" type="button">New draft</button>
+            </div>
+            <p id="routeLibraryScopeNote" class="route-note">Saved in this browser only. Demo Preview and live routes are stored separately.</p>
+            <form id="routeSaveForm" class="route-save-form" novalidate>
+              <input id="routeSaveName" type="text" maxlength="64" placeholder="Name this route" autocomplete="off" aria-label="Route name">
+              <button id="routeSaveBtn" class="action-btn primary" type="submit">Save route</button>
+            </form>
+            <p id="routeLibraryStatus" class="route-status" role="status" aria-live="polite"></p>
+            <ul id="routeLibraryList" class="route-library-list" aria-label="Saved routes in this browser"></ul>
+          </div>
           <p class="route-legend"><span>Solid · Rendered coverage</span><span>Dashed · Uncharted or unverified</span></p>
           <p class="route-note">Straight-line estimates. Add both endpoints of a confirmed portal pair to connect dimensions.</p>
         </section>
