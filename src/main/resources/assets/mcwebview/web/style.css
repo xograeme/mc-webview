@@ -1228,14 +1228,32 @@ html, body {
   gap: 8px;
   margin-top: 10px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .community-event-btn {
   flex: 1 1 110px;
+  min-width: 0;
+  max-width: 100%;
   min-height: 38px;
   padding: 7px 10px;
   white-space: normal;
   touch-action: manipulation;
+}
+
+a.community-event-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.community-event-calendar-note {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 640px) {

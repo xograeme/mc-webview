@@ -2663,6 +2663,138 @@
     setCommunityOpen(false, true);
   }
 
+  const icsTextEncoder = new TextEncoder();
+
+  function slugifyEventFilename(title) {
+    const raw = typeof title === "string" ? title : "";
+    const normalized = typeof raw.normalize === "function"
+      ? raw.normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+      : raw;
+    const slug = normalized
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64)
+      .replace(/-+$/g, "");
+    return slug ? `${slug}.ics` : "mcwebview-event.ics";
+  }
+
+  function formatIcsUtc(ms) {
+    const date = new Date(Number(ms));
+    if (!Number.isFinite(date.getTime())) return "";
+    const pad = (value, len = 2) => String(value).padStart(len, "0");
+    return (
+      pad(date.getUTCFullYear(), 4)
+      + pad(date.getUTCMonth() + 1)
+      + pad(date.getUTCDate())
+      + "T"
+      + pad(date.getUTCHours())
+      + pad(date.getUTCMinutes())
+      + pad(date.getUTCSeconds())
+      + "Z"
+    );
+  }
+
+  function escapeIcsText(value) {
+    return String(value ?? "")
+      .replace(/\r\n?/g, "\n")
+      .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "")
+      .replace(/\\/g, "\\\\")
+      .replace(/;/g, "\\;")
+      .replace(/,/g, "\\,")
+      .replace(/\n/g, "\\n");
+  }
+
+  function foldIcsLine(line) {
+    const input = String(line ?? "");
+    if (icsTextEncoder.encode(input).length <= 75) return input;
+    const parts = [];
+    let current = "";
+    let currentBytes = 0;
+    for (const ch of input) {
+      const chBytes = icsTextEncoder.encode(ch).length;
+      const limit = parts.length === 0 ? 75 : 74;
+      if (currentBytes + chBytes > limit && current) {
+        parts.push(current);
+        current = ch;
+        currentBytes = chBytes;
+      } else {
+        current += ch;
+        currentBytes += chBytes;
+      }
+    }
+    if (current) parts.push(current);
+    return parts.join("\r\n ");
+  }
+
+  function buildDemoEventIcs(event, eventUrl) {
+    if (!event || typeof event !== "object") return "";
+    const startUtc = formatIcsUtc(event.startsAt);
+    if (!startUtc) return "";
+    const sanitizedId = String(event.id ?? "")
+      .replace(/[^A-Za-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "unknown";
+    const nowUtc = formatIcsUtc(Date.now());
+    const modifiedSource = event.updatedAt > 0
+      ? event.updatedAt
+      : (event.publishedAt > 0 ? event.publishedAt : event.startsAt);
+    const modifiedUtc = formatIcsUtc(modifiedSource) || startUtc;
+    const safeUrl = String(eventUrl ?? "").replace(/[\x00-\x1f\x7f]/g, "");
+    const publicDescription = typeof event.description === "string" ? event.description.trim() : "";
+    const descriptionParts = [];
+    if (publicDescription) descriptionParts.push(publicDescription);
+    descriptionParts.push(
+      "The map link always has the current schedule. An imported calendar copy may go stale if this event is rescheduled or cancelled."
+    );
+    if (safeUrl) descriptionParts.push(`Map link: ${safeUrl}`);
+
+    const lines = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//MC WebView//Community Events//EN",
+      "CALSCALE:GREGORIAN",
+      "METHOD:PUBLISH",
+      "BEGIN:VEVENT",
+      `UID:event-${sanitizedId}@mcwebview`,
+      `DTSTAMP:${nowUtc}`,
+      `LAST-MODIFIED:${modifiedUtc}`,
+      "SEQUENCE:0",
+      `DTSTART:${startUtc}`,
+    ];
+    if (event.endsAt > event.startsAt) {
+      const endUtc = formatIcsUtc(event.endsAt);
+      if (endUtc) lines.push(`DTEND:${endUtc}`);
+    }
+    lines.push(`SUMMARY:${escapeIcsText(event.title || "Community Event")}`);
+    lines.push(`DESCRIPTION:${escapeIcsText(descriptionParts.join("\n\n"))}`);
+    if (safeUrl) lines.push(`URL:${safeUrl}`);
+    lines.push("STATUS:CONFIRMED");
+    lines.push("END:VEVENT");
+    lines.push("END:VCALENDAR");
+    return `${lines.map(foldIcsLine).join("\r\n")}\r\n`;
+  }
+
+  function downloadDemoEventIcs(event) {
+    if (!event || !event.id) return;
+    const eventUrl = buildEventShareUrl(event.id);
+    const ics = buildDemoEventIcs(event, eventUrl);
+    if (!ics) return;
+    const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = slugifyEventFilename(event.title);
+    link.rel = "noopener";
+    link.style.display = "none";
+    document.body.appendChild(link);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    }
+  }
+
   function copyCommunityEventLink(eventId, button) {
     const url = buildEventShareUrl(eventId);
     copyTextWithFeedback(url, "Copy event link:", () => {
@@ -2963,7 +3095,35 @@
         copyBtn.textContent = recap ? "Copy recap link" : "Copy link";
         copyBtn.addEventListener("click", () => copyCommunityEventLink(event.id, copyBtn));
         actions.appendChild(copyBtn);
+        if (status === "scheduled") {
+          const calendarLabel = `Add ${event.title || "event"} to calendar (.ics)`;
+          if (state.demoMode) {
+            const calendarBtn = document.createElement("button");
+            calendarBtn.type = "button";
+            calendarBtn.className = "action-btn community-event-btn";
+            calendarBtn.dataset.eventCalendar = event.id;
+            calendarBtn.setAttribute("aria-label", calendarLabel);
+            calendarBtn.textContent = "Add to calendar (.ics)";
+            calendarBtn.addEventListener("click", () => downloadDemoEventIcs(event));
+            actions.appendChild(calendarBtn);
+          } else {
+            const calendarLink = document.createElement("a");
+            calendarLink.className = "action-btn community-event-btn";
+            calendarLink.href = `/api/community/event.ics?id=${encodeURIComponent(event.id)}`;
+            calendarLink.download = slugifyEventFilename(event.title);
+            calendarLink.dataset.eventCalendar = event.id;
+            calendarLink.setAttribute("aria-label", calendarLabel);
+            calendarLink.textContent = "Add to calendar (.ics)";
+            actions.appendChild(calendarLink);
+          }
+        }
         card.appendChild(actions);
+        if (status === "scheduled") {
+          const calendarNote = document.createElement("p");
+          calendarNote.className = "community-event-calendar-note";
+          calendarNote.textContent = "One-time .ics download · check the map link for the current schedule, as imported copies do not auto-update.";
+          card.appendChild(calendarNote);
+        }
         list.appendChild(card);
       }
       section.append(heading, list);

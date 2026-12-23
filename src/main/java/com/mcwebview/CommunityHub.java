@@ -1487,6 +1487,32 @@ public final class CommunityHub {
         return null;
     }
 
+    EventCalendarIcs.Export eventCalendarIcs(String eventId, long now, String baseUrl) {
+        if (eventId == null) {
+            return null;
+        }
+        String target = eventId.trim();
+        if (target.isEmpty()) {
+            return null;
+        }
+        State state = current;
+        if (!state.enabled()) {
+            return null;
+        }
+        MapEvent event = null;
+        for (MapEvent candidate : state.events()) {
+            if (target.equals(candidate.id())) {
+                event = candidate;
+                break;
+            }
+        }
+        if (event == null || event.publishedAt() <= 0 || event.cancelledAt() > 0 || now >= event.startsAt()) {
+            return null;
+        }
+        String eventUrl = EventCalendarIcs.buildEventUrl(baseUrl, event.id());
+        return EventCalendarIcs.build(event, now, eventUrl);
+    }
+
     public MapEvent findPublishedEventByIdOrTitle(String query) {
         return findPublishedEventByIdOrTitle(query, false);
     }

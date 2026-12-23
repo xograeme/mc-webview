@@ -231,6 +231,9 @@ final class HttpRouter {
         if (matchesPath(path, "/api/inspect")) {
             return handleApiInspect(req);
         }
+        if (matchesPath(path, "/api/community/event.ics")) {
+            return communityRoutes.handleEventCalendarIcs(req);
+        }
         if (matchesPath(path, "/api/community")) {
             return communityRoutes.handleCommunity(req);
         }

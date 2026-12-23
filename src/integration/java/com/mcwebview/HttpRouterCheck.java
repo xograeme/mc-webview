@@ -286,6 +286,82 @@ public final class HttpRouterCheck {
                 "POST", "/api/admin/community", null, adminHeaders(),
                 "{\"action\":\"deleteEvent\",\"id\":\"" + sourceEventId + "\"}")), 200, "cleanup source event");
 
+            // d3) Public RFC 5545 calendar download route: GET/HEAD /api/community/event.ics.
+            expectStatus(router.handle(request("OPTIONS", "/api/community/event.ics")),
+                204, "OPTIONS /api/community/event.ics");
+            HttpRouter.Response icsPost = router.handle(request("POST", "/api/community/event.ics"));
+            expectStatus(icsPost, 405, "POST /api/community/event.ics");
+            expectHeader(icsPost, "Allow", "GET, HEAD, OPTIONS", "POST /api/community/event.ics");
+
+            expectStatus(router.handle(request("GET", "/api/community/event.ics")),
+                400, "GET /api/community/event.ics missing id");
+            expectStatus(router.handle(request("GET", "/api/community/event.ics", "id=%0A", Map.of(), null)),
+                400, "GET /api/community/event.ics invalid id");
+
+            HttpRouter.Response icsAreaPin = router.handle(request(
+                "POST", "/api/pins", null, Map.of(),
+                "{\"name\":\"Calendar Plaza\",\"category\":\"poi\",\"dimension\":\"minecraft:overworld\","
+                    + "\"x\":5,\"y\":64,\"z\":5,\"radius\":20}"));
+            expectStatus(icsAreaPin, 201, "POST calendar area pin");
+            String icsAreaPinId = jsonObject(icsAreaPin, "POST calendar area pin").get("id").getAsString();
+
+            long icsStart = System.currentTimeMillis() + 7_200_000L;
+            HttpRouter.Response icsDraft = router.handle(request(
+                "POST", "/api/admin/community", null, adminHeaders(),
+                "{\"action\":\"saveEvent\",\"title\":\"Calendar Meetup\",\"targetType\":\"area\","
+                    + "\"areaPinId\":\"" + icsAreaPinId + "\",\"startsAt\":" + icsStart + "}"));
+            expectStatus(icsDraft, 200, "POST saveEvent calendar draft");
+            String icsEventId = jsonObject(icsDraft, "POST saveEvent calendar draft")
+                .getAsJsonArray("events").get(0).getAsJsonObject().get("id").getAsString();
+
+            expectStatus(router.handle(request("GET", "/api/community/event.ics", queryId(icsEventId), Map.of(), null)),
+                404, "GET /api/community/event.ics draft event");
+
+            expectStatus(router.handle(request(
+                "POST", "/api/admin/community", null, adminHeaders(),
+                "{\"action\":\"publishEvent\",\"id\":\"" + icsEventId + "\"}")), 200, "publish calendar event");
+
+            HttpRouter.Response icsOk = router.handle(request(
+                "GET", "/api/community/event.ics", queryId(icsEventId),
+                headers("Host", "map.example.com"), null));
+            expectStatus(icsOk, 200, "GET /api/community/event.ics published upcoming");
+            expectHeader(icsOk, "Content-Type", "text/calendar; charset=utf-8", "GET /api/community/event.ics");
+            String disposition = header(icsOk, "Content-Disposition");
+            check(disposition != null && disposition.startsWith("attachment; filename=\"") && disposition.endsWith(".ics\""),
+                "GET /api/community/event.ics: expected .ics attachment Content-Disposition, got " + disposition);
+            String icsBody = bodyText(icsOk);
+            check(icsBody.contains("BEGIN:VCALENDAR"), "GET /api/community/event.ics: missing BEGIN:VCALENDAR");
+            check(icsBody.contains("URL:http://map.example.com/?event=" + icsEventId),
+                "GET /api/community/event.ics: expected Host-derived URL, body=" + icsBody);
+
+            HttpRouter.Response icsHead = router.handle(request(
+                "HEAD", "/api/community/event.ics", queryId(icsEventId),
+                headers("Host", "map.example.com"), null));
+            expectStatus(icsHead, 200, "HEAD /api/community/event.ics");
+            expectHeader(icsHead, "Content-Type", "text/calendar; charset=utf-8", "HEAD /api/community/event.ics");
+            check(icsHead.body().length == 0, "HEAD /api/community/event.ics: expected empty body");
+
+            expectStatus(router.handle(request(
+                "POST", "/api/admin/community", null, adminHeaders(),
+                "{\"action\":\"setEnabled\",\"enabled\":false}")), 200, "disable community for ics");
+            expectStatus(router.handle(request("GET", "/api/community/event.ics", queryId(icsEventId), Map.of(), null)),
+                404, "GET /api/community/event.ics while community disabled");
+            expectStatus(router.handle(request(
+                "POST", "/api/admin/community", null, adminHeaders(),
+                "{\"action\":\"setEnabled\",\"enabled\":true}")), 200, "re-enable community after ics");
+
+            expectStatus(router.handle(request(
+                "POST", "/api/admin/community", null, adminHeaders(),
+                "{\"action\":\"cancelEvent\",\"id\":\"" + icsEventId + "\"}")), 200, "cancel calendar event");
+            expectStatus(router.handle(request("GET", "/api/community/event.ics", queryId(icsEventId), Map.of(), null)),
+                404, "GET /api/community/event.ics cancelled event");
+
+            expectStatus(router.handle(request(
+                "POST", "/api/admin/community", null, adminHeaders(),
+                "{\"action\":\"deleteEvent\",\"id\":\"" + icsEventId + "\"}")), 200, "cleanup calendar event");
+            expectStatus(router.handle(request("DELETE", "/api/pins", queryId(icsAreaPinId), Map.of(), null)),
+                200, "cleanup calendar area pin");
+
             // e) Pin, collection, and portal-pair routes.
             HttpRouter.Response createdPin = router.handle(request(
                 "POST", "/api/pins", null, Map.of(),
