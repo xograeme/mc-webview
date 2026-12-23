@@ -926,6 +926,7 @@
     renderSidebar(snapshot);
     renderPinsSidebar();
     refreshCollections();
+    if (!pendingCollections.length) applyPendingAtlasTarget();
     if (state.sidebarTab === "feed") {
       renderFeedPanel();
     }
@@ -1051,6 +1052,7 @@
       demoCollections = createDemoCollections();
     }
     coverageAreaSelect.value = "";
+    pendingAtlasTarget = null;
     resetCoverageData();
     clearSharedRoute();
     loadRouteDraft();
@@ -2201,6 +2203,7 @@
       collectionPanel.open = true;
     }
     syncCollectionFilter();
+    applyPendingAtlasTarget();
   }
 
   async function refreshCollections() {
@@ -2225,7 +2228,11 @@
     } catch {
       if (!request.signal.aborted) {
         collectionStatus.textContent = "Could not load collections. Try again shortly.";
-        if (pendingCollections.length) setAtlasViewNotice("Could not load the shared collections. Showing all places for now.");
+        if (pendingCollections.length) {
+          pendingCollections = [];
+          setAtlasViewNotice("Could not load the shared collections. Showing all places for now.");
+          applyPendingAtlasTarget();
+        }
       }
     } finally {
       if (collectionRequest === request) collectionRequest = null;
@@ -3712,6 +3719,7 @@
   const coveragePanel = document.getElementById("coveragePanel");
   const coverageCloseBtn = document.getElementById("coverageClose");
   const coverageRefreshBtn = document.getElementById("coverageRefresh");
+  const coverageCopyLinkBtn = document.getElementById("coverageCopyLink");
   const coverageAreaSelect = document.getElementById("coverageArea");
   const coverageSummaryEl = document.getElementById("coverageSummary");
   const coverageDetailEl = document.getElementById("coverageDetail");
@@ -5169,9 +5177,31 @@
 
   coverageBtn.addEventListener("click", () => setCoverageOpen(!coverageOpen()));
   coverageCloseBtn.addEventListener("click", () => setCoverageOpen(false));
+  let coverageLinkCopiedTimer = null;
   coverageRefreshBtn.addEventListener("click", () => {
     resetCoverageData();
     updateCoverageWindow();
+  });
+  coverageCopyLinkBtn.addEventListener("click", () => {
+    const area = getCoverageAreaPin();
+    const url = buildAtlasViewUrl({
+      area,
+      includeCoverage: true,
+      ...(area ? {
+        dim: area.dimension,
+        x: area.x,
+        z: area.z,
+        zoom: clampZoom(Math.min(state.viewW, state.viewH) * 0.38 / area.radius),
+      } : {}),
+    });
+    copyTextWithFeedback(url, "Copy coverage view link:", () => {
+      coverageCopyLinkBtn.textContent = "Copied!";
+      if (coverageLinkCopiedTimer) clearTimeout(coverageLinkCopiedTimer);
+      coverageLinkCopiedTimer = setTimeout(() => {
+        coverageCopyLinkBtn.textContent = "Copy link";
+        coverageLinkCopiedTimer = null;
+      }, 1400);
+    });
   });
   coverageAreaSelect.addEventListener("change", () => {
     const area = getCoverageAreaPin();
@@ -7903,7 +7933,8 @@
 
   const ATLAS_VIEW_VERSION = "1";
   const SHARED_COLLECTION_LIMIT = 48;
-  const ATLAS_QUERY_KEYS = ["atlas", "layers", "collection", "route", "routeVisible", "tour", "event"];
+  const ATLAS_QUERY_KEYS = ["atlas", "layers", "collection", "route", "routeVisible", "tour", "event", "pin", "area"];
+  let pendingAtlasTarget = null;
   const ATLAS_LAYERS = [
     ["elevation", "showElevation", toggleElevationBtn],
     ["terrain", "showTerrain", toggleTerrainBtn],
@@ -7928,14 +7959,112 @@
     updateNoticesOffset();
   }
 
-  function buildAtlasViewUrl() {
-    const url = new URL(buildMapUrl(state.activeDimension, state.camera.targetX,
-      state.camera.targetZ, state.camera.targetZoom));
+  function parseAtlasIdParam(query, key) {
+    if (!query.has(key)) return { present: false, id: null, malformed: false };
+    const raw = query.get(key);
+    if (
+      typeof raw !== "string"
+      || raw.length === 0
+      || raw.length > 120
+      || raw.includes("..")
+      || !/^[A-Za-z0-9._:-]{1,120}$/.test(raw)
+    ) {
+      return { present: true, id: null, malformed: true };
+    }
+    return { present: true, id: raw, malformed: false };
+  }
+
+  function applyPendingAtlasTarget() {
+    if (!pendingAtlasTarget || !state.data || pendingCollections.length > 0) return;
+    const target = pendingAtlasTarget;
+    pendingAtlasTarget = null;
+    const dims = getAvailableDimensions(state.data);
+    const dimVisible = (dim) => dims.includes(dim) || dim in DIMENSION_META;
+    const notices = [];
+
+    if (target.areaMalformed) {
+      notices.push("Shared coverage area link is invalid. Showing the map view instead.");
+    } else if (target.areaId) {
+      const area = state.pins.find((p) => p.id === target.areaId && p.radius > 0);
+      if (area && inCollectionView(area) && dimVisible(area.dimension)) {
+        setCoverageOpen(true, false);
+        renderCoverageAreaOptions();
+        coverageAreaSelect.value = area.id;
+        if (!target.hadHash || target.hashDim !== area.dimension) {
+          setActiveDimension(area.dimension, true);
+          state.following = false;
+          state.camera.targetX = area.x;
+          state.camera.targetZ = area.z;
+          state.camera.targetZoom = clampZoom(Math.min(state.viewW, state.viewH) * 0.38 / area.radius);
+        }
+        updateCoverageWindow();
+      } else {
+        coverageAreaSelect.value = "";
+        notices.push(
+          area && !inCollectionView(area)
+            ? "Shared coverage area is hidden by the active collection filter."
+            : "Shared coverage area is no longer available."
+        );
+      }
+    }
+
+    if (target.pinMalformed) {
+      notices.push("Shared place link is invalid. Showing the map view instead.");
+    } else if (target.pinId) {
+      const pin = state.pins.find((p) => p.id === target.pinId);
+      if (!pin) {
+        notices.push("Shared place is no longer available.");
+      } else if (!state.showPins) {
+        notices.push("Shared place is hidden while the Pins layer is off.");
+      } else if (!inCollectionView(pin)) {
+        notices.push("Shared place is hidden by the active collection filter.");
+      } else {
+        const shouldCenter = !target.hadHash || target.hashDim !== pin.dimension;
+        focusPin(pin.id, shouldCenter);
+      }
+    }
+
+    if (notices.length) {
+      const existing = (atlasViewNoticeEl.textContent || "").trim();
+      const combined = existing ? [existing] : [];
+      for (const note of notices) {
+        if (!combined.includes(note)) combined.push(note);
+      }
+      setAtlasViewNotice(combined.join(" "));
+    }
+  }
+
+  function buildAtlasViewUrl(options = {}) {
+    const dim = options.dim ?? state.activeDimension;
+    const x = options.x ?? state.camera.targetX;
+    const z = options.z ?? state.camera.targetZ;
+    const zoom = options.zoom ?? state.camera.targetZoom;
+    const url = new URL(buildMapUrl(dim, x, z, zoom));
     const query = url.searchParams;
     query.set("atlas", ATLAS_VIEW_VERSION);
+
+    const hasExplicitPin = Boolean(options.pin);
+    const targetPin = hasExplicitPin
+      ? options.pin
+      : (state.selectedPinId ? state.pins.find((pin) => pin.id === state.selectedPinId) : null);
+    const validPin = targetPin
+      && state.pins.some((pin) => pin.id === targetPin.id)
+      && (state.showPins || hasExplicitPin)
+      && inCollectionView(targetPin);
+
+    const hasExplicitArea = Boolean(options.area);
+    const targetArea = hasExplicitArea
+      ? options.area
+      : (coverageOpen() ? getCoverageAreaPin() : null);
+    const validArea = targetArea
+      && targetArea.radius > 0
+      && state.pins.some((pin) => pin.id === targetArea.id && pin.radius > 0)
+      && inCollectionView(targetArea);
+
     const layers = ATLAS_LAYERS.filter(([, property]) => state[property]).map(([name]) => name);
+    if (validPin && !layers.includes("pins")) layers.push("pins");
     if (state.showMist) layers.push("mist");
-    if (coverageOpen()) layers.push("coverage");
+    if (coverageOpen() || options.includeCoverage || validArea) layers.push("coverage");
     query.set("layers", layers.join(","));
     query.delete("demo");
     if (state.demoMode) query.set("demo", "1");
@@ -7946,6 +8075,8 @@
       for (const id of sharedStops) query.append("route", id);
       if (!routeVisible.checked) query.set("routeVisible", "0");
     }
+    if (validPin) query.set("pin", targetPin.id);
+    if (validArea) query.set("area", targetArea.id);
     return url.href;
   }
 
@@ -7959,6 +8090,20 @@
     }
     if (version !== ATLAS_VIEW_VERSION) return;
     pendingDemoTour = false;
+
+    const initialHash = parseMapHash(window.location.hash);
+    const pinParam = parseAtlasIdParam(query, "pin");
+    const areaParam = parseAtlasIdParam(query, "area");
+    pendingAtlasTarget = (pinParam.present || areaParam.present)
+      ? {
+          pinId: pinParam.id,
+          pinMalformed: pinParam.malformed,
+          areaId: areaParam.id,
+          areaMalformed: areaParam.malformed,
+          hadHash: Boolean(initialHash),
+          hashDim: initialHash?.dimension || null,
+        }
+      : null;
 
     pendingCollections = [...new Set(query.getAll("collection").filter(id => id && id.length <= 120))]
       .slice(0, SHARED_COLLECTION_LIMIT);
@@ -8759,7 +8904,13 @@
   pinCardCopyLinkBtn.addEventListener("click", () => {
     const pin = state.pins.find((p) => p.id === state.selectedPinId);
     if (!pin) return;
-    const url = buildMapUrl(pin.dimension, pin.x, pin.z, 1.5);
+    const url = buildAtlasViewUrl({
+      pin,
+      dim: pin.dimension,
+      x: pin.x,
+      z: pin.z,
+      zoom: Math.max(state.camera.targetZoom || 1.25, 1.25),
+    });
     copyTextWithFeedback(url, "Copy waypoint map link:", () => {
       pinCardCopyLinkBtn.textContent = "Copied!";
       setTimeout(() => {
