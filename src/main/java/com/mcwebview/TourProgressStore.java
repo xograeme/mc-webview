@@ -15,12 +15,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -35,7 +31,7 @@ import java.util.LinkedHashSet;
  * fails closed: writes stay disabled until the server is restarted after the
  * file is repaired.
  */
-public final class TourProgressStore {
+final class TourProgressStore {
     private static final Logger LOGGER = LoggerFactory.getLogger(McWebViewMod.MOD_ID);
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     public static final long MAX_FILE_BYTES = 2L * 1024L * 1024L;
@@ -85,9 +81,7 @@ public final class TourProgressStore {
 
     private final Object lock = new Object();
     private Map<String, Map<String, PlayerRecord>> events = new LinkedHashMap<>();
-    private Path storageFile;
-    private boolean storageReady;
-    private final CommunityStorageHealth health = new CommunityStorageHealth(MAX_FILE_BYTES);
+    private final JsonFileStore store = new JsonFileStore("mcwebview-tour-progress", MAX_FILE_BYTES);
 
     public void start(MinecraftServer server) {
         Path file = server.getSavePath(WorldSavePath.ROOT).resolve("mcwebview-tour-progress.json");
@@ -96,10 +90,8 @@ public final class TourProgressStore {
 
     public void start(Path filePath) {
         synchronized (lock) {
-            this.storageFile = filePath.toAbsolutePath();
-            this.storageReady = false;
             this.events = new LinkedHashMap<>();
-            this.storageReady = loadFromDiskLocked();
+            loadFromDiskLocked(filePath);
             int enrolled = 0;
             for (Map<String, PlayerRecord> event : events.values()) {
                 enrolled += event.size();
@@ -109,16 +101,14 @@ public final class TourProgressStore {
                 filePath,
                 events.size(),
                 enrolled,
-                storageReady
+                store.isReady()
             );
         }
     }
 
     public void stop() {
         synchronized (lock) {
-            health.reset();
-            this.storageFile = null;
-            this.storageReady = false;
+            store.reset();
             this.events = new LinkedHashMap<>();
         }
     }
@@ -249,31 +239,12 @@ public final class TourProgressStore {
         return results;
     }
 
-    public void tickCheckIns(MinecraftServer server, CommunityHub community, PinStore pinStore) {
-        List<CommunityHub.PinInfo> pins = new ArrayList<>();
-        if (pinStore != null) {
-            for (PinStore.Pin pin : pinStore.listPins(null)) {
-                pins.add(new CommunityHub.PinInfo(
-                    pin.id(),
-                    pin.name(),
-                    pin.category(),
-                    pin.dimension(),
-                    pin.x(),
-                    pin.y(),
-                    pin.z(),
-                    pin.radius()
-                ));
-            }
-        }
-        tickCheckIns(server, community, pins);
-    }
-
-    public void tickCheckIns(MinecraftServer server, CommunityHub community, List<CommunityHub.PinInfo> pins) {
+    void tickCheckIns(MinecraftServer server, CommunityHub community, List<CommunityHub.PinInfo> pins) {
         if (server == null || community == null || server.getPlayerManager() == null) {
             return;
         }
         synchronized (lock) {
-            if (!storageReady || storageFile == null) {
+            if (!store.isReady()) {
                 return;
             }
         }
@@ -288,7 +259,7 @@ public final class TourProgressStore {
         long now = System.currentTimeMillis();
         Map<String, Map<String, PlayerRecord>> next;
         synchronized (lock) {
-            if (!storageReady || storageFile == null) {
+            if (!store.isReady()) {
                 return;
             }
             next = deepCopy(events);
@@ -486,9 +457,9 @@ public final class TourProgressStore {
 
     void addStorageHealth(JsonObject summary, List<CommunityHub.MapEvent> knownEvents) {
         synchronized (lock) {
-            summary.add("progress", health.json());
+            summary.add("progress", store.healthJson());
             Integer orphaned = null;
-            if (storageReady && knownEvents != null) {
+            if (store.isReady() && knownEvents != null) {
                 // Only visit the bounded list of events, never the player records.
                 orphaned = events.size();
                 for (var event : knownEvents) {
@@ -520,26 +491,7 @@ public final class TourProgressStore {
         return new int[] {enrolled, completed};
     }
 
-    public JsonObject adminProgressJson(CommunityHub.MapEvent event, PinStore pinStore) {
-        List<CommunityHub.PinInfo> pins = new ArrayList<>();
-        if (pinStore != null) {
-            for (PinStore.Pin pin : pinStore.listPins(null)) {
-                pins.add(new CommunityHub.PinInfo(
-                    pin.id(),
-                    pin.name(),
-                    pin.category(),
-                    pin.dimension(),
-                    pin.x(),
-                    pin.y(),
-                    pin.z(),
-                    pin.radius()
-                ));
-            }
-        }
-        return adminProgressJson(event, pins);
-    }
-
-    public JsonObject adminProgressJson(CommunityHub.MapEvent event, List<CommunityHub.PinInfo> pins) {
+    JsonObject adminProgressJson(CommunityHub.MapEvent event, List<CommunityHub.PinInfo> pins) {
         Map<String, CommunityHub.PinInfo> pinIndex = indexPins(pins);
         List<Stop> stops = resolveStops(event, pinIndex);
         int totalStops = stops.size();
@@ -604,20 +556,24 @@ public final class TourProgressStore {
         return result;
     }
 
-    private void requireWritableStorage() {
-        if (!storageReady || storageFile == null) {
-            throw new TourStorageException(
-                "Tour progress storage is unavailable. Check the server log and restart after recovering the tour progress file."
-            );
+    void requireWritableStorage() {
+        synchronized (lock) {
+            if (!store.isReady()) {
+                throw new TourStorageException(
+                    "Tour progress storage is unavailable. Check the server log and restart after recovering the tour progress file."
+                );
+            }
         }
     }
 
-    private boolean loadFromDiskLocked() {
+    private boolean loadFromDiskLocked(Path storageFile) {
         events = new LinkedHashMap<>();
         try {
-            byte[] raw = health.read(storageFile);
-            if (raw == null) return true;
-            String text = new String(raw, StandardCharsets.UTF_8);
+            String text = store.readUtf8(storageFile);
+            if (text == null) {
+                store.markLoaded();
+                return true;
+            }
             JsonElement parsed = JsonParser.parseString(text);
             if (parsed == null || !parsed.isJsonObject()) {
                 throw new IOException("Expected a tour progress JSON object");
@@ -719,13 +675,13 @@ public final class TourProgressStore {
                 }
             }
             events = loaded;
-            health.loaded(storageFile);
+            store.markLoaded();
             return true;
         } catch (IOException | RuntimeException e) {
             events = new LinkedHashMap<>();
             LOGGER.error(
                 "Failed to load tour progress from {}. Tour writes disabled until it is repaired",
-                storageFile,
+                store.file(),
                 e
             );
             return false;
@@ -733,42 +689,20 @@ public final class TourProgressStore {
     }
 
     private void persist(Map<String, Map<String, PlayerRecord>> next) {
-        if (storageFile == null) {
+        if (store.file() == null) {
             throw new TourStorageException("Tour progress storage is unavailable");
         }
         try {
-            Path parent = storageFile.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
+            String content = GSON.toJson(toStorageJson(next));
+            long size = content.getBytes(StandardCharsets.UTF_8).length;
+            if (size > MAX_FILE_BYTES) {
+                throw new TourStorageException(
+                    "Tour progress exceeds the " + MAX_FILE_BYTES + " byte storage limit"
+                );
             }
-            Path tempFile = Files.createTempFile(parent, "mcwebview-tour-progress", ".tmp");
-            try {
-                try (Writer writer = Files.newBufferedWriter(tempFile, StandardCharsets.UTF_8)) {
-                    GSON.toJson(toStorageJson(next), writer);
-                }
-                long size = Files.size(tempFile);
-                if (size > MAX_FILE_BYTES) {
-                    throw new TourStorageException(
-                        "Tour progress exceeds the " + MAX_FILE_BYTES + " byte storage limit"
-                    );
-                }
-                try {
-                    Files.move(
-                        tempFile,
-                        storageFile,
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE
-                    );
-                } catch (AtomicMoveNotSupportedException e) {
-                    Files.move(tempFile, storageFile, StandardCopyOption.REPLACE_EXISTING);
-                }
-                health.saved(size);
-            } finally {
-                Files.deleteIfExists(tempFile);
-            }
+            store.saveUtf8(content);
         } catch (IOException | JsonIOException e) {
-            health.writeFailed();
-            LOGGER.error("Failed to save tour progress to {}", storageFile, e);
+            LOGGER.error("Failed to save tour progress to {}", store.file(), e);
             throw new TourStorageException("Could not save tour progress. Check the server log.");
         }
     }

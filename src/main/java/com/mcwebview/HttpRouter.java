@@ -1,0 +1,722 @@
+package com.mcwebview;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.Identifier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Socket-free in-process HTTP router. Transports feed a {@link Request} into
+ * {@link #handle(Request)} and write the returned {@link Response}.
+ */
+final class HttpRouter {
+    private static final Logger LOGGER = LoggerFactory.getLogger(McWebViewMod.MOD_ID);
+    static final Gson GSON = new GsonBuilder().create();
+    private static final String RESOURCE_PREFIX = "/assets/mcwebview/web/";
+    static final int MAX_PIN_BODY_BYTES = 16 * 1024;
+
+    record Request(String method, String path, String rawQuery, Map<String, String> headers, byte[] body) {
+        String header(String name) {
+            if (headers == null || name == null) {
+                return null;
+            }
+            String direct = headers.get(name);
+            if (direct != null) {
+                return direct;
+            }
+            String lower = headers.get(name.toLowerCase(Locale.ROOT));
+            if (lower != null) {
+                return lower;
+            }
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(name)) {
+                    return entry.getValue();
+                }
+            }
+            return null;
+        }
+
+        Map<String, String> query() {
+            return parseQuery(rawQuery);
+        }
+    }
+
+    record Response(int status, Map<String, String> headers, byte[] body) {
+        Response {
+            headers = headers == null ? new LinkedHashMap<>() : new LinkedHashMap<>(headers);
+            body = body == null ? new byte[0] : body;
+        }
+    }
+
+    record ParsedBody(JsonObject body, Response error) {}
+
+    private record StaticAsset(byte[] bytes, String contentType) {}
+
+    private final ServerStateSnapshotter snapshotter;
+    private final TerrainTileManager tileManager;
+    private final PinStore pinStore;
+    private final ServerOpsTracker opsTracker;
+    private final DiscordWebhookBridge discordBridge;
+    private final PlayerAvatarManager avatarManager;
+    private final CommunityHub community;
+    private final PlayerAccessManager playerAccessManager;
+    private final Map<String, StaticAsset> staticAssets = new ConcurrentHashMap<>();
+    private final CommunityRoutes communityRoutes;
+    private final PinRoutes pinRoutes;
+    private final AdminOpsRoutes adminOpsRoutes;
+
+    private volatile WebViewConfig activeConfig;
+    private volatile OpsExperiments experiments;
+    private volatile ExtendedHistory history;
+    private volatile MinecraftServer minecraftServer;
+    private volatile boolean serverRunning = true;
+
+    HttpRouter(WebViewHttpServer.Dependencies deps) {
+        this.snapshotter = deps.snapshotter();
+        this.tileManager = deps.tileManager();
+        this.pinStore = deps.pinStore();
+        this.opsTracker = deps.opsTracker();
+        this.discordBridge = deps.discordBridge();
+        this.avatarManager = deps.avatarManager();
+        this.community = deps.community() != null ? deps.community() : new CommunityHub();
+        this.playerAccessManager = deps.playerAccessManager() != null
+            ? deps.playerAccessManager()
+            : new PlayerAccessManager(deps.snapshotter());
+        loadStaticAssets();
+        this.communityRoutes = new CommunityRoutes(this);
+        this.pinRoutes = new PinRoutes(this);
+        this.adminOpsRoutes = new AdminOpsRoutes(this);
+    }
+
+    void setConfig(WebViewConfig config) {
+        this.activeConfig = config;
+    }
+
+    void setMinecraftServer(MinecraftServer minecraftServer) {
+        this.minecraftServer = minecraftServer;
+        if (playerAccessManager != null) {
+            playerAccessManager.setMinecraftServer(minecraftServer);
+        }
+    }
+
+    void setRuntimeState(OpsExperiments experiments, ExtendedHistory history) {
+        this.experiments = experiments;
+        this.history = history;
+    }
+
+    void setServerRunning(boolean running) {
+        this.serverRunning = running;
+    }
+
+    void closeHistory() {
+        if (history != null) {
+            history.close();
+        }
+    }
+
+    WebViewConfig config() {
+        return activeConfig;
+    }
+
+    MinecraftServer minecraftServer() {
+        return minecraftServer;
+    }
+
+    OpsExperiments experiments() {
+        return experiments;
+    }
+
+    ExtendedHistory history() {
+        return history;
+    }
+
+    ServerStateSnapshotter snapshotter() {
+        return snapshotter;
+    }
+
+    TerrainTileManager tileManager() {
+        return tileManager;
+    }
+
+    PinStore pinStore() {
+        return pinStore;
+    }
+
+    ServerOpsTracker opsTracker() {
+        return opsTracker;
+    }
+
+    DiscordWebhookBridge discordBridge() {
+        return discordBridge;
+    }
+
+    PlayerAvatarManager avatarManager() {
+        return avatarManager;
+    }
+
+    CommunityHub community() {
+        return community;
+    }
+
+    PlayerAccessManager playerAccessManager() {
+        return playerAccessManager;
+    }
+
+    synchronized void syncExperiments() {
+        boolean serverUp = this.serverRunning;
+        if (tileManager != null) {
+            var enabled = experiments == null ? java.util.Set.<String>of() : experiments.snapshot().enabled();
+            var mode = !serverUp || !enabled.contains("adaptiveRendering") ? AdaptiveRendering.Mode.OFF
+                : enabled.contains("adaptiveRenderingAutomatic") ? AdaptiveRendering.Mode.AUTOMATIC
+                : AdaptiveRendering.Mode.OBSERVE;
+            tileManager.adaptiveRendering.configure(mode);
+        }
+        if (opsTracker != null) {
+            var flags = !serverUp || experiments == null ? java.util.Set.<String>of() : experiments.snapshot().enabled();
+            opsTracker.playerSessions.configure(flags.contains("sessionTimeline"));
+            var alertFlags = new java.util.HashSet<String>();
+            if (flags.contains("serverAlerts")) {
+                alertFlags.add("serverAlerts");
+                for (String flag : OpsExperiments.ALERT_OPTIONS) if (flags.contains(flag)) alertFlags.add(flag);
+            }
+            WebViewConfig cfg = this.activeConfig;
+            opsTracker.alerts.configure(alertFlags, new ServerAlerts.Settings(cfg.alertTpsThreshold,
+                cfg.alertTpsSeconds, cfg.alertHeapPercent, cfg.alertHeapSeconds,
+                cfg.alertRenderStallSeconds, cfg.alertDiscordCooldownSeconds),
+                discordBridge == null ? null : discordBridge::sendServerAlert);
+            boolean enabled = serverUp && experiments != null
+                && experiments.snapshot().enabled().contains("incidentCapture");
+            opsTracker.incidents.configure(enabled, cfg.incidentThresholdMs, cfg.incidentSustainSeconds);
+            opsTracker.chunkActivity.configure(serverUp && experiments != null
+                && experiments.snapshot().enabled().contains("chunkActivity"));
+        }
+        if (serverUp && experiments != null && experiments.snapshot().enabled().contains("extendedHistory") && history != null) {
+            history.enable(opsTracker);
+        } else if (history != null) {
+            history.close();
+        }
+    }
+
+    Response handle(Request req) {
+        String path = req.path();
+        if (matchesPath(path, "/api/status")) {
+            return handleApiStatus(req);
+        }
+        if (matchesPath(path, "/api/tiles")) {
+            return handleApiTile(req);
+        }
+        if (matchesPath(path, "/api/coverage")) {
+            return handleApiCoverage(req);
+        }
+        if (matchesPath(path, "/api/avatar")) {
+            return handleApiAvatar(req);
+        }
+        if (matchesPath(path, "/api/inspect")) {
+            return handleApiInspect(req);
+        }
+        if (matchesPath(path, "/api/community")) {
+            return communityRoutes.handleCommunity(req);
+        }
+        if (matchesPath(path, "/api/admin/community")) {
+            return communityRoutes.handleAdminCommunity(req);
+        }
+        if (matchesPath(path, "/api/admin/tour-progress")) {
+            return communityRoutes.handleAdminTourProgress(req);
+        }
+        if (matchesPath(path, "/api/pins")) {
+            return pinRoutes.handlePins(req);
+        }
+        if (matchesPath(path, "/api/collections")) {
+            return pinRoutes.handleCollections(req);
+        }
+        if (matchesPath(path, "/api/admin/portal-pairs")) {
+            return pinRoutes.handlePortalPairs(req);
+        }
+        if (matchesPath(path, "/api/admin/metrics")) {
+            return adminOpsRoutes.handleMetrics(req);
+        }
+        if (matchesPath(path, "/api/admin/players")) {
+            return adminOpsRoutes.handlePlayers(req);
+        }
+        if (matchesPath(path, "/api/admin/player-session")) {
+            return adminOpsRoutes.handlePlayerSession(req);
+        }
+        if (matchesPath(path, "/api/admin/diagnostics")) {
+            return adminOpsRoutes.handleDiagnostics(req);
+        }
+        if (matchesPath(path, "/api/admin/experiments")) {
+            return adminOpsRoutes.handleExperiments(req);
+        }
+        if (matchesPath(path, "/api/admin/history")) {
+            return adminOpsRoutes.handleHistory(req);
+        }
+        if (matchesPath(path, "/api/admin/incidents")) {
+            return adminOpsRoutes.handleIncidents(req);
+        }
+        if (matchesPath(path, "/api/admin/alerts/test")) {
+            return adminOpsRoutes.handleAlertTest(req);
+        }
+        if (matchesPath(path, "/api/admin/chunk-activity")) {
+            return adminOpsRoutes.handleChunkActivity(req);
+        }
+        if (matchesPath(path, "/api/admin/render")) {
+            return adminOpsRoutes.handleRender(req);
+        }
+        if (matchesPath(path, "/api/admin/discord/test")) {
+            return adminOpsRoutes.handleDiscordTest(req);
+        }
+        if (matchesPath(path, "/api/admin/access")) {
+            return adminOpsRoutes.handleAccess(req);
+        }
+        return handleStatic(req);
+    }
+
+    private static boolean matchesPath(String path, String prefix) {
+        return path != null && (path.equals(prefix) || path.startsWith(prefix + "/"));
+    }
+
+    private void loadStaticAssets() {
+        registerAsset("index.html", "text/html; charset=utf-8");
+        registerAsset("style.css", "text/css; charset=utf-8");
+        registerAsset("app.js", "application/javascript; charset=utf-8");
+        registerAsset("admin.html", "text/html; charset=utf-8");
+        registerAsset("admin.js", "application/javascript; charset=utf-8");
+    }
+
+    private void registerAsset(String fileName, String contentType) {
+        String resourcePath = RESOURCE_PREFIX + fileName;
+        try (InputStream in = HttpRouter.class.getResourceAsStream(resourcePath)) {
+            if (in == null) {
+                LOGGER.warn("Missing web asset resource: {}", resourcePath);
+                return;
+            }
+            staticAssets.put(fileName, new StaticAsset(in.readAllBytes(), contentType));
+        } catch (IOException e) {
+            LOGGER.error("Failed to load web asset resource: {}", resourcePath, e);
+        }
+    }
+
+    Response withCommon(Response res) {
+        applyCommonHeaders(res.headers());
+        return res;
+    }
+
+    Response withPin(Response res) {
+        applyPinHeaders(res.headers());
+        return res;
+    }
+
+    void applyCommonHeaders(Map<String, String> headers) {
+        headers.put("X-Content-Type-Options", "nosniff");
+        WebViewConfig cfg = this.activeConfig;
+        if (cfg != null && cfg.allowCors) {
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+            headers.put("Access-Control-Allow-Headers", "Content-Type");
+        }
+    }
+
+    void applyPinHeaders(Map<String, String> headers) {
+        headers.put("X-Content-Type-Options", "nosniff");
+        WebViewConfig cfg = this.activeConfig;
+        if (cfg != null && cfg.allowCors) {
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS");
+            headers.put("Access-Control-Allow-Headers", "Content-Type, X-Admin-Token");
+        }
+    }
+
+    Response requireAdmin(Request req) {
+        WebViewConfig cfg = this.activeConfig;
+        if (cfg == null || cfg.adminToken == null || cfg.adminToken.isBlank()) {
+            return withPin(jsonError(503, "Set adminToken in config/mcwebview.json to enable /admin"));
+        }
+        if (!isAdmin(req)) {
+            return withPin(jsonError(401, "Invalid or missing X-Admin-Token"));
+        }
+        return null;
+    }
+
+    boolean isAdmin(Request req) {
+        WebViewConfig cfg = this.activeConfig;
+        if (cfg == null || cfg.adminToken == null || cfg.adminToken.isBlank()) {
+            return false;
+        }
+        String provided = req.header("X-Admin-Token");
+        if (provided == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+            provided.getBytes(StandardCharsets.UTF_8),
+            cfg.adminToken.getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    ParsedBody parseJsonObject(Request req) {
+        return parseJsonObject(req, MAX_PIN_BODY_BYTES);
+    }
+
+    ParsedBody parseJsonObject(Request req, int limit) {
+        byte[] raw = req.body() == null ? new byte[0] : req.body();
+        if (raw.length > limit) {
+            return new ParsedBody(null, jsonError(413, "Request body exceeds " + (limit / 1024) + " KiB limit"));
+        }
+        String text = new String(raw, StandardCharsets.UTF_8).trim();
+        if (text.isEmpty()) {
+            return new ParsedBody(null, jsonError(400, "Request body is required"));
+        }
+        try {
+            JsonElement parsed = JsonParser.parseString(text);
+            if (parsed == null || !parsed.isJsonObject()) {
+                return new ParsedBody(null, jsonError(400, "Request body must be a JSON object"));
+            }
+            return new ParsedBody(parsed.getAsJsonObject(), null);
+        } catch (Exception e) {
+            return new ParsedBody(null, jsonError(400, "Invalid JSON body"));
+        }
+    }
+
+    static Map<String, String> jsonHeaders() {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", "application/json; charset=utf-8");
+        headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
+        return headers;
+    }
+
+    Response json(int status, String body) {
+        return new Response(status, jsonHeaders(), body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    Response jsonError(int status, String message) {
+        JsonObject err = new JsonObject();
+        err.addProperty("error", message);
+        return json(status, GSON.toJson(err));
+    }
+
+    Response text(int status, String body) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", "text/plain; charset=utf-8");
+        return new Response(status, headers, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    Response bytes(int status, String contentType, byte[] body) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", contentType);
+        return new Response(status, headers, body);
+    }
+
+    Response noContent() {
+        return new Response(204, new LinkedHashMap<>(), new byte[0]);
+    }
+
+    Response notModified() {
+        return new Response(304, new LinkedHashMap<>(), new byte[0]);
+    }
+
+    static String getOptionalString(JsonObject obj, String key) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+            return null;
+        }
+        JsonElement el = obj.get(key);
+        if (!el.isJsonPrimitive()) {
+            throw new IllegalArgumentException("Field '" + key + "' must be a string");
+        }
+        return el.getAsString();
+    }
+
+    static int getRequiredInt(JsonObject obj, String key) {
+        Integer value = getOptionalInt(obj, key);
+        if (value == null) {
+            throw new IllegalArgumentException("Field '" + key + "' is required");
+        }
+        return value;
+    }
+
+    static Integer getOptionalInt(JsonObject obj, String key) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+            return null;
+        }
+        JsonElement el = obj.get(key);
+        if (!el.isJsonPrimitive()) {
+            throw new IllegalArgumentException("Field '" + key + "' must be a number");
+        }
+        try {
+            double d = el.getAsDouble();
+            if (!Double.isFinite(d)) {
+                throw new IllegalArgumentException("Field '" + key + "' must be a finite number");
+            }
+            return (int) Math.round(d);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Field '" + key + "' must be a number");
+        }
+    }
+
+    static Boolean getOptionalBoolean(JsonObject obj, String key) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+            return null;
+        }
+        JsonElement el = obj.get(key);
+        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) {
+            throw new IllegalArgumentException("Field '" + key + "' must be a boolean");
+        }
+        return el.getAsBoolean();
+    }
+
+    private Response handleApiStatus(Request req) {
+        String method = req.method();
+        if ("OPTIONS".equalsIgnoreCase(method)) {
+            return withCommon(noContent());
+        }
+        if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+            return withCommon(text(405, "Method Not Allowed"));
+        }
+        byte[] payload = snapshotter.getLatestJsonBytes();
+        Response res = new Response(
+            200,
+            jsonHeaders(),
+            "HEAD".equalsIgnoreCase(method) ? new byte[0] : payload
+        );
+        return withCommon(res);
+    }
+
+    private Response handleApiTile(Request req) {
+        String method = req.method();
+        if ("OPTIONS".equalsIgnoreCase(method)) {
+            return withCommon(noContent());
+        }
+        if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+            return withCommon(text(405, "Method Not Allowed"));
+        }
+        WebViewConfig cfg = this.activeConfig;
+        if (tileManager == null || cfg == null || !cfg.enableTerrain) {
+            return withCommon(text(404, "Terrain disabled"));
+        }
+        Map<String, String> params = req.query();
+        String dim = params.get("dim");
+        String rxStr = params.get("rx");
+        String rzStr = params.get("rz");
+        if (dim == null || dim.isBlank() || rxStr == null || rzStr == null) {
+            return withCommon(text(400, "Missing dim, rx, or rz parameters"));
+        }
+        int rx;
+        int rz;
+        try {
+            rx = Integer.parseInt(rxStr);
+            rz = Integer.parseInt(rzStr);
+        } catch (NumberFormatException e) {
+            return withCommon(text(400, "Invalid rx or rz integer"));
+        }
+        String layer = params.get("layer");
+        byte[] png = "elevation".equalsIgnoreCase(layer)
+            ? tileManager.getElevationTilePng(dim, rx, rz)
+            : tileManager.getTilePng(dim, rx, rz);
+        if (png == null) {
+            return withCommon(text(404, "Tile not rendered yet"));
+        }
+        String rev = params.get("v");
+        Response res = bytes(
+            200,
+            "image/png",
+            "HEAD".equalsIgnoreCase(method) ? new byte[0] : png
+        );
+        res.headers().put(
+            "Cache-Control",
+            (rev != null && !rev.isBlank()) ? "public, max-age=31536000, immutable" : "public, max-age=10"
+        );
+        return withCommon(res);
+    }
+
+    private Response handleApiCoverage(Request req) {
+        String method = req.method();
+        if ("OPTIONS".equals(method)) {
+            return withCommon(noContent());
+        }
+        if (!"GET".equals(method)) {
+            Response res = jsonError(405, "Method Not Allowed");
+            res.headers().put("Allow", "GET, OPTIONS");
+            return withCommon(res);
+        }
+        WebViewConfig cfg = this.activeConfig;
+        if (tileManager == null || cfg == null || !cfg.enableTerrain) {
+            return withCommon(jsonError(404, "Terrain disabled"));
+        }
+        Map<String, String> params = req.query();
+        String dim = params.get("dim");
+        if (dim == null || dim.isBlank() || dim.length() > 128 || Identifier.tryParse(dim) == null) {
+            return withCommon(jsonError(400, "Invalid dimension identifier"));
+        }
+        int minRx;
+        int maxRx;
+        int minRz;
+        int maxRz;
+        try {
+            minRx = Integer.parseInt(params.get("minRx"));
+            maxRx = Integer.parseInt(params.get("maxRx"));
+            minRz = Integer.parseInt(params.get("minRz"));
+            maxRz = Integer.parseInt(params.get("maxRz"));
+        } catch (NumberFormatException e) {
+            return withCommon(jsonError(400, "Coverage requires integer tile bounds"));
+        }
+        if (!validCoverageRange(minRx, maxRx) || !validCoverageRange(minRz, maxRz)) {
+            return withCommon(jsonError(400, "Coverage window exceeds the tile limits"));
+        }
+        return withCommon(json(200, GSON.toJson(tileManager.buildCoverageJson(dim, minRx, maxRx, minRz, maxRz))));
+    }
+
+    private static boolean validCoverageRange(int min, int max) {
+        return min >= Math.floorDiv(Integer.MIN_VALUE, TerrainTileManager.TILE_SIZE)
+            && max <= Math.floorDiv(Integer.MAX_VALUE, TerrainTileManager.TILE_SIZE)
+            && min <= max
+            && (long) max - min < TerrainTileManager.COVERAGE_WINDOW_LIMIT;
+    }
+
+    private Response handleApiAvatar(Request req) {
+        String method = req.method();
+        if ("OPTIONS".equalsIgnoreCase(method)) {
+            return withCommon(noContent());
+        }
+        if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+            return withCommon(text(405, "Method Not Allowed"));
+        }
+        if (avatarManager == null) {
+            Response res = text(404, "Avatars unavailable");
+            res.headers().put("Cache-Control", "no-store");
+            return withCommon(res);
+        }
+        Map<String, String> params = req.query();
+        String uuid = params.get("uuid");
+        String name = params.get("name");
+        if ((uuid == null || uuid.isBlank()) && (name == null || name.isBlank())) {
+            Response res = text(400, "Missing uuid or name parameter");
+            res.headers().put("Cache-Control", "no-store");
+            return withCommon(res);
+        }
+        byte[] png = avatarManager.getAvatarPng(uuid, name);
+        if (png == null) {
+            Response res = text(404, "Avatar not ready");
+            res.headers().put("Cache-Control", "no-store");
+            return withCommon(res);
+        }
+        Response res = bytes(
+            200,
+            "image/png",
+            "HEAD".equalsIgnoreCase(method) ? new byte[0] : png
+        );
+        res.headers().put("Cache-Control", "public, max-age=300");
+        return withCommon(res);
+    }
+
+    private Response handleApiInspect(Request req) {
+        String method = req.method();
+        if ("OPTIONS".equalsIgnoreCase(method)) {
+            return withCommon(noContent());
+        }
+        if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+            return withCommon(jsonError(405, "Method Not Allowed"));
+        }
+        Map<String, String> params = req.query();
+        String dim = params.get("dim");
+        String xStr = params.get("x");
+        String zStr = params.get("z");
+        if (dim == null || dim.isBlank() || xStr == null || zStr == null) {
+            return withCommon(jsonError(400, "Missing dim, x, or z parameters"));
+        }
+        int x;
+        int z;
+        try {
+            x = Integer.parseInt(xStr);
+            z = Integer.parseInt(zStr);
+        } catch (NumberFormatException e) {
+            return withCommon(jsonError(400, "Invalid x or z integer"));
+        }
+        TerrainTileManager.InspectResult result = tileManager != null ? tileManager.inspect(dim, x, z) : null;
+        JsonObject obj = new JsonObject();
+        obj.addProperty("x", result != null ? result.x() : x);
+        obj.addProperty("z", result != null ? result.z() : z);
+        if (result != null && result.y() != null) {
+            obj.addProperty("y", result.y());
+        } else {
+            obj.add("y", JsonNull.INSTANCE);
+        }
+        if (result != null && result.biome() != null) {
+            obj.addProperty("biome", result.biome());
+        } else {
+            obj.add("biome", JsonNull.INSTANCE);
+        }
+        if ("HEAD".equalsIgnoreCase(method)) {
+            return withCommon(new Response(200, jsonHeaders(), new byte[0]));
+        }
+        return withCommon(json(200, GSON.toJson(obj)));
+    }
+
+    private Response handleStatic(Request req) {
+        String method = req.method();
+        if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+            return withCommon(text(405, "Method Not Allowed"));
+        }
+        String path = req.path();
+        String assetKey;
+        if (path == null || path.equals("/") || path.equals("/index.html")) {
+            assetKey = "index.html";
+        } else if (path.equals("/style.css")) {
+            assetKey = "style.css";
+        } else if (path.equals("/app.js")) {
+            assetKey = "app.js";
+        } else if (path.equals("/admin") || path.equals("/admin.html")) {
+            assetKey = "admin.html";
+        } else if (path.equals("/admin.js")) {
+            assetKey = "admin.js";
+        } else {
+            return withCommon(text(404, "Not Found"));
+        }
+        StaticAsset asset = staticAssets.get(assetKey);
+        if (asset == null) {
+            return withCommon(text(500, "Dashboard assets missing from mod jar"));
+        }
+        Response res = bytes(
+            200,
+            asset.contentType(),
+            "HEAD".equalsIgnoreCase(method) ? new byte[0] : asset.bytes()
+        );
+        res.headers().put("Cache-Control", "no-cache");
+        return withCommon(res);
+    }
+
+    private static Map<String, String> parseQuery(String rawQuery) {
+        Map<String, String> map = new HashMap<>();
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return map;
+        }
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                try {
+                    String k = URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8);
+                    String v = URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+                    map.put(k, v);
+                } catch (IllegalArgumentException ignored) {
+                    // Malformed percent-encoding: keep raw pair invalid so validators return 400.
+                    map.put(pair.substring(0, eq), pair.substring(eq + 1));
+                }
+            }
+        }
+        return map;
+    }
+}

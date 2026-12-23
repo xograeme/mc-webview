@@ -14,12 +14,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -72,6 +68,59 @@ public final class CommunityHub {
         int z,
         int radius
     ) {}
+
+    public interface WaypointCatalog {
+        List<CollectionInfo> collections();
+        List<PinInfo> pins();
+
+        static WaypointCatalog empty() {
+            return new WaypointCatalog() {
+                public List<CollectionInfo> collections() { return List.of(); }
+                public List<PinInfo> pins() { return List.of(); }
+            };
+        }
+
+        static WaypointCatalog of(List<CollectionInfo> collections, List<PinInfo> pins) {
+            List<CollectionInfo> safeCollections = collections == null
+                ? List.of()
+                : java.util.Collections.unmodifiableList(new ArrayList<>(collections));
+            List<PinInfo> safePins = pins == null
+                ? List.of()
+                : java.util.Collections.unmodifiableList(new ArrayList<>(pins));
+            return new WaypointCatalog() {
+                public List<CollectionInfo> collections() { return safeCollections; }
+                public List<PinInfo> pins() { return safePins; }
+            };
+        }
+
+        static WaypointCatalog fromPinStore(PinStore pinStore) {
+            if (pinStore == null) {
+                return empty();
+            }
+            return new WaypointCatalog() {
+                public List<CollectionInfo> collections() {
+                    return pinStore.collections.list().stream()
+                        .map(collection -> new CollectionInfo(collection.id(), collection.name()))
+                        .toList();
+                }
+
+                public List<PinInfo> pins() {
+                    return pinStore.listPins(null).stream()
+                        .map(pin -> new PinInfo(
+                            pin.id(),
+                            pin.name(),
+                            pin.category(),
+                            pin.dimension(),
+                            pin.x(),
+                            pin.y(),
+                            pin.z(),
+                            pin.radius()
+                        ))
+                        .toList();
+                }
+            };
+        }
+    }
 
     public record MapEvent(
         String id,
@@ -178,25 +227,35 @@ public final class CommunityHub {
     private ScheduledExecutorService scheduler;
 
     private final Object lock = new Object();
+    private final WaypointCatalog catalog;
+    private final TourProgressStore tourProgress = new TourProgressStore();
     private volatile State current = emptyState();
-    private Path storageFile;
-    private boolean storageReady;
-    private final CommunityStorageHealth health = new CommunityStorageHealth(MAX_FILE_BYTES);
+    private final JsonFileStore store = new JsonFileStore("mcwebview-community", MAX_FILE_BYTES);
 
-    public void start(MinecraftServer server) {
-        Path file = server.getSavePath(WorldSavePath.ROOT).resolve("mcwebview-community.json");
-        start(file);
+    public CommunityHub(WaypointCatalog catalog) {
+        this.catalog = catalog != null ? catalog : WaypointCatalog.empty();
     }
 
-    public void start(Path filePath) {
+    public CommunityHub() {
+        this(WaypointCatalog.empty());
+    }
+
+    public void start(MinecraftServer server) {
+        Path root = server.getSavePath(WorldSavePath.ROOT);
+        start(
+            root.resolve("mcwebview-community.json"),
+            root.resolve("mcwebview-tour-progress.json")
+        );
+    }
+
+    public void start(Path communityFile, Path progressFile) {
         synchronized (lock) {
-            this.storageFile = filePath.toAbsolutePath();
-            this.storageReady = false;
             this.current = emptyState();
-            this.storageReady = loadFromDiskLocked();
+            loadFromDiskLocked(communityFile);
+            tourProgress.start(progressFile);
             LOGGER.info(
                 "MC WebView community hub ready (storage: {}, enabled: {}, announcements: {}, events: {})",
-                filePath,
+                communityFile,
                 current.enabled(),
                 current.announcements().size(),
                 current.events().size()
@@ -209,9 +268,8 @@ public final class CommunityHub {
             if (scheduler != null) scheduler.shutdownNow();
             scheduler = null;
             bridge = null;
-            health.reset();
-            this.storageFile = null;
-            this.storageReady = false;
+            tourProgress.stop();
+            store.reset();
             this.current = emptyState();
         }
     }
@@ -220,20 +278,9 @@ public final class CommunityHub {
         return new State(false, false, List.of(), List.of(), List.of(), OFF);
     }
 
-    public JsonObject publicJson(long now, List<CollectionInfo> collections) {
-        return publicJson(now, collections, List.of(), null);
-    }
-
-    public JsonObject publicJson(long now, List<CollectionInfo> collections, List<PinInfo> pins) {
-        return publicJson(now, collections, pins, null);
-    }
-
-    public JsonObject publicJson(
-        long now,
-        List<CollectionInfo> collections,
-        List<PinInfo> pins,
-        TourProgressStore tourProgress
-    ) {
+    public JsonObject publicJson(long now) {
+        List<CollectionInfo> collections = catalog.collections();
+        List<PinInfo> pins = catalog.pins();
         State state = current;
         JsonObject result = new JsonObject();
         result.addProperty("enabled", state.enabled());
@@ -292,7 +339,7 @@ public final class CommunityHub {
                     JsonObject recap = new JsonObject();
                     recap.addProperty("attendance", counts[0]);
                     recap.addProperty("completed", counts[1]);
-                    if (event.recapNamesEnabled() && tourProgress != null) {
+                    if (event.recapNamesEnabled()) {
                         JsonArray results = tourProgress.recapResults(event.id());
                         if (!results.isEmpty()) recap.add("results", results);
                     }
@@ -308,17 +355,12 @@ public final class CommunityHub {
         return result;
     }
 
-    private JsonObject storageHealth(State snapshot, TourProgressStore progress) {
+    private JsonObject storageHealth(State snapshot) {
         JsonObject summary = new JsonObject();
         summary.addProperty("eventLimit", MAX_EVENTS);
-        summary.addProperty("eventCount", storageReady ? snapshot.events().size() : null);
-        summary.add("community", health.json());
-        if (progress == null) {
-            summary.add("progress", new CommunityStorageHealth(TourProgressStore.MAX_FILE_BYTES).json());
-            summary.add("orphanedGroups", JsonNull.INSTANCE);
-        } else {
-            progress.addStorageHealth(summary, storageReady ? snapshot.events() : null);
-        }
+        summary.addProperty("eventCount", store.isReady() ? snapshot.events().size() : null);
+        summary.add("community", store.healthJson());
+        tourProgress.addStorageHealth(summary, store.isReady() ? snapshot.events() : null);
         return summary;
     }
 
@@ -362,9 +404,9 @@ public final class CommunityHub {
         return sha256Prefix(text.toString(), 12);
     }
 
-    private JsonObject clearPreview(State state, TourProgressStore progress, long now) {
+    private JsonObject clearPreview(State state, long now) {
         JsonObject result = new JsonObject();
-        if (!storageReady) {
+        if (!store.isReady()) {
             result.addProperty("available", false);
             result.add("revision", JsonNull.INSTANCE);
             result.addProperty("reason", "Community storage could not be loaded.");
@@ -383,9 +425,7 @@ public final class CommunityHub {
             }
         }
         expired.sort(Comparator.comparingLong(Announcement::expiresAt).thenComparing(Announcement::id));
-        List<TourProgressStore.OrphanGroup> orphans = progress == null
-            ? List.of()
-            : progress.orphanedGroups(state.events());
+        List<TourProgressStore.OrphanGroup> orphans = tourProgress.orphanedGroups(state.events());
 
         result.addProperty("available", true);
         result.addProperty("revision", clearRevision(expired, orphans));
@@ -416,38 +456,23 @@ public final class CommunityHub {
             orphanBytes += orphan.estimatedBytes();
         }
         result.add("orphanedProgress", orphanArray);
-        if (progress == null) {
-            result.add("orphanedGroupCount", JsonNull.INSTANCE);
-            result.add("orphanedProgressBytes", JsonNull.INSTANCE);
-        } else {
-            result.addProperty("orphanedGroupCount", orphans.size());
-            result.addProperty("orphanedProgressBytes", orphanBytes);
-        }
+        result.addProperty("orphanedGroupCount", orphans.size());
+        result.addProperty("orphanedProgressBytes", orphanBytes);
         return result;
     }
 
-    public JsonObject adminJson(List<CollectionInfo> collections) {
-        return adminJson(collections, List.of(), null);
-    }
-
-    public JsonObject adminJson(List<CollectionInfo> collections, List<PinInfo> pins) {
-        return adminJson(collections, pins, null);
-    }
-
-    public JsonObject adminJson(
-        List<CollectionInfo> collections,
-        List<PinInfo> pins,
-        TourProgressStore tourProgress
-    ) {
+    public JsonObject adminJson() {
+        List<CollectionInfo> safeCollections = catalog.collections();
+        if (safeCollections == null) safeCollections = List.of();
+        List<PinInfo> safePins = catalog.pins();
+        if (safePins == null) safePins = List.of();
         State state;
         JsonObject result = new JsonObject();
         synchronized (lock) {
             state = current;
-            result.add("storageHealth", storageHealth(state, tourProgress));
-            result.add("clearPreview", clearPreview(state, tourProgress, System.currentTimeMillis()));
+            result.add("storageHealth", storageHealth(state));
+            result.add("clearPreview", clearPreview(state, System.currentTimeMillis()));
         }
-        List<CollectionInfo> safeCollections = collections == null ? List.of() : collections;
-        List<PinInfo> safePins = pins == null ? List.of() : pins;
 
         result.addProperty("enabled", state.enabled());
         result.addProperty("holidayMode", state.holidayMode());
@@ -533,15 +558,7 @@ public final class CommunityHub {
         return result;
     }
 
-    public JsonObject handleAction(JsonObject body, List<CollectionInfo> collections) {
-        return handleAction(body, collections, List.of());
-    }
-
-    public JsonObject handleAction(JsonObject body, List<CollectionInfo> collections, List<PinInfo> pins) {
-        return handleAction(body, collections, pins, null);
-    }
-
-    public JsonObject handleAction(JsonObject body, List<CollectionInfo> collections, List<PinInfo> pins, TourProgressStore tourProgress) {
+    public JsonObject handleAction(JsonObject body) {
         if (body == null) {
             throw new IllegalArgumentException("Request body must be a JSON object");
         }
@@ -549,8 +566,10 @@ public final class CommunityHub {
         if (action.isBlank()) {
             throw new IllegalArgumentException("Field 'action' is required");
         }
-        List<CollectionInfo> safeCollections = collections == null ? List.of() : collections;
-        List<PinInfo> safePins = pins == null ? List.of() : pins;
+        List<CollectionInfo> safeCollections = catalog.collections();
+        if (safeCollections == null) safeCollections = List.of();
+        List<PinInfo> safePins = catalog.pins();
+        if (safePins == null) safePins = List.of();
 
         synchronized (lock) {
             requireWritableStorage();
@@ -559,34 +578,34 @@ public final class CommunityHub {
                 case "setNotifications": {
                     Notifications settings = Notifications.settings(body, state.notifications().reminded());
                     return commit(new State(state.enabled(), state.holidayMode(), state.announcements(),
-                        state.featuredCollectionIds(), state.events(), settings), safeCollections, safePins);
+                        state.featuredCollectionIds(), state.events(), settings));
                 }
                 case "testNotifications": {
                     if (bridge == null || !bridge.sendEventNotice(sampleMessage(), () -> true)) {
                         throw new IllegalArgumentException("Check the Discord webhook configuration or try again later.");
                     }
-                    return adminJson(safeCollections, safePins);
+                    return adminJson();
                 }
                 case "setEnabled": {
                     boolean enabled = requireBoolean(body, "enabled");
                     if (enabled == state.enabled()) {
-                        return adminJson(safeCollections, safePins);
+                        return adminJson();
                     }
-                    return commit(new State(enabled, state.holidayMode(), state.announcements(), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
+                    return commit(new State(enabled, state.holidayMode(), state.announcements(), state.featuredCollectionIds(), state.events(), state.notifications()));
                 }
                 case "setHolidayMode": {
                     boolean enabled = requireBoolean(body, "enabled");
                     if (enabled == state.holidayMode()) {
-                        return adminJson(safeCollections, safePins);
+                        return adminJson();
                     }
-                    return commit(new State(state.enabled(), enabled, state.announcements(), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), enabled, state.announcements(), state.featuredCollectionIds(), state.events(), state.notifications()));
                 }
                 case "setFeatured": {
                     List<String> requested = parseCollectionIds(body, safeCollections);
                     if (requested.equals(state.featuredCollectionIds())) {
-                        return adminJson(safeCollections, safePins);
+                        return adminJson();
                     }
-                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), requested, state.events(), state.notifications()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), state.announcements(), requested, state.events(), state.notifications()));
                 }
                 case "save": {
                     String id = optionalString(body, "id");
@@ -634,7 +653,7 @@ public final class CommunityHub {
                             expiresAt
                         ));
                     }
-                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()));
                 }
                 case "publish": {
                     String id = requireId(body);
@@ -657,7 +676,7 @@ public final class CommunityHub {
                         now,
                         existing.expiresAt()
                     ));
-                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()));
                 }
                 case "expire": {
                     String id = requireId(body);
@@ -678,7 +697,7 @@ public final class CommunityHub {
                         existing.publishedAt(),
                         now
                     ));
-                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()));
                 }
                 case "delete": {
                     String id = requireId(body);
@@ -688,7 +707,7 @@ public final class CommunityHub {
                         throw new IllegalArgumentException("Announcement not found: " + id);
                     }
                     next.remove(index);
-                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()), safeCollections, safePins);
+                    return commit(new State(state.enabled(), state.holidayMode(), List.copyOf(next), state.featuredCollectionIds(), state.events(), state.notifications()));
                 }
                 case "setRecap": {
                     String id = requireId(body);
@@ -702,7 +721,7 @@ public final class CommunityHub {
                     }
                     List<MapEvent> next = new ArrayList<>(state.events());
                     next.set(index, event.withRecap(publish, names));
-                    return commitEvents(state, id, next, safeCollections, safePins);
+                    return commitEvents(state, id, next);
                 }
                 case "saveEvent": {
                     String id = optionalString(body, "id");
@@ -786,7 +805,7 @@ public final class CommunityHub {
                             clues
                         ));
                     }
-                    return commitEvents(state, id, next, safeCollections, safePins);
+                    return commitEvents(state, id, next);
                 }
                 case "publishEvent": {
                     String id = requireId(body);
@@ -814,7 +833,7 @@ public final class CommunityHub {
                         existing.sequentialClues(),
                         existing.clues()
                     ));
-                    return commitEvents(state, id, next, safeCollections, safePins);
+                    return commitEvents(state, id, next);
                 }
                 case "cancelEvent": {
                     String id = requireId(body);
@@ -844,7 +863,7 @@ public final class CommunityHub {
                         existing.sequentialClues(),
                         existing.clues()
                     ));
-                    return commitEvents(state, id, next, safeCollections, safePins);
+                    return commitEvents(state, id, next);
                 }
                 case "deleteEvent": {
                     String id = requireId(body);
@@ -854,7 +873,7 @@ public final class CommunityHub {
                         throw new IllegalArgumentException("Event not found: " + id);
                     }
                     next.remove(index);
-                    return commitEvents(state, id, next, safeCollections, safePins);
+                    return commitEvents(state, id, next);
                 }
                 case "clearRecords": {
                     String revision = requireString(body, "revision").trim();
@@ -866,11 +885,16 @@ public final class CommunityHub {
                         if (isExpiredAnnouncement(a, now)) expired.add(a);
                     }
                     expired.sort(Comparator.comparingLong(Announcement::expiresAt).thenComparing(Announcement::id));
-                    List<TourProgressStore.OrphanGroup> orphans = tourProgress == null ? List.of() : tourProgress.orphanedGroups(state.events());
+                    List<TourProgressStore.OrphanGroup> orphans = tourProgress.orphanedGroups(state.events());
                     String currentRevision = clearRevision(expired, orphans);
                     if (!currentRevision.equals(revision)) {
                         throw new IllegalArgumentException("Records changed since you reviewed them. Review again before clearing.");
                     }
+                    boolean clearingProgress = !progressEventIds.isEmpty();
+                    if (clearingProgress) {
+                        tourProgress.requireWritableStorage();
+                    }
+                    State prevState = state;
                     Set<String> removeAnnouncements = new HashSet<>(announcementIds);
                     List<Announcement> nextAnnouncements = null;
                     if (!removeAnnouncements.isEmpty()) {
@@ -881,22 +905,67 @@ public final class CommunityHub {
                         }
                         if (kept.size() != state.announcements().size()) nextAnnouncements = List.copyOf(kept);
                     }
-                    int removedGroups = 0;
-                    if (!progressEventIds.isEmpty() && tourProgress != null) {
-                        removedGroups = tourProgress.clearOrphans(progressEventIds, state.events());
-                    }
+                    State next = state;
+                    boolean announcementsModified = false;
                     if (nextAnnouncements != null) {
-                        State next = new State(state.enabled(), state.holidayMode(), nextAnnouncements,
+                        next = new State(state.enabled(), state.holidayMode(), nextAnnouncements,
                             state.featuredCollectionIds(), state.events(), state.notifications());
                         persist(next);
                         current = next;
+                        announcementsModified = true;
                     }
-                    return adminJson(safeCollections, safePins, tourProgress);
+                    if (clearingProgress) {
+                        try {
+                            tourProgress.clearOrphans(progressEventIds, next.events());
+                        } catch (RuntimeException e) {
+                            if (announcementsModified) {
+                                try {
+                                    persist(prevState);
+                                    current = prevState;
+                                } catch (RuntimeException rollbackError) {
+                                    LOGGER.error(
+                                        "Could not roll back community announcements after progress clear failed",
+                                        rollbackError
+                                    );
+                                }
+                            }
+                            throw e;
+                        }
+                    }
+                    return adminJson();
                 }
                 default:
                     throw new IllegalArgumentException("Unknown community action: " + action);
             }
         }
+    }
+
+    public JsonObject adminTourProgressJson(String eventId) {
+        MapEvent event = findEventById(eventId);
+        if (event == null) {
+            return null;
+        }
+        return tourProgress.adminProgressJson(event, catalog.pins());
+    }
+
+    public TourProgressStore.PlayerProgress joinTour(String eventId, String playerUuid, String playerName) {
+        return tourProgress.join(eventId, playerUuid, playerName);
+    }
+
+    public boolean leaveTour(String eventId, String playerUuid) {
+        return tourProgress.leave(eventId, playerUuid);
+    }
+
+    public TourProgressStore.PlayerProgress tourStatus(String eventId, String playerUuid) {
+        return tourProgress.status(eventId, playerUuid);
+    }
+
+    public boolean setRecapConsent(String eventId, String playerUuid, boolean consent) {
+        return tourProgress.setRecapConsent(eventId, playerUuid, consent);
+    }
+
+    public void tickTourCheckIns(MinecraftServer server) {
+        tourProgress.tickCheckIns(server, this, catalog.pins());
     }
 
     void startNotifications(DiscordWebhookBridge sender) {
@@ -934,8 +1003,7 @@ public final class CommunityHub {
         }
     }
 
-    private JsonObject commitEvents(State before, String id, List<MapEvent> events,
-                                    List<CollectionInfo> collections, List<PinInfo> pins) {
+    private JsonObject commitEvents(State before, String id, List<MapEvent> events) {
         // New events are always drafts. Only explicit transitions of existing events send notices.
         MapEvent prior = findEventById(id);
         int index = indexOfEvent(events, id);
@@ -948,7 +1016,7 @@ public final class CommunityHub {
         }
         State next = new State(before.enabled(), before.holidayMode(), before.announcements(),
             before.featuredCollectionIds(), List.copyOf(events), settings);
-        JsonObject result = commit(next, collections, pins);
+        JsonObject result = commit(next);
         if (prior != null && event != null && event.publishedAt() > 0) {
             if (event.cancelledAt() > 0) {
                 if (prior.cancelledAt() == 0) enqueueNotice(event, Notice.CANCEL);
@@ -999,27 +1067,29 @@ public final class CommunityHub {
         }
     }
 
-    private JsonObject commit(State next, List<CollectionInfo> collections, List<PinInfo> pins) {
+    private JsonObject commit(State next) {
         persist(next);
         current = next;
-        return adminJson(collections, pins);
+        return adminJson();
     }
 
     private void requireWritableStorage() {
-        if (!storageReady || storageFile == null) {
+        if (!store.isReady()) {
             throw new CommunityStorageException(
                 "Community storage is unavailable. Check the server log and restart after recovering the community file."
             );
         }
     }
 
-    private boolean loadFromDiskLocked() {
+    private boolean loadFromDiskLocked(Path communityFile) {
         State defaults = emptyState();
         current = defaults;
         try {
-            byte[] raw = health.read(storageFile);
-            if (raw == null) return true;
-            String text = new String(raw, StandardCharsets.UTF_8);
+            String text = store.readUtf8(communityFile);
+            if (text == null) {
+                store.markLoaded();
+                return true;
+            }
             JsonElement parsed = JsonParser.parseString(text);
             if (parsed == null || !parsed.isJsonObject()) {
                 throw new IOException("Expected a community JSON object");
@@ -1137,50 +1207,28 @@ public final class CommunityHub {
                 List.copyOf(featuredCollectionIds),
                 List.copyOf(events), notifications
             );
-            health.loaded(storageFile);
+            store.markLoaded();
             return true;
         } catch (IOException | RuntimeException e) {
             current = defaults;
-            LOGGER.error("Failed to load community hub from {}. Community writes disabled", storageFile, e);
+            LOGGER.error("Failed to load community hub from {}. Community writes disabled", store.file(), e);
             return false;
         }
     }
 
     private void persist(State next) {
-        if (storageFile == null) {
+        if (store.file() == null) {
             throw new CommunityStorageException("Community storage is unavailable");
         }
         try {
-            Path parent = storageFile.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
+            String content = GSON.toJson(toStorageJson(next));
+            long size = content.getBytes(StandardCharsets.UTF_8).length;
+            if (size > MAX_FILE_BYTES) {
+                throw new CommunityStorageException("The change would exceed the community storage limit.");
             }
-            Path tempFile = Files.createTempFile(parent, "mcwebview-community", ".tmp");
-            try {
-                try (Writer writer = Files.newBufferedWriter(tempFile, StandardCharsets.UTF_8)) {
-                    GSON.toJson(toStorageJson(next), writer);
-                }
-                long size = Files.size(tempFile);
-                if (size > MAX_FILE_BYTES) {
-                    throw new CommunityStorageException("The change would exceed the community storage limit.");
-                }
-                try {
-                    Files.move(
-                        tempFile,
-                        storageFile,
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE
-                    );
-                } catch (AtomicMoveNotSupportedException e) {
-                    Files.move(tempFile, storageFile, StandardCopyOption.REPLACE_EXISTING);
-                }
-                health.saved(size);
-            } finally {
-                Files.deleteIfExists(tempFile);
-            }
+            store.saveUtf8(content);
         } catch (IOException | JsonIOException e) {
-            health.writeFailed();
-            LOGGER.error("Failed to save community data to {}", storageFile, e);
+            LOGGER.error("Failed to save community data to {}", store.file(), e);
             throw new CommunityStorageException("Could not save community data. Check the server log.");
         }
     }

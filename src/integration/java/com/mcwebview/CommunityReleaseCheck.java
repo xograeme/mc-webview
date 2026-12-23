@@ -7,17 +7,17 @@ import java.util.List;
 
 /** Release smoke check for Community Hub events and tour progress persistence. */
 public final class CommunityReleaseCheck {
-    private static final CommunityHub hub = new CommunityHub();
-    private static final TourProgressStore progress = new TourProgressStore();
     private static final List<CommunityHub.PinInfo> pins = List.of(
         new CommunityHub.PinInfo("park", "Park", "town", "minecraft:overworld", 1, 64, 1, 12));
+    private static final CommunityHub hub = new CommunityHub(
+        CommunityHub.WaypointCatalog.of(List.of(), pins));
 
     private static JsonObject action(String fields) {
-        return hub.handleAction(JsonParser.parseString(fields).getAsJsonObject(), List.of(), pins);
+        return hub.handleAction(JsonParser.parseString(fields).getAsJsonObject());
     }
 
     private static JsonObject publicJson() {
-        return hub.publicJson(System.currentTimeMillis(), List.of(), pins, progress);
+        return hub.publicJson(System.currentTimeMillis());
     }
 
     private static JsonObject publicEvent(String id) {
@@ -29,7 +29,7 @@ public final class CommunityReleaseCheck {
     }
 
     private static JsonObject adminEvent(String id) {
-        for (var entry : hub.adminJson(List.of(), pins, progress).getAsJsonArray("events")) {
+        for (var entry : hub.adminJson().getAsJsonArray("events")) {
             JsonObject event = entry.getAsJsonObject();
             if (event.get("id").getAsString().equals(id)) return event;
         }
@@ -37,11 +37,21 @@ public final class CommunityReleaseCheck {
     }
 
     private static String eventIdByTitle(String title) {
-        for (var entry : hub.adminJson(List.of(), pins, progress).getAsJsonArray("events")) {
+        for (var entry : hub.adminJson().getAsJsonArray("events")) {
             JsonObject event = entry.getAsJsonObject();
             if (event.get("title").getAsString().equals(title)) return event.get("id").getAsString();
         }
         throw new AssertionError("Missing event titled " + title);
+    }
+
+    private static int enrolledCount(String id) {
+        JsonObject progress = hub.adminTourProgressJson(id);
+        return progress == null ? 0 : progress.get("enrolledCount").getAsInt();
+    }
+
+    private static int completedCount(String id) {
+        JsonObject progress = hub.adminTourProgressJson(id);
+        return progress == null ? 0 : progress.get("completedCount").getAsInt();
     }
 
     private static void check(boolean ok, String detail) {
@@ -61,10 +71,9 @@ public final class CommunityReleaseCheck {
         var legacyCommunity = dir.resolve("legacy-community.json");
         var legacyTours = dir.resolve("legacy-tours.json");
         try {
-            hub.start(community);
-            progress.start(tours);
+            hub.start(community, tours);
             var pub = publicJson();
-            var admin = hub.adminJson(List.of(), pins, progress);
+            var admin = hub.adminJson();
             var notices = admin.getAsJsonObject("notifications");
             check(!pub.get("enabled").getAsBoolean() && !pub.get("holidayMode").getAsBoolean(), "Hub defaults");
             check(pub.getAsJsonArray("announcements").isEmpty()
@@ -73,15 +82,17 @@ public final class CommunityReleaseCheck {
             check(!notices.get("announcements").getAsBoolean() && !notices.get("reminders").getAsBoolean()
                 && !notices.get("cancellations").getAsBoolean()
                 && !notices.get("configured").getAsBoolean(), "Notification defaults");
-            check(progress.aggregateCounts("none")[0] == 0 && progress.aggregateCounts("none")[1] == 0
-                && progress.recapResults("none").isEmpty() && progress.status("none", "nobody") == null,
+            check(hub.tourStatus("none", "nobody") == null
+                && hub.adminTourProgressJson("none") == null
+                && hub.adminJson().getAsJsonObject("storageHealth").get("orphanedGroups").getAsInt() == 0
+                && hub.adminJson().getAsJsonObject("clearPreview").getAsJsonArray("orphanedProgress").isEmpty(),
                 "Progress defaults");
             check(!Files.exists(community) && !Files.exists(tours), "Defaults wrote storage");
 
             action("{\"action\":\"setEnabled\",\"enabled\":true}");
             action("{\"action\":\"save\",\"title\":\"Draft notice\",\"body\":\"Hidden\",\"expiresAt\":0}");
             check(publicJson().getAsJsonArray("announcements").isEmpty(), "Draft announcement visible");
-            check(hub.adminJson(List.of(), pins, progress).getAsJsonArray("announcements").size() == 1,
+            check(hub.adminJson().getAsJsonArray("announcements").size() == 1,
                 "Draft announcement missing from admin");
 
             action("""
@@ -98,10 +109,10 @@ public final class CommunityReleaseCheck {
             action("{\"action\":\"publishEvent\",\"id\":\"" + id + "\"}");
             check("ended".equals(publicEvent(id).get("status").getAsString()) && !publicEvent(id).has("recap"),
                 "Ended draft recap state");
-            progress.join(id, "p1", "Alpha");
-            progress.join(id, "p2", "Beta");
+            hub.joinTour(id, "p1", "Alpha");
+            hub.joinTour(id, "p2", "Beta");
             action(recapAction(id, true));
-            check(progress.setRecapConsent(id, "p1", true), "Consent save failed");
+            check(hub.setRecapConsent(id, "p1", true), "Consent save failed");
             action("""
                 {"action":"saveEvent","title":"Upcoming","targetType":"area","areaPinId":"park","startsAt":4102444800000}
                 """);
@@ -129,36 +140,31 @@ public final class CommunityReleaseCheck {
                 "Cancelled event still active");
 
             hub.stop();
-            progress.stop();
-            hub.start(community);
-            progress.start(tours);
-            var persisted = progress.status(id, "p1");
+            hub.start(community, tours);
+            var persisted = hub.tourStatus(id, "p1");
             check(persisted != null && "Alpha".equals(persisted.playerName())
                 && persisted.completedAt() == 0 && persisted.checkIns().isEmpty(), "Progress lost after restart");
-            check(progress.aggregateCounts(id)[0] == 2, "Aggregate counts lost after restart");
+            check(enrolledCount(id) == 2, "Aggregate counts lost after restart");
             var persistedResults = publicEvent(id).getAsJsonObject("recap").getAsJsonArray("results");
             check(persistedResults.size() == 1
                 && persistedResults.get(0).getAsJsonObject().get("name").getAsString().equals("Alpha"),
                 "Consent lost after restart");
             check(!publicEvent(cancelledId).has("recap"), "Cancelled recap returned after restart");
 
-            check(progress.setRecapConsent(id, "p1", false), "Consent withdrawal failed");
+            check(hub.setRecapConsent(id, "p1", false), "Consent withdrawal failed");
             check(!publicEvent(id).getAsJsonObject("recap").has("results"), "Withdrawn consent exposed");
-            check(progress.leave(id, "p1") && progress.status(id, "p1") == null
-                && !progress.leave(id, "p1"), "Leaving did not remove record");
-            check(progress.aggregateCounts(id)[0] == 1, "Leave count");
+            check(hub.leaveTour(id, "p1") && hub.tourStatus(id, "p1") == null
+                && !hub.leaveTour(id, "p1"), "Leaving did not remove record");
+            check(enrolledCount(id) == 1, "Leave count");
             hub.stop();
-            progress.stop();
-            hub.start(community);
-            progress.start(tours);
-            check(progress.status(id, "p1") == null && progress.aggregateCounts(id)[0] == 1,
+            hub.start(community, tours);
+            check(hub.tourStatus(id, "p1") == null && enrolledCount(id) == 1,
                 "Leave lost after restart");
-            check(progress.leave(id, "p2") && progress.aggregateCounts(id)[0] == 0
-                && progress.status(id, "p2") == null, "Final leave failed");
+            check(hub.leaveTour(id, "p2") && enrolledCount(id) == 0
+                && hub.tourStatus(id, "p2") == null, "Final leave failed");
             check(!Files.readString(tours).contains(id), "Empty event progress retained");
 
             hub.stop();
-            progress.stop();
             Files.writeString(legacyCommunity, """
                 {
                   "enabled": true,
@@ -175,8 +181,7 @@ public final class CommunityReleaseCheck {
             Files.writeString(legacyTours, """
                 {"events":{"old-event":{"old-1":{"playerName":"Veteran","enrolledAt":1,"completedAt":2}}}}
                 """);
-            hub.start(legacyCommunity);
-            progress.start(legacyTours);
+            hub.start(legacyCommunity, legacyTours);
             var legacyAdminEvent = adminEvent("old-event");
             check(!legacyAdminEvent.get("huntMode").getAsBoolean()
                 && legacyAdminEvent.get("sequentialClues").getAsBoolean()
@@ -190,21 +195,22 @@ public final class CommunityReleaseCheck {
                 .getAsJsonObject().get("title").getAsString()), "Legacy announcement lost");
             check(!legacyPublic.get("holidayMode").getAsBoolean() && legacyPublic
                 .getAsJsonArray("featuredCollections").isEmpty(), "Legacy hub defaults");
-            check(!hub.adminJson(List.of(), pins, progress).getAsJsonObject("notifications")
+            check(!hub.adminJson().getAsJsonObject("notifications")
                 .get("reminders").getAsBoolean(), "Legacy notification defaults");
             action("{\"action\":\"setHolidayMode\",\"enabled\":true}");
             check(publicJson().get("holidayMode").getAsBoolean(), "Legacy hub not writable");
-            check(progress.aggregateCounts("old-event")[0] == 1
-                && progress.aggregateCounts("old-event")[1] == 1
-                && progress.status("old-event", "old-1").completedAt() == 2
-                && progress.recapResults("old-event").isEmpty(), "Legacy progress defaults");
-            check(progress.setRecapConsent("old-event", "old-1", true)
-                && progress.recapResults("old-event").equals(JsonParser.parseString("[{\"name\":\"Veteran\",\"completed\":true}]")),
+            check(enrolledCount("old-event") == 1
+                && completedCount("old-event") == 1
+                && hub.tourStatus("old-event", "old-1").completedAt() == 2
+                && !publicEvent("old-event").has("recap"), "Legacy progress defaults");
+            check(hub.setRecapConsent("old-event", "old-1", true), "Legacy progress not writable");
+            action(recapAction("old-event", true));
+            check(publicEvent("old-event").getAsJsonObject("recap").getAsJsonArray("results")
+                .equals(JsonParser.parseString("[{\"name\":\"Veteran\",\"completed\":true}]")),
                 "Legacy progress not writable");
             System.out.println("Community release checks passed");
         } finally {
             hub.stop();
-            progress.stop();
             for (var file : List.of(community, tours, legacyCommunity, legacyTours)) Files.deleteIfExists(file);
             Files.deleteIfExists(dir);
         }

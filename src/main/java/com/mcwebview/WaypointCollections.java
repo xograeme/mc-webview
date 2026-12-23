@@ -4,10 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import java.io.IOException;
 import java.lang.reflect.Type;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -24,17 +21,15 @@ final class WaypointCollections {
     record Collection(String id, String name, List<String> pinIds) {}
 
     private volatile List<Collection> current = List.of();
-    private Path file;
+    private final JsonFileStore store = new JsonFileStore("mcwebview-collections", MAX_FILE_BYTES);
 
     synchronized void start(Path file) throws IOException {
         stop();
-        if (Files.exists(file)) {
-            if (Files.size(file) > MAX_FILE_BYTES) {
-                throw new IOException("Waypoint collections file exceeds size limit");
-            }
+        String text = store.readUtf8(file);
+        if (text != null) {
             List<Collection> loaded;
             try {
-                loaded = GSON.fromJson(Files.readString(file), LIST_TYPE);
+                loaded = GSON.fromJson(text, LIST_TYPE);
                 if (loaded == null || loaded.size() > MAX_COLLECTIONS) throw new IllegalArgumentException();
                 var ids = new LinkedHashSet<String>();
                 for (var item : loaded) {
@@ -49,12 +44,12 @@ final class WaypointCollections {
             }
             current = loaded.stream().map(c -> new Collection(c.id(), c.name(), List.copyOf(c.pinIds()))).toList();
         }
-        this.file = file;
+        store.markLoaded();
     }
 
     synchronized void stop() {
         current = List.of();
-        file = null;
+        store.reset();
     }
 
     List<Collection> list() {
@@ -108,19 +103,7 @@ final class WaypointCollections {
     }
 
     private void persist(List<Collection> next) throws IOException {
-        if (file == null) throw new IOException("Collection storage is unavailable");
-        if (file.getParent() != null) Files.createDirectories(file.getParent());
-        Path temp = Files.createTempFile(file.getParent(), "mcwebview-collections", ".tmp");
-        try {
-            Files.writeString(temp, GSON.toJson(next));
-            try {
-                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException ex) {
-                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-            }
-            current = List.copyOf(next);
-        } finally {
-            Files.deleteIfExists(temp);
-        }
+        store.saveUtf8(GSON.toJson(next));
+        current = List.copyOf(next);
     }
 }

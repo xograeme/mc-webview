@@ -92,6 +92,18 @@ tasks.register('checkCommunityClear', JavaExec) {
     mainClass = 'com.mcwebview.CommunityClearCheck'
 }
 
+tasks.register('checkJsonFileStore', JavaExec) {
+    dependsOn integrationClasses
+    classpath = sourceSets.integration.runtimeClasspath
+    mainClass = 'com.mcwebview.JsonFileStoreCheck'
+}
+
+tasks.register('checkHttpRouter', JavaExec) {
+    dependsOn integrationClasses
+    classpath = sourceSets.integration.runtimeClasspath
+    mainClass = 'com.mcwebview.HttpRouterCheck'
+}
+
 tasks.named('check') {
-    dependsOn checkEventRecaps, checkCommunityRelease, checkCommunityStorage, checkCommunityClear
+    dependsOn checkEventRecaps, checkCommunityRelease, checkCommunityStorage, checkCommunityClear, checkJsonFileStore, checkHttpRouter
 }

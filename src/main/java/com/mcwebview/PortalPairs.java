@@ -3,10 +3,7 @@ package com.mcwebview;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -21,16 +18,14 @@ final class PortalPairs {
     static final String NETHER = "minecraft:the_nether";
     record Pair(String id, String overworldId, String netherId) {}
     private volatile List<Pair> pairs = List.of();
-    private Path file;
+    private final JsonFileStore store = new JsonFileStore("mcwebview-portals", MAX_FILE_BYTES);
 
     synchronized void start(Path file) throws IOException {
         stop();
-        if (Files.exists(file)) {
-            if (Files.size(file) > MAX_FILE_BYTES) {
-                throw new IOException("Portal pairs file exceeds size limit");
-            }
+        String text = store.readUtf8(file);
+        if (text != null) {
             try {
-                List<Pair> loaded = GSON.fromJson(Files.readString(file), new TypeToken<List<Pair>>() {}.getType());
+                List<Pair> loaded = GSON.fromJson(text, new TypeToken<List<Pair>>() {}.getType());
                 if (loaded == null || loaded.size() > MAX_PAIRS) throw new IllegalArgumentException();
                 var ids = new HashSet<String>();
                 var endpoints = new HashSet<String>();
@@ -46,12 +41,12 @@ final class PortalPairs {
                 throw new IOException("Invalid portal pair data", ex);
             }
         }
-        this.file = file;
+        store.markLoaded();
     }
 
     synchronized void stop() {
         pairs = List.of();
-        file = null;
+        store.reset();
     }
 
     List<Pair> list() {
@@ -90,19 +85,7 @@ final class PortalPairs {
     }
 
     private void save(List<Pair> next) throws IOException {
-        if (file == null) throw new IOException("Portal pair storage unavailable");
-        if (file.getParent() != null) Files.createDirectories(file.getParent());
-        Path temp = Files.createTempFile(file.getParent(), "mcwebview-portals", ".tmp");
-        try {
-            Files.writeString(temp, GSON.toJson(next));
-            try {
-                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException ex) {
-                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-            }
-            pairs = List.copyOf(next);
-        } finally {
-            Files.deleteIfExists(temp);
-        }
+        store.saveUtf8(GSON.toJson(next));
+        pairs = List.copyOf(next);
     }
 }

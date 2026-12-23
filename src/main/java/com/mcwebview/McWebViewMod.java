@@ -38,7 +38,6 @@ public final class McWebViewMod implements ModInitializer {
     private TerrainTileManager tileManager;
     private PinStore pinStore;
     private CommunityHub community;
-    private TourProgressStore tourProgress;
     private ActivityTracker activityTracker;
     private ServerOpsTracker opsTracker;
     private DiscordWebhookBridge discordBridge;
@@ -55,8 +54,7 @@ public final class McWebViewMod implements ModInitializer {
         this.snapshotter = new ServerStateSnapshotter();
         this.tileManager = new TerrainTileManager();
         this.pinStore = new PinStore();
-        this.community = new CommunityHub();
-        this.tourProgress = new TourProgressStore();
+        this.community = new CommunityHub(CommunityHub.WaypointCatalog.fromPinStore(pinStore));
         this.activityTracker = new ActivityTracker();
         this.opsTracker = new ServerOpsTracker();
         this.opsTracker.setTerrainManager(tileManager);
@@ -66,7 +64,16 @@ public final class McWebViewMod implements ModInitializer {
         this.playerAccessManager = new PlayerAccessManager(snapshotter);
         this.opsTracker.setAvatarManager(avatarManager);
         this.discordBridge.setAvatarManager(avatarManager);
-        this.httpServer = new WebViewHttpServer(snapshotter, tileManager, pinStore, opsTracker, discordBridge, avatarManager, community, tourProgress, playerAccessManager);
+        this.httpServer = new WebViewHttpServer(new WebViewHttpServer.Dependencies(
+            snapshotter,
+            tileManager,
+            pinStore,
+            opsTracker,
+            discordBridge,
+            avatarManager,
+            community,
+            playerAccessManager
+        ));
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             this.config = WebViewConfig.load(getConfigPath());
@@ -74,7 +81,6 @@ public final class McWebViewMod implements ModInitializer {
             tileManager.start(server);
             pinStore.start(server);
             community.start(server);
-            tourProgress.start(server);
             activityTracker.start(server);
             avatarManager.start(server);
             opsTracker.start(server);
@@ -111,7 +117,6 @@ public final class McWebViewMod implements ModInitializer {
             tileManager.stop();
             pinStore.stop();
             community.stop();
-            tourProgress.stop();
             activityTracker.stop();
             opsTracker.stop();
             avatarManager.stop();
@@ -236,7 +241,7 @@ public final class McWebViewMod implements ModInitializer {
             tickCounter++;
             if (tickCounter >= config.updateIntervalTicks) {
                 tickCounter = 0;
-                tourProgress.tickCheckIns(server, community, pinStore);
+                community.tickTourCheckIns(server);
                 snapshotter.capture(server, config, tileManager, pinStore, activityTracker, avatarManager);
             }
         });
@@ -589,7 +594,7 @@ public final class McWebViewMod implements ModInitializer {
         source.sendFeedback(() -> Text.literal("Active tours (" + events.size() + "):"), false);
         String playerUuid = player.getUuidAsString();
         for (CommunityHub.MapEvent event : events) {
-            boolean enrolled = tourProgress.status(event.id(), playerUuid) != null;
+            boolean enrolled = community.tourStatus(event.id(), playerUuid) != null;
             String line = (enrolled ? "[x] " : "[ ] ") + event.title() + " (" + event.id() + ")";
             source.sendFeedback(() -> Text.literal(line), false);
         }
@@ -613,8 +618,8 @@ public final class McWebViewMod implements ModInitializer {
         }
         String playerUuid = player.getUuidAsString();
         try {
-            boolean already = tourProgress.status(event.id(), playerUuid) != null;
-            TourProgressStore.PlayerProgress progress = tourProgress.join(
+            boolean already = community.tourStatus(event.id(), playerUuid) != null;
+            TourProgressStore.PlayerProgress progress = community.joinTour(
                 event.id(),
                 playerUuid,
                 player.getName().getString()
@@ -644,7 +649,7 @@ public final class McWebViewMod implements ModInitializer {
         String id = event == null ? query.trim() : event.id();
         String label = event == null ? id : event.title();
         try {
-            boolean removed = tourProgress.leave(id, player.getUuidAsString());
+            boolean removed = community.leaveTour(id, player.getUuidAsString());
             if (!removed) {
                 source.sendError(Text.literal("You are not enrolled in tour: " + label));
                 return 0;
@@ -672,7 +677,7 @@ public final class McWebViewMod implements ModInitializer {
             // Allow withdrawal by ID even after cancellation or deletion.
             String eventId = event != null ? event.id() : query.trim();
             String eventLabel = event != null ? event.title() : eventId;
-            boolean updated = tourProgress.setRecapConsent(eventId, player.getUuidAsString(), consent);
+            boolean updated = community.setRecapConsent(eventId, player.getUuidAsString(), consent);
             if (!updated) {
                 source.sendError(Text.literal("You are not enrolled in tour: " + eventLabel));
                 return 0;
@@ -701,7 +706,7 @@ public final class McWebViewMod implements ModInitializer {
                 source.sendError(Text.literal("Tour not found: " + query));
                 return 0;
             }
-            TourProgressStore.PlayerProgress progress = tourProgress.status(event.id(), playerUuid);
+            TourProgressStore.PlayerProgress progress = community.tourStatus(event.id(), playerUuid);
             if (progress == null) {
                 source.sendError(Text.literal("You are not enrolled in tour: " + event.title()));
                 return 0;
@@ -712,7 +717,7 @@ public final class McWebViewMod implements ModInitializer {
         List<CommunityHub.MapEvent> events = community.getActiveEvents();
         boolean printed = false;
         for (CommunityHub.MapEvent event : events) {
-            TourProgressStore.PlayerProgress progress = tourProgress.status(event.id(), playerUuid);
+            TourProgressStore.PlayerProgress progress = community.tourStatus(event.id(), playerUuid);
             if (progress == null) {
                 continue;
             }

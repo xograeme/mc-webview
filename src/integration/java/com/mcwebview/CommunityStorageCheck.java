@@ -15,31 +15,29 @@ import java.util.TreeMap;
 
 /** Integration checks for Community Hub and Tour progress storage health. */
 public final class CommunityStorageCheck {
-    private static final CommunityHub hub = new CommunityHub();
-    private static final TourProgressStore progress = new TourProgressStore();
     private static final List<CommunityHub.PinInfo> pins = List.of(
         new CommunityHub.PinInfo("park", "Park", "town", "minecraft:overworld", 1, 64, 1, 12));
+    private static final CommunityHub hub = new CommunityHub(
+        CommunityHub.WaypointCatalog.of(List.of(), pins));
 
     private static JsonObject action(String fields) {
-        return hub.handleAction(JsonParser.parseString(fields).getAsJsonObject(), List.of(), pins);
+        return hub.handleAction(JsonParser.parseString(fields).getAsJsonObject());
     }
 
     private static JsonObject health() {
-        return hub.adminJson(List.of(), pins, progress).getAsJsonObject("storageHealth");
+        return hub.adminJson().getAsJsonObject("storageHealth");
     }
 
     private static JsonObject publicJson() {
-        return hub.publicJson(System.currentTimeMillis(), List.of(), pins, progress);
+        return hub.publicJson(System.currentTimeMillis());
     }
 
-    private static void stopBoth() {
+    private static void stopHub() {
         hub.stop();
-        progress.stop();
     }
 
     private static void restart(Path community, Path tours) {
-        hub.start(community);
-        progress.start(tours);
+        hub.start(community, tours);
     }
 
     private static void check(boolean ok, String detail) {
@@ -120,7 +118,7 @@ public final class CommunityStorageCheck {
         Map<String, String> before = snapshot(dir);
         health();
         publicJson();
-        hub.adminJson(List.of(), pins, progress);
+        hub.adminJson();
         check(before.equals(snapshot(dir)), "Read mutated storage directory");
     }
 
@@ -150,8 +148,7 @@ public final class CommunityStorageCheck {
         Path backupTours = dir.resolve("backup-tour-progress.json");
         try {
             // Fresh stores: missing, writable, zero bytes, and reads stay read-only.
-            hub.start(community);
-            progress.start(tours);
+            hub.start(community, tours);
             JsonObject h = health();
             checkHealthShape(h);
             check(h.get("eventCount").getAsInt() == 0, "Fresh eventCount");
@@ -167,7 +164,7 @@ public final class CommunityStorageCheck {
             checkNoPublicHealth(publicJson());
 
             // Valid empty JSON objects are ready and writable.
-            stopBoth();
+            stopHub();
             Files.writeString(community, "{}");
             Files.writeString(tours, "{}");
             restart(community, tours);
@@ -183,7 +180,7 @@ public final class CommunityStorageCheck {
             checkNoPublicHealth(publicJson());
 
             // 49 and 50 saved events, exact saved bytes, and the 50-event limit.
-            stopBoth();
+            stopHub();
             Files.deleteIfExists(community);
             Files.deleteIfExists(tours);
             restart(community, tours);
@@ -216,10 +213,10 @@ public final class CommunityStorageCheck {
             assertExactBytes(h.getAsJsonObject("community"), community);
 
             // Progress groups left behind after their event is deleted.
-            String eventId = hub.adminJson(List.of(), pins, progress).getAsJsonArray("events")
+            String eventId = hub.adminJson().getAsJsonArray("events")
                 .get(0).getAsJsonObject().get("id").getAsString();
-            progress.join(eventId, "p1", "One");
-            progress.join(eventId, "p2", "Two");
+            hub.joinTour(eventId, "p1", "One");
+            hub.joinTour(eventId, "p2", "Two");
             h = health();
             check(h.get("orphanedGroups").getAsInt() == 0, "Orphan count with live event");
             assertStore(h.getAsJsonObject("progress"), "ready", true);
@@ -230,7 +227,7 @@ public final class CommunityStorageCheck {
             check(h.get("orphanedGroups").getAsInt() == 1, "One distinct orphaned group expected");
             assertExactBytes(h.getAsJsonObject("community"), community);
             assertExactBytes(h.getAsJsonObject("progress"), tours);
-            progress.join("ghost", "p3", "Ghost");
+            hub.joinTour("ghost", "p3", "Ghost");
             h = health();
             check(h.get("orphanedGroups").getAsInt() == 2, "Second orphaned group expected");
             assertExactBytes(h.getAsJsonObject("progress"), tours);
@@ -246,7 +243,7 @@ public final class CommunityStorageCheck {
                 boolean isHub = file.equals(community);
                 int limit = isHub ? 1_048_576 : 2_097_152;
                 for (int size : List.of(limit, limit + 1, 0, 7)) {
-                    stopBoth();
+                    stopHub();
                     Files.writeString(isHub ? tours : community, "{}");
                     Files.writeString(file, size == 0 ? "" : size == 7 ? "{broken" : "{}" + " ".repeat(size - 2));
                     restart(community, tours);
@@ -269,7 +266,7 @@ public final class CommunityStorageCheck {
             }
 
             // Restore backups and restart: both stores are ready and writable again.
-            stopBoth();
+            stopHub();
             deleteTree(community);
             deleteTree(tours);
             Files.copy(backupCommunity, community);
@@ -303,7 +300,7 @@ public final class CommunityStorageCheck {
             check(h.get("eventCount").getAsInt() == 49, "eventCount after failed community save");
             check(h.get("orphanedGroups").getAsInt() == 2, "orphanedGroups after failed community save");
 
-            stopBoth();
+            stopHub();
             deleteTree(community);
             Files.copy(backupCommunity, community);
             restart(community, tours);
@@ -318,7 +315,7 @@ public final class CommunityStorageCheck {
             Files.writeString(tours.resolve("blocker"), "x");
             boolean progressSaveFailed = false;
             try {
-                progress.join("wfail", "p9", "Nine");
+                hub.joinTour("wfail", "p9", "Nine");
             } catch (TourProgressStore.TourStorageException expected) {
                 progressSaveFailed = true;
             }
@@ -330,7 +327,7 @@ public final class CommunityStorageCheck {
             check(h.get("eventCount").getAsInt() == 49, "eventCount after failed progress save");
             check(h.get("orphanedGroups").getAsInt() == 2, "orphanedGroups after failed progress save");
 
-            stopBoth();
+            stopHub();
             deleteTree(tours);
             Files.copy(backupTours, tours);
             restart(community, tours);
@@ -346,7 +343,7 @@ public final class CommunityStorageCheck {
 
             System.out.println("Community storage checks passed");
         } finally {
-            stopBoth();
+            stopHub();
             deleteTree(dir);
         }
     }

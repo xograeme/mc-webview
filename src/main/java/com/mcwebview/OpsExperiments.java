@@ -2,9 +2,7 @@ package com.mcwebview;
 
 import com.google.gson.Gson;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -19,24 +17,27 @@ final class OpsExperiments {
     static final Set<String> ALERT_OPTIONS = Set.of("alertLowTps", "alertHighHeap", "alertRenderStalled",
         "serverAlertDiscord", "serverAlertMute");
     private static final int LIMIT = 20;
+    private static final long MAX_FILE_BYTES = 256L * 1024L;
     record Change(long ts, String id, boolean enabled) {}
     record Snapshot(Set<String> enabled, List<Change> changes, long revision) {}
 
-    private final Path file;
+    private final JsonFileStore store = new JsonFileStore("mcwebview-experiments", MAX_FILE_BYTES);
     private volatile Snapshot current = new Snapshot(Set.of(), List.of(), 0);
 
     OpsExperiments(Path file) throws IOException {
-        this.file = file;
-        if (Files.notExists(file)) return;
-        try {
-            Snapshot saved = GSON.fromJson(Files.readString(file), Snapshot.class);
-            if (!REGISTERED.containsAll(saved.enabled())) throw new IOException("Unknown experiment");
-            List<Change> changes = saved.changes().stream()
-                .filter(c -> REGISTERED.contains(c.id())).limit(LIMIT).toList();
-            current = new Snapshot(Set.copyOf(saved.enabled()), changes, saved.revision());
-        } catch (RuntimeException ex) {
-            throw new IOException("Invalid experiment settings", ex);
+        String text = store.readUtf8(file);
+        if (text != null) {
+            try {
+                Snapshot saved = GSON.fromJson(text, Snapshot.class);
+                if (!REGISTERED.containsAll(saved.enabled())) throw new IOException("Unknown experiment");
+                List<Change> changes = saved.changes().stream()
+                    .filter(c -> REGISTERED.contains(c.id())).limit(LIMIT).toList();
+                current = new Snapshot(Set.copyOf(saved.enabled()), changes, saved.revision());
+            } catch (RuntimeException ex) {
+                throw new IOException("Invalid experiment settings", ex);
+            }
         }
+        store.markLoaded();
     }
 
     Snapshot snapshot() {
@@ -72,14 +73,8 @@ final class OpsExperiments {
         if (active.equals(current.enabled())) return current;
         Snapshot next = new Snapshot(Set.copyOf(active), changes.stream().limit(LIMIT).toList(),
             current.revision() + 1);
-        Path temp = Files.createTempFile(file.getParent(), "mcwebview-experiments", ".tmp");
-        try {
-            Files.writeString(temp, GSON.toJson(next));
-            Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            current = next;
-            return next;
-        } finally {
-            Files.deleteIfExists(temp);
-        }
+        store.saveUtf8(GSON.toJson(next));
+        current = next;
+        return next;
     }
 }
