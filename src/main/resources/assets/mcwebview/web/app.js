@@ -1592,76 +1592,458 @@
     return matches;
   }
 
+  const ATLAS_KIND_ORDER = ["place", "collection", "event"];
+  const ATLAS_KIND_LABELS = {
+    place: "Places",
+    collection: "Collections",
+    event: "Events",
+  };
+  const ATLAS_DIM_RANK = {
+    Overworld: 0,
+    "The Nether": 1,
+    "The End": 2,
+    "Multi-dimension": 100,
+    "Scavenger hunts": 101,
+    Other: 102,
+  };
+
+  function getAtlasDimensionGroup(dimLabels) {
+    if (!dimLabels.length) return "Other";
+    return dimLabels.length === 1 ? dimLabels[0] : "Multi-dimension";
+  }
+
+  function compareAtlasDimensionGroups(a, b) {
+    const rankA = Object.prototype.hasOwnProperty.call(ATLAS_DIM_RANK, a) ? ATLAS_DIM_RANK[a] : 50;
+    const rankB = Object.prototype.hasOwnProperty.call(ATLAS_DIM_RANK, b) ? ATLAS_DIM_RANK[b] : 50;
+    return rankA - rankB || a.localeCompare(b);
+  }
+
+  function compareAtlasItems(a, b) {
+    return a.rank - b.rank ||
+      a.title.localeCompare(b.title) ||
+      a.dimensionGroup.localeCompare(b.dimensionGroup) ||
+      a.id.localeCompare(b.id);
+  }
+
+  function getAtlasSearchRank(query, rawTitle) {
+    const name = normalizeAtlasQuery(rawTitle);
+    if (name === query) return 0;
+    if (name.startsWith(query)) return 1;
+    if (name.includes(query)) return 2;
+    return 3;
+  }
+
+  function getPublicEventClueTexts(event) {
+    if (!event || event.huntMode !== true) return [];
+    const sequential = event.sequentialClues !== false;
+    if (sequential) {
+      const firstClue = typeof event.firstClue === "string" ? event.firstClue.trim() : "";
+      return firstClue ? [firstClue] : [];
+    }
+    const source = Array.isArray(event.clues) && event.clues.length
+      ? event.clues
+      : [typeof event.firstClue === "string" ? event.firstClue : ""];
+    return source.slice(0, 20)
+      .map((clue) => (typeof clue === "string" ? clue.trim() : ""))
+      .filter(Boolean);
+  }
+
+  function getPublicEventDimensions(event) {
+    if (!event || event.huntMode === true) return [];
+    const destination = getEventDestination(event);
+    if (!destination) return [];
+    if (destination.type === "area") {
+      return destination.available && destination.dimension
+        ? [getDimMeta(destination.dimension).label]
+        : [];
+    }
+    if (destination.type === "route" && Array.isArray(destination.stops)) {
+      return [...new Set(
+        destination.stops
+          .filter((stop) => stop && !stop.missing && stop.dimension)
+          .map((stop) => getDimMeta(stop.dimension).label)
+      )];
+    }
+    return [];
+  }
+
+  function getUnifiedAtlasResults(query) {
+    const terms = query.split(" ");
+    const places = [];
+    const collectionMatches = [];
+    const events = [];
+
+    for (const { pin, category, dimension, kind, rank } of getAtlasResults(query)) {
+      const id = String(pin.id);
+      const metadata = `${kind} · ${category} · ${dimension} · X ${Math.round(pin.x)}, Z ${Math.round(pin.z)}`;
+      places.push({
+        key: `place:${id}`,
+        kindKey: "place",
+        kindGroup: ATLAS_KIND_LABELS.place,
+        dimensionGroup: dimension,
+        id,
+        title: pin.name,
+        metadata,
+        rank,
+        pin,
+      });
+    }
+
+    const pinById = new Map((state.pins || []).map((pin) => [pin.id, pin]));
+    const visibleCollections = Array.isArray(collections) ? collections : [];
+    for (const group of visibleCollections) {
+      if (!group || typeof group.id !== "string") continue;
+      const memberIds = Array.isArray(group.pinIds) ? group.pinIds : [];
+      const seen = new Set();
+      const validMembers = [];
+      for (const pinId of memberIds) {
+        if (seen.has(pinId)) continue;
+        seen.add(pinId);
+        const pin = pinById.get(pinId);
+        if (pin) validMembers.push(pin);
+      }
+      const dimLabels = [...new Set(validMembers.map((pin) => getDimMeta(pin.dimension).label))];
+      const dimensionGroup = getAtlasDimensionGroup(dimLabels);
+      const groupTitle = group.name || "Collection";
+      const searchText = normalizeAtlasQuery(`${groupTitle} Collection ${dimLabels.join(" ")}`);
+      if (!terms.every((term) => searchText.includes(term))) continue;
+      const count = validMembers.length;
+      const countLabel = `${count} ${count === 1 ? "place" : "places"}`;
+      const metadata = dimensionGroup === "Other"
+        ? `Collection · ${countLabel}`
+        : `Collection · ${countLabel} · ${dimensionGroup}`;
+      collectionMatches.push({
+        key: `collection:${group.id}`,
+        kindKey: "collection",
+        kindGroup: ATLAS_KIND_LABELS.collection,
+        dimensionGroup,
+        id: group.id,
+        title: groupTitle,
+        metadata,
+        badgeText: "Collection",
+        badgeClassName: "atlas-search-kind-badge",
+        rank: getAtlasSearchRank(query, groupTitle),
+        group,
+      });
+    }
+
+    const communityData = state.community.data;
+    if (isCommunityAvailable() && communityData?.enabled && communityData.mode === communityMode()
+      && Array.isArray(communityData.events)) {
+      for (const event of communityData.events) {
+        if (!event || !(event.publishedAt > 0)) continue;
+        const eventTitle = event.title || "Event";
+        const status = computeEventStatus(event);
+        const statusMeta = EVENT_STATUS_META[status] || EVENT_STATUS_META.scheduled;
+        const statusLabel = statusMeta.label;
+        const isHunt = event.huntMode === true;
+        const description = typeof event.description === "string" ? event.description : "";
+        const destinationText = describeEventDestination(event);
+        const dimLabels = getPublicEventDimensions(event);
+        const dimensionGroup = isHunt ? "Scavenger hunts" : getAtlasDimensionGroup(dimLabels);
+        const publicExtras = isHunt
+          ? ["Scavenger Hunt", ...getPublicEventClueTexts(event)]
+          : [destinationText, ...dimLabels];
+        const searchText = normalizeAtlasQuery([
+          eventTitle,
+          description,
+          statusLabel,
+          "Event",
+          ...publicExtras,
+        ].join(" "));
+        if (!terms.every((term) => searchText.includes(term))) continue;
+        const recap = status === "ended" && event.recap ? event.recap : null;
+        const metadata = isHunt
+          ? `${statusLabel} · ${destinationText}`
+          : `Event · ${statusLabel} · ${destinationText}`;
+        events.push({
+          key: `event:${event.id}`,
+          kindKey: "event",
+          kindGroup: ATLAS_KIND_LABELS.event,
+          dimensionGroup,
+          id: event.id,
+          title: eventTitle,
+          metadata,
+          status,
+          statusLabel,
+          badgeText: statusLabel,
+          badgeClassName: `event-status-badge ${statusMeta.className} atlas-search-kind-badge`,
+          hasRecap: Boolean(recap),
+          rank: getAtlasSearchRank(query, eventTitle),
+          event,
+        });
+      }
+    }
+
+    places.sort(compareAtlasItems);
+    collectionMatches.sort(compareAtlasItems);
+    events.sort(compareAtlasItems);
+
+    const buckets = [places, collectionMatches, events].filter((bucket) => bucket.length > 0);
+    const total = places.length + collectionMatches.length + events.length;
+    let visible;
+    if (total <= ATLAS_RESULT_LIMIT) {
+      visible = [...places, ...collectionMatches, ...events];
+    } else {
+      visible = [];
+      let round = 0;
+      while (visible.length < ATLAS_RESULT_LIMIT) {
+        let added = false;
+        for (const bucket of buckets) {
+          if (round < bucket.length && visible.length < ATLAS_RESULT_LIMIT) {
+            visible.push(bucket[round]);
+            added = true;
+          }
+        }
+        if (!added) break;
+        round++;
+      }
+    }
+
+    return {
+      total,
+      visible,
+      counts: {
+        place: places.length,
+        collection: collectionMatches.length,
+        event: events.length,
+      },
+    };
+  }
+
+  function buildCollectionShareUrl(group) {
+    const anchor = state.pins.find((pin) => Array.isArray(group.pinIds) && group.pinIds.includes(pin.id));
+    const url = new URL(buildMapUrl(anchor?.dimension ?? state.activeDimension, anchor?.x ?? state.camera.x,
+      anchor?.z ?? state.camera.z, state.camera.zoom));
+    url.searchParams.set("collection", group.id);
+    if (state.demoMode) url.searchParams.set("demo", "1");
+    return url.href;
+  }
+
+  function openCollectionView(collectionId) {
+    if (state.demoMode && !collections.length) collections = demoCollections;
+    const group = collections.find((item) => item.id === collectionId);
+    if (!group) {
+      pendingCollections = [];
+      setAtlasViewNotice("Collection unavailable. Showing all places.");
+      return false;
+    }
+    pendingCollections = [collectionId];
+    setAtlasViewNotice("");
+    acceptCollections(collections);
+    setSidebarOpen(true);
+    collectionPanel.open = true;
+    const check = [...collectionList.querySelectorAll("[data-collection-action]")]
+      .find((item) => item.dataset.collectionAction === `${collectionId}-view`);
+    const summary = collectionPanel.querySelector("summary");
+    (check || summary || collectionPanel).focus?.({ preventScroll: false });
+    return true;
+  }
+
   function renderAtlasSearch() {
     if (atlasSearchPanel.classList.contains("hidden")) return;
     const query = normalizeAtlasQuery(atlasSearchInput.value);
-    const matches = query ? getAtlasResults(query) : [];
-    const visible = matches.slice(0, ATLAS_RESULT_LIMIT);
-    const signature = JSON.stringify([query, matches.length, visible.map(({ pin, category, dimension, kind }) =>
-      [pin.id, pin.name, category, dimension, pin.dimension, kind, pin.x, pin.z]
-    )]);
+    const result = query
+      ? getUnifiedAtlasResults(query)
+      : { total: 0, visible: [], counts: { place: 0, collection: 0, event: 0 } };
+    const { total, visible, counts } = result;
+    const signature = JSON.stringify([
+      query,
+      communityMode(),
+      isCommunityAvailable(),
+      total,
+      counts,
+      visible.map((item) => [
+        item.kindKey,
+        item.id,
+        item.title,
+        item.dimensionGroup,
+        item.metadata,
+        item.badgeText || "",
+        item.status || "",
+        item.hasRecap ? 1 : 0,
+        item.pin ? [item.pin.x, item.pin.z, item.pin.dimension] : null,
+      ]),
+    ]);
     if (signature === atlasResultsSignature) return;
     atlasResultsSignature = signature;
     const active = document.activeElement;
-    const focusedId = atlasSearchResults.contains(active) ? active.dataset.atlasId : null;
-    const focusedAction = active?.dataset.atlasAction;
+    const focusedKey = atlasSearchResults.contains(active) ? active.dataset.atlasKey || null : null;
+    const focusedAction = atlasSearchResults.contains(active) ? active.dataset.atlasAction || null : null;
     const buttons = [];
-    const rows = visible.map(({ pin, category, dimension, kind }) => {
-      const row = document.createElement("div");
-      row.className = "atlas-search-result";
-      const metadata = `${kind} · ${category} · ${dimension} · X ${Math.round(pin.x)}, Z ${Math.round(pin.z)}`;
+    const byKind = new Map();
+    for (const item of visible) {
+      if (!byKind.has(item.kindKey)) byKind.set(item.kindKey, []);
+      byKind.get(item.kindKey).push(item);
+    }
 
-      const open = document.createElement("button");
-      open.type = "button";
-      open.className = "atlas-search-result-open";
-      open.dataset.atlasId = String(pin.id);
-      open.dataset.atlasAction = "open";
-      const name = document.createElement("span");
-      name.className = "atlas-search-result-name";
-      name.textContent = pin.name;
-      const meta = document.createElement("span");
-      meta.className = "atlas-search-result-meta";
-      meta.textContent = metadata;
-      open.append(name, meta);
-      open.addEventListener("click", () => {
-        setAtlasSearchOpen(false);
-        if (state.sidebarOpen && window.innerWidth <= 960) setSidebarOpen(false);
-        if (!inCollectionView(pin)) showAllCollections();
-        focusPin(pin.id, true);
-        if (!pinCardEl.classList.contains("hidden")) pinCardCloseBtn.focus({ preventScroll: true });
-      });
+    const groupNodes = [];
+    for (const kindKey of ATLAS_KIND_ORDER) {
+      const items = byKind.get(kindKey);
+      if (!items || !items.length) continue;
+      const groupEl = document.createElement("section");
+      groupEl.className = "atlas-search-group";
+      groupEl.dataset.atlasGroup = kindKey;
+      const kindHeadingId = `atlasSearchGroup-${kindKey}`;
+      groupEl.setAttribute("role", "group");
+      groupEl.setAttribute("aria-labelledby", kindHeadingId);
 
-      const copy = document.createElement("button");
-      copy.type = "button";
-      copy.className = "atlas-search-result-copy";
-      copy.dataset.atlasId = String(pin.id);
-      copy.dataset.atlasAction = "copy";
-      copy.textContent = "Copy link";
-      copy.setAttribute("aria-label", `Copy link to ${pin.name}, ${metadata}`);
-      copy.addEventListener("click", () => {
-        const url = buildMapUrl(pin.dimension, pin.x, pin.z, 1.5);
-        copyTextWithFeedback(url, "Copy place map link:", () => {
-          if (!copy.isConnected || atlasSearchPanel.classList.contains("hidden")) return;
-          copy.textContent = "Copied";
-          atlasSearchStatus.textContent = `Link copied for ${pin.name}.`;
-          setTimeout(() => {
-            if (copy.isConnected) copy.textContent = "Copy link";
-          }, 1400);
-        });
+      const kindTitle = document.createElement("h3");
+      kindTitle.id = kindHeadingId;
+      kindTitle.className = "atlas-search-group-title";
+      kindTitle.textContent = ATLAS_KIND_LABELS[kindKey];
+      groupEl.appendChild(kindTitle);
+
+      const byDim = new Map();
+      for (const item of items) {
+        if (!byDim.has(item.dimensionGroup)) byDim.set(item.dimensionGroup, []);
+        byDim.get(item.dimensionGroup).push(item);
+      }
+      const sortedDims = [...byDim.keys()].sort(compareAtlasDimensionGroups);
+      sortedDims.forEach((dimLabel, dimIndex) => {
+        const dimItems = byDim.get(dimLabel).slice().sort(compareAtlasItems);
+        const dimGroupEl = document.createElement("div");
+        dimGroupEl.className = "atlas-search-dim-group";
+        const dimHeadingId = `atlasSearchDim-${kindKey}-${dimIndex}`;
+        dimGroupEl.setAttribute("role", "group");
+        dimGroupEl.setAttribute("aria-labelledby", dimHeadingId);
+
+        const dimTitle = document.createElement("h4");
+        dimTitle.id = dimHeadingId;
+        dimTitle.className = "atlas-search-dim-title";
+        dimTitle.textContent = dimLabel;
+        dimGroupEl.appendChild(dimTitle);
+
+        for (const item of dimItems) {
+          const row = document.createElement("div");
+          row.className = "atlas-search-result";
+
+          const open = document.createElement("button");
+          open.type = "button";
+          open.className = "atlas-search-result-open";
+          open.dataset.atlasKey = item.key;
+          open.dataset.atlasKind = item.kindKey;
+          open.dataset.atlasId = item.id;
+          open.dataset.atlasAction = "open";
+          if (item.kindKey === "event") {
+            open.setAttribute("aria-label", `${item.title}, ${item.statusLabel}, ${item.metadata}`);
+          } else {
+            open.setAttribute("aria-label", `${item.title}, ${item.metadata}`);
+          }
+
+          const head = document.createElement("span");
+          head.className = "atlas-search-result-head";
+          const name = document.createElement("span");
+          name.className = "atlas-search-result-name";
+          name.textContent = item.title;
+          head.appendChild(name);
+          if (item.badgeText) {
+            const badge = document.createElement("span");
+            badge.className = item.badgeClassName;
+            badge.textContent = item.badgeText;
+            head.appendChild(badge);
+          }
+
+          const meta = document.createElement("span");
+          meta.className = "atlas-search-result-meta";
+          meta.textContent = item.metadata;
+          open.append(head, meta);
+
+          open.addEventListener("click", () => {
+            if (item.kindKey === "place") {
+              setAtlasSearchOpen(false, false);
+              if (state.sidebarOpen && window.innerWidth <= 960) setSidebarOpen(false);
+              if (!inCollectionView(item.pin)) showAllCollections();
+              focusPin(item.pin.id, true);
+              if (!pinCardEl.classList.contains("hidden")) pinCardCloseBtn.focus({ preventScroll: true });
+              return;
+            }
+            if (item.kindKey === "collection") {
+              setAtlasSearchOpen(false, false);
+              openCollectionView(item.id);
+              return;
+            }
+            setAtlasSearchOpen(false, false);
+            if (!getPublishedCommunityEvent(item.id)) {
+              setAtlasViewNotice("Event unavailable.");
+              return;
+            }
+            state.community.focusedEventId = item.id;
+            setCommunityOpen(true, true);
+            const card = [...communityBodyEl.querySelectorAll(".community-event-card")]
+              .find((el) => el.dataset.eventId === item.id);
+            if (card) {
+              card.scrollIntoView({
+                block: "nearest",
+                behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+              });
+              const heading = card.querySelector(".community-event-title");
+              const fallbackBtn = card.querySelector(".community-event-btn");
+              if (heading) {
+                if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+                heading.focus({ preventScroll: true });
+              } else if (fallbackBtn) {
+                fallbackBtn.focus({ preventScroll: true });
+              } else {
+                communityPanelEl.focus({ preventScroll: true });
+              }
+            }
+          });
+
+          const copy = document.createElement("button");
+          copy.type = "button";
+          copy.className = "atlas-search-result-copy";
+          copy.dataset.atlasKey = item.key;
+          copy.dataset.atlasKind = item.kindKey;
+          copy.dataset.atlasId = item.id;
+          copy.dataset.atlasAction = "copy";
+          const copyLabel = item.kindKey === "event" && item.hasRecap ? "Copy recap link" : "Copy link";
+          copy.textContent = copyLabel;
+          copy.setAttribute("aria-label", `${copyLabel} to ${item.title}, ${item.metadata}`);
+          copy.addEventListener("click", () => {
+            const url = item.kindKey === "place"
+              ? buildMapUrl(item.pin.dimension, item.pin.x, item.pin.z, 1.5)
+              : item.kindKey === "collection"
+                ? buildCollectionShareUrl(item.group)
+                : buildEventShareUrl(item.id);
+            const promptTitle = item.kindKey === "place"
+              ? "Copy place map link:"
+              : item.kindKey === "collection"
+                ? "Copy collection link:"
+                : "Copy event link:";
+            const statusText = item.kindKey === "event" && item.hasRecap
+              ? `Recap link copied for ${item.title}.`
+              : `Link copied for ${item.title}.`;
+            copyTextWithFeedback(url, promptTitle, () => {
+              if (!copy.isConnected || atlasSearchPanel.classList.contains("hidden")) return;
+              copy.textContent = "Copied";
+              atlasSearchStatus.textContent = statusText;
+              setTimeout(() => {
+                if (copy.isConnected) copy.textContent = copyLabel;
+              }, 1400);
+            });
+          });
+
+          buttons.push(open, copy);
+          row.append(open, copy);
+          dimGroupEl.appendChild(row);
+        }
+        groupEl.appendChild(dimGroupEl);
       });
-      buttons.push(open, copy);
-      row.append(open, copy);
-      return row;
-    });
-    atlasSearchResults.replaceChildren(...rows);
-    const count = matches.length;
-    atlasSearchStatus.textContent = !query ? "Search by name, category, or dimension."
-      : count === 0 ? "No places match your search."
-        : count > ATLAS_RESULT_LIMIT ? `Showing ${ATLAS_RESULT_LIMIT} of ${count} places. Refine your search to see more.`
-          : `${count} ${count === 1 ? "place" : "places"} found.`;
-    if (focusedId) {
+      groupNodes.push(groupEl);
+    }
+
+    atlasSearchResults.replaceChildren(...groupNodes);
+    atlasSearchStatus.textContent = !query
+      ? "Search places, collections, or events."
+      : total === 0
+        ? "No places, collections, or events match your search."
+        : total > ATLAS_RESULT_LIMIT
+          ? `Showing ${visible.length} of ${total} results. Refine your search to see more.`
+          : `${total} ${total === 1 ? "result" : "results"} found.`;
+    if (focusedKey) {
       const replacement = buttons.find((button) =>
-        button.dataset.atlasId === focusedId && button.dataset.atlasAction === focusedAction);
+        button.dataset.atlasKey === focusedKey && button.dataset.atlasAction === focusedAction);
       (replacement || atlasSearchInput).focus({ preventScroll: true });
     }
   }
@@ -1672,6 +2054,8 @@
     atlasSearchBtn.setAttribute("aria-expanded", String(open));
     if (open) {
       atlasResultsSignature = null;
+      refreshCollections();
+      maybeRefreshCommunity();
       renderAtlasSearch();
       atlasSearchInput.focus();
     } else if (restoreFocus) {
@@ -1795,7 +2179,8 @@
       return;
     }
     if (collectionRequest || Date.now() < collectionRefreshAt) return;
-    if (!pendingCollections.length && state.sidebarTab !== "pins" && !selectedCollections.size) return;
+    if (!pendingCollections.length && state.sidebarTab !== "pins" && !selectedCollections.size
+      && atlasSearchPanel.classList.contains("hidden")) return;
     const request = new AbortController();
     collectionRequest = request;
     collectionRefreshAt = Date.now() + 5000;
@@ -2823,10 +3208,12 @@
         communityBodyEl.replaceChildren();
       }
       communityBtn.setAttribute("aria-expanded", "false");
+      renderAtlasSearch();
       return;
     }
     if (!state.community.open) {
       cancelCommunityExpiry();
+      renderAtlasSearch();
       return;
     }
     walkthrough.classList.toggle("hidden", !state.demoMode);
@@ -3164,6 +3551,7 @@
       if (replacement) replacement.focus({ preventScroll: true });
       else communityCloseBtn.focus({ preventScroll: true });
     }
+    renderAtlasSearch();
   }
 
   function setCommunityOpen(open, restoreFocus = true) {
