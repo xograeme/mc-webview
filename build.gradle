@@ -98,6 +98,12 @@ tasks.register('checkJsonFileStore', JavaExec) {
     mainClass = 'com.mcwebview.JsonFileStoreCheck'
 }
 
+tasks.register('checkEventDuplicate', JavaExec) {
+    dependsOn integrationClasses
+    classpath = sourceSets.integration.runtimeClasspath
+    mainClass = 'com.mcwebview.EventDuplicateCheck'
+}
+
 tasks.register('checkHttpRouter', JavaExec) {
     dependsOn integrationClasses
     classpath = sourceSets.integration.runtimeClasspath
@@ -105,5 +111,5 @@ tasks.register('checkHttpRouter', JavaExec) {
 }
 
 tasks.named('check') {
-    dependsOn checkEventRecaps, checkCommunityRelease, checkCommunityStorage, checkCommunityClear, checkJsonFileStore, checkHttpRouter
+    dependsOn checkEventRecaps, checkEventDuplicate, checkCommunityRelease, checkCommunityStorage, checkCommunityClear, checkJsonFileStore, checkHttpRouter
 }

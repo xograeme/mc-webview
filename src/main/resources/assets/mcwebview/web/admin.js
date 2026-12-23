@@ -543,6 +543,7 @@
   const communityNotifyFeedback = el("communityNotifyFeedback");
   const eventForm = el("eventForm");
   const eventFormHeading = el("eventFormHeading");
+  const eventDuplicateBanner = el("eventDuplicateBanner");
   const eventTitle = el("eventTitle");
   const eventDescription = el("eventDescription");
   const eventStartsAt = el("eventStartsAt");
@@ -650,6 +651,8 @@
   let demoTourProgress = null;
   let eventEditingKey = null;
   let eventEditingId = null;
+  let eventDuplicatingFromId = null;
+  let eventDuplicatingFromTitle = "";
   let eventRouteStopIds = [];
   let eventRouteClues = [];
   let eventStagePreview = new Map();
@@ -1087,6 +1090,30 @@
           enrolledCount: 3,
           completedCount: 2,
         },
+        {
+          id: "demo-event-autumn-hunt",
+          title: "Autumn Clue Hunt",
+          description: "A completed scavenger hunt with a published recap and consenting player names.",
+          startsAt: now - 172800000,
+          endsAt: now - 165600000,
+          targetType: "route",
+          areaPinId: "",
+          routePinIds: ["demo-pin-spawn", "demo-pin-farm", "demo-pin-market"],
+          huntMode: true,
+          sequentialClues: true,
+          clues: [
+            "Begin at the Spawn Plaza fountain where the autumn banners hang.",
+            "Head to the Wheat Farm windmill and inspect the grain barrel.",
+            "Finish at Market Street beneath the lantern arch.",
+          ],
+          publishedAt: now - 259200000,
+          cancelledAt: 0,
+          updatedAt: now - 165600000,
+          recapPublished: true,
+          recapNamesEnabled: true,
+          enrolledCount: 3,
+          completedCount: 2,
+        },
       ],
       areas: [
         { id: "demo-pin-spawn", name: "Spawn Plaza", dimension: "minecraft:overworld", x: 16, z: -24, radius: 64 },
@@ -1269,6 +1296,51 @@
             checkedInCount: 0,
             totalStops: 1,
             checkIns: [],
+          },
+        ],
+      },
+      "demo-event-autumn-hunt": {
+        eventId: "demo-event-autumn-hunt",
+        enrolledCount: 3,
+        completedCount: 2,
+        totalStops: 3,
+        participants: [
+          {
+            playerUuid: "00000000-0000-0000-0000-000000000001",
+            playerName: "Alex",
+            enrolledAt: now - 172000000,
+            completedAt: now - 168000000,
+            checkedInCount: 3,
+            totalStops: 3,
+            checkIns: [
+              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 171000000 },
+              { pinId: "demo-pin-farm", pinName: "Wheat Farm", checkedInAt: now - 169500000 },
+              { pinId: "demo-pin-market", pinName: "Market Street", checkedInAt: now - 168000000 },
+            ],
+          },
+          {
+            playerUuid: "00000000-0000-0000-0000-000000000002",
+            playerName: "Steve",
+            enrolledAt: now - 171500000,
+            completedAt: now - 167000000,
+            checkedInCount: 3,
+            totalStops: 3,
+            checkIns: [
+              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 170500000 },
+              { pinId: "demo-pin-farm", pinName: "Wheat Farm", checkedInAt: now - 168500000 },
+              { pinId: "demo-pin-market", pinName: "Market Street", checkedInAt: now - 167000000 },
+            ],
+          },
+          {
+            playerUuid: "00000000-0000-0000-0000-000000000003",
+            playerName: "Casey",
+            enrolledAt: now - 170000000,
+            completedAt: 0,
+            checkedInCount: 1,
+            totalStops: 3,
+            checkIns: [
+              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 169000000 },
+            ],
           },
         ],
       },
@@ -1492,6 +1564,47 @@
           recapNamesEnabled: false,
         });
       }
+    } else if (action.action === "duplicateEvent") {
+      const source = events.find(item => String(item.id) === String(action.id));
+      if (!source) throw new Error("That map event no longer exists.");
+      if (events.length >= COMMUNITY_EVENT_MAX) {
+        throw new Error(`You can keep up to ${COMMUNITY_EVENT_MAX} map events.`);
+      }
+      const startsAt = Number(action.startsAt);
+      const endsAt = Number(action.endsAt ?? 0);
+      if (!Number.isFinite(startsAt) || startsAt <= 0 || startsAt > COMMUNITY_MAX_EXPIRY_MILLIS) {
+        throw new Error("Enter a valid start date and time.");
+      }
+      if (!Number.isFinite(endsAt) || endsAt < 0 || endsAt > COMMUNITY_MAX_EXPIRY_MILLIS) {
+        throw new Error("Enter a valid end date and time, or leave it blank.");
+      }
+      if (endsAt !== 0 && endsAt <= startsAt) {
+        throw new Error("End time must be after the start time.");
+      }
+      const targetType = source.targetType === "route" ? "route" : "area";
+      const huntMode = targetType === "route" && Boolean(source.huntMode);
+      events.push({
+        id: "demo-event-" + now + "-" + Math.random().toString(36).slice(2, 7),
+        title: source.title || "",
+        description: source.description || "",
+        startsAt: Math.trunc(startsAt),
+        endsAt: Math.trunc(endsAt),
+        targetType,
+        areaPinId: targetType === "area" ? String(source.areaPinId || "") : "",
+        routePinIds: targetType === "route" && Array.isArray(source.routePinIds)
+          ? source.routePinIds.map(id => String(id))
+          : [],
+        huntMode,
+        sequentialClues: huntMode ? source.sequentialClues !== false : true,
+        clues: huntMode && Array.isArray(source.clues) ? source.clues.map(clue => String(clue ?? "")) : [],
+        publishedAt: 0,
+        cancelledAt: 0,
+        updatedAt: now,
+        recapPublished: false,
+        recapNamesEnabled: false,
+        enrolledCount: 0,
+        completedCount: 0,
+      });
     } else if (action.action === "setRecap") {
       const record = events.find(item => String(item.id) === String(action.id));
       if (!record) throw new Error("That map event no longer exists.");
@@ -1510,6 +1623,9 @@
     } else if (action.action === "publishEvent") {
       const record = events.find(item => String(item.id) === String(action.id));
       if (!record) throw new Error("That map event no longer exists.");
+      if (eventDestinationHasIssue(computeEventDestination(record, data))) {
+        throw new Error("Fix missing places before publishing this event.");
+      }
       record.publishedAt = record.publishedAt > 0 ? record.publishedAt : now;
       record.cancelledAt = 0;
       record.updatedAt = now;
@@ -2404,7 +2520,7 @@
       row.dataset.missing = String(missing);
       const label = document.createElement("span");
       if (missing) {
-        label.textContent = `${index + 1}. Missing pin (${key})`;
+        label.textContent = `${index + 1}. Missing pin (${key}) — replace or remove before saving`;
         label.style.color = "#fbbf24";
       } else {
         label.textContent = `${index + 1}. ${stopName} · ${formatDimName(place.dimension)} · X ${place.x}, Z ${place.z}`;
@@ -2474,11 +2590,37 @@
   function syncEventFormControls() {
     const loaded = Boolean(communityData);
     const editing = eventEditingKey !== null;
-    eventFormHeading.textContent = editing ? "Edit map event" : "New map event";
-    eventSaveBtn.textContent = editing ? "Save changes" : "Save draft";
-    eventSaveBtn.setAttribute("aria-label", editing ? "Save changes to map event" : "Save draft map event");
-    eventCancelEditBtn.classList.toggle("hidden", !editing);
-    eventCancelEditBtn.setAttribute("aria-label", "Cancel editing map event");
+    const duplicating = !editing && eventDuplicatingFromId !== null;
+    eventFormHeading.textContent = editing
+      ? "Edit map event"
+      : duplicating
+        ? "Duplicate event as draft"
+        : "New map event";
+    eventSaveBtn.textContent = editing
+      ? "Save changes"
+      : duplicating
+        ? "Save duplicated draft"
+        : "Save draft";
+    eventSaveBtn.setAttribute(
+      "aria-label",
+      editing
+        ? "Save changes to map event"
+        : duplicating
+          ? "Save duplicated event as draft"
+          : "Save draft map event"
+    );
+    eventCancelEditBtn.classList.toggle("hidden", !editing && !duplicating);
+    eventCancelEditBtn.textContent = duplicating ? "Cancel duplicate" : "Cancel edit";
+    eventCancelEditBtn.setAttribute(
+      "aria-label",
+      duplicating ? "Cancel duplicating map event" : "Cancel editing map event"
+    );
+    if (eventDuplicateBanner) {
+      eventDuplicateBanner.hidden = !duplicating;
+      eventDuplicateBanner.textContent = duplicating
+        ? `Duplicating "${eventDuplicatingFromTitle}" as a new draft. Enter a new start time — the original event, link, and recap stay unchanged.`
+        : "";
+    }
     eventSaveBtn.disabled = !loaded || communityBusy;
     eventCancelEditBtn.disabled = communityBusy;
     const targetType = eventTargetType.value === "route" ? "route" : "area";
@@ -2499,6 +2641,8 @@
     const { clearFeedback = true } = options;
     eventEditingKey = null;
     eventEditingId = null;
+    eventDuplicatingFromId = null;
+    eventDuplicatingFromTitle = "";
     eventRouteStopIds = [];
     eventRouteClues = [];
     eventHuntMode.checked = false;
@@ -2521,6 +2665,8 @@
     if (!record || communityBusy || !communityData) return;
     eventEditingKey = String(record.id);
     eventEditingId = record.id;
+    eventDuplicatingFromId = null;
+    eventDuplicatingFromTitle = "";
     eventTitle.value = record.title || "";
     eventDescription.value = record.description || "";
     eventStartsAt.value = toLocalDateTimeValue(record.startsAt);
@@ -2540,6 +2686,58 @@
     setCommunityFeedback(eventFormFeedback, "", false);
     syncEventFormControls();
     eventTitle.focus();
+  }
+
+  function startEventDuplicate(record) {
+    if (!record || communityBusy || !communityData) return;
+    eventEditingKey = null;
+    eventEditingId = null;
+    eventDuplicatingFromId = record.id;
+    eventDuplicatingFromTitle = (record.title || "").trim() || "Untitled event";
+    eventTitle.value = record.title || "";
+    eventDescription.value = record.description || "";
+    eventStartsAt.value = "";
+    eventEndsAt.value = "";
+    eventTargetType.value = record.targetType === "route" ? "route" : "area";
+    eventRouteStopIds = Array.isArray(record.routePinIds) ? record.routePinIds.map(id => String(id)) : [];
+    const storedClues = Array.isArray(record.clues) ? record.clues : [];
+    eventRouteClues = eventRouteStopIds.map((_, index) =>
+      typeof storedClues[index] === "string" ? storedClues[index].slice(0, COMMUNITY_EVENT_CLUE_MAX) : "");
+    eventHuntMode.checked = eventTargetType.value === "route" && Boolean(record.huntMode);
+    eventSequentialClues.checked = record.sequentialClues !== false;
+    for (const input of [eventTitle, eventDescription, eventStartsAt, eventEndsAt, eventAreaPinId, eventTargetType, eventRoutePlace]) {
+      input.removeAttribute("aria-invalid");
+    }
+    syncEventPickers(communityData, { areaPinId: record.areaPinId || "", placePinId: "" });
+    renderEventRouteStops();
+    let missingWarning = "";
+    if (eventTargetType.value === "area") {
+      const areaId = String(record.areaPinId || "");
+      const hasArea = Boolean(areaId) && (communityData.areas || []).some(item => String(item.id) === areaId && Number(item.radius) > 0);
+      if (!hasArea) {
+        missingWarning = "Original map area is missing or has no radius. Choose a valid area before saving.";
+        eventAreaPinId.setAttribute("aria-invalid", "true");
+      }
+    } else {
+      const validPlaces = new Set((communityData.places || []).map(item => String(item.id)));
+      const missingCount = eventRouteStopIds.filter(id => !validPlaces.has(String(id))).length;
+      if (missingCount > 0) {
+        missingWarning = `${missingCount} missing place${missingCount === 1 ? "" : "s"} flagged below. Replace or remove missing stops before saving.`;
+        eventRoutePlace.setAttribute("aria-invalid", "true");
+      }
+    }
+    setCommunityFeedback(eventFormFeedback, missingWarning, Boolean(missingWarning));
+    syncEventFormControls();
+    if (typeof eventForm.scrollIntoView === "function") {
+      const reduceMotion = typeof window.matchMedia === "function"
+        && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      eventForm.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "nearest" });
+    }
+    try {
+      eventStartsAt.focus({ preventScroll: true });
+    } catch {
+      eventStartsAt.focus();
+    }
   }
 
   function setEventProgressCache(key, entry) {
@@ -2953,6 +3151,12 @@
       }
 
       detail.append(heading, timeEl, destinationEl);
+      if ((status === "draft" || status === "cancelled") && eventDestinationHasIssue(destination)) {
+        const warningEl = document.createElement("span");
+        warningEl.className = "event-missing-warning";
+        warningEl.textContent = "Fix missing places before publishing.";
+        detail.append(warningEl);
+      }
       if (hunt) {
         const modeEl = document.createElement("span");
         modeEl.className = "ms-hunt-mode-note";
@@ -3016,6 +3220,7 @@
         if (progressBtn) progressBtn.setAttribute("aria-expanded", String(open));
       }
       addAction("copy", item.recapPublished ? "Copy recap link" : "Copy link", "action-btn", `Copy link for event ${displayTitle}`);
+      addAction("duplicate", "Duplicate as draft", "action-btn", `Duplicate event ${displayTitle} as draft`);
       const confirming = eventDeleteConfirmKey === key;
       addAction("delete", confirming ? "Confirm delete" : "Delete", confirming ? "action-btn danger confirming" : "action-btn danger",
         confirming ? `Confirm delete event ${displayTitle}` : `Delete event ${displayTitle}`);
@@ -3360,6 +3565,8 @@
     eventListSignature = "";
     eventEditingKey = null;
     eventEditingId = null;
+    eventDuplicatingFromId = null;
+    eventDuplicatingFromTitle = "";
     eventRouteStopIds = [];
     eventRouteClues = [];
     eventStagePreview = new Map();
@@ -3778,7 +3985,12 @@
     if (targetType === "area") action.areaPinId = areaPinId;
     else action.routePinIds = routePinIds;
     if (editing) action.id = eventEditingId;
-    const success = editing ? "Map event updated." : "Event draft saved.";
+    const duplicating = !editing && eventDuplicatingFromId !== null;
+    const success = editing
+      ? "Map event updated."
+      : duplicating
+        ? "Duplicated event saved as a new draft."
+        : "Event draft saved.";
     const ok = await performCommunityAction(action, success, eventFormFeedback);
     if (ok) resetEventForm({ clearFeedback: false });
   });
@@ -3944,6 +4156,14 @@
       startEventEdit(record);
       return;
     }
+    if (action === "duplicate") {
+      const hadDeleteConfirm = eventDeleteConfirmKey !== null;
+      clearEventDeleteConfirm();
+      if (hadDeleteConfirm && communityData) renderCommunityEvents(communityData);
+      setCommunityFeedback(eventListFeedback, "", false);
+      startEventDuplicate(record);
+      return;
+    }
     if (action === "delete") {
       if (eventDeleteConfirmKey !== key) {
         clearEventDeleteConfirm();
@@ -3980,12 +4200,20 @@
         eventListFeedback
       );
     } else if (action === "publish") {
+      if (eventDestinationHasIssue(resolveEventDestination(record, communityData))) {
+        setCommunityFeedback(eventListFeedback, "Fix missing places before publishing this event.", true);
+        return;
+      }
       await performCommunityAction(
         { action: "publishEvent", id: record.id },
         "Event published.",
         eventListFeedback
       );
     } else if (action === "reopen") {
+      if (eventDestinationHasIssue(resolveEventDestination(record, communityData))) {
+        setCommunityFeedback(eventListFeedback, "Fix missing places before publishing this event.", true);
+        return;
+      }
       await performCommunityAction(
         { action: "publishEvent", id: record.id },
         "Event reopened.",

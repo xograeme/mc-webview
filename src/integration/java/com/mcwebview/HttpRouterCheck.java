@@ -222,6 +222,70 @@ public final class HttpRouterCheck {
                 "GET", "/api/admin/tour-progress", null, adminHeaders(), null));
             expectStatus(missingTourParam, 400, "GET tour-progress missing param");
 
+            // d2) Event duplication and missing-place publish guard via /api/admin/community.
+            HttpRouter.Response routeStop1 = router.handle(request(
+                "POST", "/api/pins", null, Map.of(),
+                "{\"name\":\"Stop One\",\"category\":\"poi\",\"dimension\":\"minecraft:overworld\","
+                    + "\"x\":1,\"y\":64,\"z\":1}"));
+            expectStatus(routeStop1, 201, "POST stop 1");
+            String stop1Id = jsonObject(routeStop1, "POST stop 1").get("id").getAsString();
+
+            HttpRouter.Response routeStop2 = router.handle(request(
+                "POST", "/api/pins", null, Map.of(),
+                "{\"name\":\"Stop Two\",\"category\":\"poi\",\"dimension\":\"minecraft:overworld\","
+                    + "\"x\":20,\"y\":64,\"z\":20}"));
+            expectStatus(routeStop2, 201, "POST stop 2");
+            String stop2Id = jsonObject(routeStop2, "POST stop 2").get("id").getAsString();
+
+            long routerEventStart = System.currentTimeMillis() + 3_600_000L;
+            HttpRouter.Response savedRouteEvent = router.handle(request(
+                "POST", "/api/admin/community", null, adminHeaders(),
+                "{\"action\":\"saveEvent\",\"title\":\"Router Route\",\"targetType\":\"route\","
+                    + "\"routePinIds\":[\"" + stop1Id + "\",\"" + stop2Id + "\"],"
+                    + "\"startsAt\":" + routerEventStart + "}"));
+            expectStatus(savedRouteEvent, 200, "POST saveEvent route");
+            String sourceEventId = jsonObject(savedRouteEvent, "POST saveEvent route")
+                .getAsJsonArray("events").get(0).getAsJsonObject().get("id").getAsString();
+
+            HttpRouter.Response dupMissingStart = router.handle(request(
+                "POST", "/api/admin/community", null, adminHeaders(),
+                "{\"action\":\"duplicateEvent\",\"id\":\"" + sourceEventId + "\"}"));
+            expectStatus(dupMissingStart, 400, "POST duplicateEvent missing startsAt");
+
+            long dupStart = routerEventStart + 86_400_000L;
+            HttpRouter.Response duplicated = router.handle(request(
+                "POST", "/api/admin/community", null, adminHeaders(),
+                "{\"action\":\"duplicateEvent\",\"id\":\"" + sourceEventId + "\",\"startsAt\":" + dupStart + "}"));
+            expectStatus(duplicated, 200, "POST duplicateEvent valid");
+            JsonArray dupEvents = jsonObject(duplicated, "POST duplicateEvent valid").getAsJsonArray("events");
+            check(dupEvents.size() == 2, "POST duplicateEvent: expected 2 events");
+            String dupEventId = null;
+            for (JsonElement entry : dupEvents) {
+                JsonObject ev = entry.getAsJsonObject();
+                String evId = ev.get("id").getAsString();
+                if (!evId.equals(sourceEventId)) {
+                    dupEventId = evId;
+                    check("draft".equals(ev.get("status").getAsString()),
+                        "POST duplicateEvent: expected draft status");
+                }
+            }
+            check(dupEventId != null, "POST duplicateEvent: expected new event id");
+
+            expectStatus(router.handle(request("DELETE", "/api/pins", queryId(stop2Id), Map.of(), null)),
+                200, "DELETE stop 2");
+            HttpRouter.Response publishMissingStop = router.handle(request(
+                "POST", "/api/admin/community", null, adminHeaders(),
+                "{\"action\":\"publishEvent\",\"id\":\"" + dupEventId + "\"}"));
+            expectStatus(publishMissingStop, 400, "POST publishEvent with deleted stop");
+            expectStatus(router.handle(request("DELETE", "/api/pins", queryId(stop1Id), Map.of(), null)),
+                200, "DELETE stop 1 cleanup");
+            expectStatus(router.handle(request(
+                "POST", "/api/admin/community", null, adminHeaders(),
+                "{\"action\":\"deleteEvent\",\"id\":\"" + dupEventId + "\"}")), 200, "cleanup dup event");
+            expectStatus(router.handle(request(
+                "POST", "/api/admin/community", null, adminHeaders(),
+                "{\"action\":\"deleteEvent\",\"id\":\"" + sourceEventId + "\"}")), 200, "cleanup source event");
+
             // e) Pin, collection, and portal-pair routes.
             HttpRouter.Response createdPin = router.handle(request(
                 "POST", "/api/pins", null, Map.of(),

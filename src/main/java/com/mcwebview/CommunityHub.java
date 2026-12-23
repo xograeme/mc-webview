@@ -807,6 +807,46 @@ public final class CommunityHub {
                     }
                     return commitEvents(state, id, next);
                 }
+                case "duplicateEvent": {
+                    String id = requireId(body);
+                    List<MapEvent> next = new ArrayList<>(state.events());
+                    int index = indexOfEvent(next, id);
+                    if (index < 0) {
+                        throw new IllegalArgumentException("Event not found: " + id);
+                    }
+                    if (next.size() >= MAX_EVENTS) {
+                        throw new IllegalArgumentException(
+                            "Maximum of " + MAX_EVENTS + " events reached"
+                        );
+                    }
+                    MapEvent source = next.get(index);
+                    long startsAt = requirePositiveEpochMillis(body, "startsAt");
+                    long endsAt = requireOptionalEpochMillis(body, "endsAt");
+                    if (endsAt != 0 && endsAt <= startsAt) {
+                        throw new IllegalArgumentException("Field 'endsAt' must be 0 or after startsAt");
+                    }
+                    String title = (body.has("title") && !body.get("title").isJsonNull())
+                        ? validateEventTitle(requireString(body, "title"))
+                        : source.title();
+                    long now = System.currentTimeMillis();
+                    next.add(new MapEvent(
+                        UUID.randomUUID().toString(),
+                        title,
+                        source.description(),
+                        startsAt,
+                        endsAt,
+                        source.targetType(),
+                        source.areaPinId(),
+                        source.routePinIds() == null ? List.of() : List.copyOf(source.routePinIds()),
+                        0,
+                        0,
+                        now,
+                        source.huntMode(),
+                        source.sequentialClues(),
+                        source.clues() == null ? List.of() : List.copyOf(source.clues())
+                    ));
+                    return commitEvents(state, null, next);
+                }
                 case "publishEvent": {
                     String id = requireId(body);
                     List<MapEvent> next = new ArrayList<>(state.events());
@@ -815,6 +855,33 @@ public final class CommunityHub {
                         throw new IllegalArgumentException("Event not found: " + id);
                     }
                     MapEvent existing = next.get(index);
+                    Map<String, PinInfo> pinIndex = indexPins(safePins);
+                    if ("area".equals(existing.targetType())) {
+                        PinInfo areaPin = existing.areaPinId() == null ? null : pinIndex.get(existing.areaPinId());
+                        if (areaPin == null || areaPin.radius() <= 0) {
+                            throw new IllegalArgumentException(
+                                "Cannot publish event: the selected map area is missing or has no radius."
+                            );
+                        }
+                    } else if ("route".equals(existing.targetType())) {
+                        List<String> routeIds = existing.routePinIds() == null ? List.of() : existing.routePinIds();
+                        int missing = 0;
+                        for (String pinId : routeIds) {
+                            if (pinId == null || !pinIndex.containsKey(pinId)) {
+                                missing++;
+                            }
+                        }
+                        if (missing > 0) {
+                            throw new IllegalArgumentException(
+                                "Cannot publish event: fix " + missing + " missing place" + (missing == 1 ? "" : "s") + " before publishing."
+                            );
+                        }
+                        if (routeIds.size() < MIN_ROUTE_STOPS) {
+                            throw new IllegalArgumentException(
+                                "Cannot publish event: add at least " + MIN_ROUTE_STOPS + " valid route stops before publishing."
+                            );
+                        }
+                    }
                     long now = System.currentTimeMillis();
                     long publishedAt = existing.publishedAt() > 0 ? existing.publishedAt() : now;
                     next.set(index, new MapEvent(
