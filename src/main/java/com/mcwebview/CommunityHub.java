@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -481,6 +482,9 @@ public final class CommunityHub {
         DiscordWebhookBridge sender = bridge;
         notifications.addProperty("configured", sender != null && sender.isConfigured());
         notifications.addProperty("preview", sampleMessage());
+        notifications.add("delivery", sender != null
+            ? sender.eventDeliveryStatusJson()
+            : EventDeliveryTracker.emptyJson(DiscordWebhookBridge.MAX_QUEUE_CAPACITY));
         result.add("notifications", notifications);
 
         List<Announcement> sorted = new ArrayList<>(state.announcements());
@@ -581,7 +585,7 @@ public final class CommunityHub {
                         state.featuredCollectionIds(), state.events(), settings));
                 }
                 case "testNotifications": {
-                    if (bridge == null || !bridge.sendEventNotice(sampleMessage(), () -> true)) {
+                    if (bridge == null || !bridge.sendEventNotice("test", "Test notification", sampleMessage(), () -> true)) {
                         throw new IllegalArgumentException("Check the Discord webhook configuration or try again later.");
                     }
                     return adminJson();
@@ -1101,7 +1105,8 @@ public final class CommunityHub {
         String link = bridge.eventLink(event.id());
         String message = notice.label + " · " + event.title() + " · <t:" + event.startsAt() / 1000 + ":F>"
             + (link.isEmpty() ? "" : "\n" + link);
-        return bridge.sendEventNotice(message, () -> {
+        String kind = notice.name().toLowerCase(Locale.ROOT);
+        return bridge.sendEventNotice(kind, event.title(), message, () -> {
             synchronized (lock) {
                 MapEvent latest = findEventById(event.id());
                 return current.enabled() && notice.enabled(current.notifications()) && latest != null

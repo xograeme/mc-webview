@@ -68,6 +68,12 @@ tasks.register('checkEventNotifications', JavaExec) {
     mainClass = 'com.mcwebview.EventNotificationsCheck'
 }
 
+tasks.register('checkEventDeliveryStatus', JavaExec) {
+    dependsOn integrationClasses
+    classpath = sourceSets.integration.runtimeClasspath
+    mainClass = 'com.mcwebview.EventDeliveryStatusCheck'
+}
+
 tasks.register('checkEventRecaps', JavaExec) {
     dependsOn integrationClasses
     classpath = sourceSets.integration.runtimeClasspath
@@ -117,5 +123,5 @@ tasks.register('checkHttpRouter', JavaExec) {
 }
 
 tasks.named('check') {
-    dependsOn checkEventRecaps, checkEventDuplicate, checkEventCalendar, checkCommunityRelease, checkCommunityStorage, checkCommunityClear, checkJsonFileStore, checkHttpRouter
+    dependsOn checkEventRecaps, checkEventDuplicate, checkEventCalendar, checkCommunityRelease, checkCommunityStorage, checkCommunityClear, checkJsonFileStore, checkHttpRouter, checkEventDeliveryStatus
 }

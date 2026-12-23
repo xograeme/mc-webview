@@ -541,6 +541,10 @@
   const communityNotifyPreview = el("communityNotifyPreview");
   const communityNotifyTest = el("communityNotifyTest");
   const communityNotifyFeedback = el("communityNotifyFeedback");
+  const communityDeliverySection = el("communityDeliverySection");
+  const communityDeliveryQueue = el("communityDeliveryQueue");
+  const communityDeliveryCounts = el("communityDeliveryCounts");
+  const communityDeliveryList = el("communityDeliveryList");
   const eventForm = el("eventForm");
   const eventFormHeading = el("eventFormHeading");
   const eventDuplicateBanner = el("eventDuplicateBanner");
@@ -627,6 +631,31 @@
     unavailable: "Unavailable",
   };
   const STORAGE_LIMIT_DEFAULTS = { community: 1048576, progress: 2097152 };
+  const DELIVERY_STATUSES = ["queued", "accepted", "rejected", "suppressed", "unknown"];
+  const DELIVERY_STATUS_SET = new Set(DELIVERY_STATUSES);
+  const DELIVERY_STATUS_LABELS = {
+    queued: "Queued",
+    accepted: "Accepted",
+    rejected: "Rejected",
+    suppressed: "Suppressed",
+    unknown: "Unknown (unconfirmed)",
+  };
+  const DELIVERY_COUNT_LABELS = {
+    queued: "Queued",
+    accepted: "Accepted",
+    rejected: "Rejected",
+    suppressed: "Suppressed",
+    unknown: "Unknown",
+  };
+  const DELIVERY_KIND_LABELS = {
+    publish: "Announcement",
+    reschedule: "Reschedule",
+    cancel: "Cancellation",
+    remind: "Reminder",
+    test: "Test",
+  };
+  const DELIVERY_RECENT_MAX = 24;
+  const DELIVERY_QUEUE_CAPACITY_DEFAULT = 64;
 
   let communityRequest = null;
   let communityLastRefresh = 0;
@@ -795,6 +824,79 @@
     };
   }
 
+  function normalizeDeliveryStatus(raw) {
+    const toText = value => typeof value === "string" ? value : String(value ?? "");
+    const toCount = value => {
+      const number = Number(value);
+      return Number.isFinite(number) && number > 0 ? Math.trunc(number) : 0;
+    };
+    const toTime = value => {
+      const number = Number(value);
+      return Number.isFinite(number) && number > 0 ? number : 0;
+    };
+    const toOptionalInt = value => {
+      if (value === null || value === undefined || value === "") return null;
+      const number = Number(value);
+      return Number.isFinite(number) ? Math.trunc(number) : null;
+    };
+    const source = raw && typeof raw === "object" ? raw : {};
+    const queueCapacity = toCount(source.queueCapacity) || DELIVERY_QUEUE_CAPACITY_DEFAULT;
+    const queueDepth = toCount(source.queueDepth);
+    const queueFull = Boolean(source.queueFull) || queueDepth >= queueCapacity;
+    const rawCounts = source.counts && typeof source.counts === "object" ? source.counts : {};
+    const counts = {
+      queued: toCount(rawCounts.queued),
+      accepted: toCount(rawCounts.accepted),
+      rejected: toCount(rawCounts.rejected),
+      suppressed: toCount(rawCounts.suppressed),
+      unknown: toCount(rawCounts.unknown),
+    };
+    const recent = Array.isArray(source.recent) ? source.recent
+      .filter(item => item && typeof item === "object")
+      .slice(0, DELIVERY_RECENT_MAX)
+      .map(item => {
+        const rawStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
+        const status = DELIVERY_STATUS_SET.has(rawStatus) ? rawStatus : "unknown";
+        const httpStatus = toOptionalInt(item.httpStatus);
+        const retryAfterSec = toOptionalInt(item.retryAfterSec);
+        return {
+          id: toText(item.id),
+          kind: toText(item.kind).trim().toLowerCase(),
+          label: toText(item.label).trim(),
+          status,
+          reason: toText(item.reason).trim(),
+          httpStatus: httpStatus !== null && httpStatus >= 100 && httpStatus <= 599 ? httpStatus : null,
+          retryAfterSec: retryAfterSec !== null && retryAfterSec >= 0 ? retryAfterSec : null,
+          attempts: toCount(item.attempts),
+          createdAt: toTime(item.createdAt),
+          updatedAt: toTime(item.updatedAt),
+        };
+      }) : [];
+    return {
+      queueDepth,
+      queueCapacity,
+      queueFull,
+      counts,
+      recent,
+    };
+  }
+
+  function formatDeliveryTimestamp(ms) {
+    if (!(ms > 0)) return "unknown";
+    const deltaMs = Date.now() - ms;
+    if (deltaMs >= 0 && deltaMs < 60000) {
+      const sec = Math.max(1, Math.floor(deltaMs / 1000));
+      return deltaMs < 5000 ? "just now" : `${sec}s ago`;
+    }
+    if (deltaMs >= 60000 && deltaMs < 3600000) {
+      return `${Math.floor(deltaMs / 60000)}m ago`;
+    }
+    if (deltaMs >= 3600000 && deltaMs < 86400000) {
+      return `${Math.floor(deltaMs / 3600000)}h ago`;
+    }
+    return formatCommunityTime(ms);
+  }
+
   function normalizeCommunityData(raw) {
     const toTime = value => {
       const number = Number(value);
@@ -887,6 +989,7 @@
       cancellations: Boolean(notificationsRaw.cancellations),
       configured: Boolean(notificationsRaw.configured),
       preview: toText(notificationsRaw.preview),
+      delivery: normalizeDeliveryStatus(notificationsRaw.delivery),
     };
     return {
       enabled: Boolean(raw?.enabled),
@@ -984,6 +1087,80 @@
         cancellations: false,
         configured: true,
         preview: DEMO_NOTIFY_PREVIEW,
+        delivery: {
+          queueDepth: 1,
+          queueCapacity: DELIVERY_QUEUE_CAPACITY_DEFAULT,
+          queueFull: false,
+          counts: {
+            queued: 1,
+            accepted: 1,
+            rejected: 1,
+            suppressed: 1,
+            unknown: 1,
+          },
+          recent: [
+            {
+              id: "demo-del-1",
+              kind: "remind",
+              label: "Lantern Walk",
+              status: "queued",
+              reason: "Waiting for webhook worker",
+              httpStatus: null,
+              retryAfterSec: null,
+              attempts: 0,
+              createdAt: now - 15000,
+              updatedAt: now - 15000,
+            },
+            {
+              id: "demo-del-2",
+              kind: "publish",
+              label: "Weekend Build Jam",
+              status: "accepted",
+              reason: "Accepted by Discord",
+              httpStatus: 204,
+              retryAfterSec: null,
+              attempts: 1,
+              createdAt: now - 420000,
+              updatedAt: now - 418000,
+            },
+            {
+              id: "demo-del-3",
+              kind: "reschedule",
+              label: "Scavenger Hunt: Hidden Stash",
+              status: "rejected",
+              reason: "Rate limited by Discord (retry delay exceeds wait cap)",
+              httpStatus: 429,
+              retryAfterSec: 45,
+              attempts: 2,
+              createdAt: now - 1200000,
+              updatedAt: now - 1190000,
+            },
+            {
+              id: "demo-del-4",
+              kind: "remind",
+              label: "Nether Roof Cleanup",
+              status: "suppressed",
+              reason: "Skipped because the event was cancelled",
+              httpStatus: null,
+              retryAfterSec: null,
+              attempts: 0,
+              createdAt: now - 2400000,
+              updatedAt: now - 2400000,
+            },
+            {
+              id: "demo-del-5",
+              kind: "cancel",
+              label: "Bridge Contest",
+              status: "unknown",
+              reason: "Request timed out after send started — outcome unconfirmed",
+              httpStatus: null,
+              retryAfterSec: null,
+              attempts: 1,
+              createdAt: now - 5400000,
+              updatedAt: now - 5385000,
+            },
+          ],
+        },
       },
       announcements: [
         {
@@ -1386,6 +1563,7 @@
         cancellations: false,
         configured: true,
         preview: DEMO_NOTIFY_PREVIEW,
+        delivery: normalizeDeliveryStatus(null),
       });
       notifications.announcements = action.announcements;
       notifications.reminders = action.reminders;
@@ -1395,6 +1573,28 @@
       if (!data.notifications?.configured) {
         throw new Error("Discord webhook is not configured. Cannot queue a test notification.");
       }
+      const notifications = data.notifications;
+      const delivery = notifications.delivery || (notifications.delivery = normalizeDeliveryStatus(null));
+      if (!delivery.counts || typeof delivery.counts !== "object") {
+        delivery.counts = { queued: 0, accepted: 0, rejected: 0, suppressed: 0, unknown: 0 };
+      }
+      if (!Array.isArray(delivery.recent)) delivery.recent = [];
+      delivery.recent.unshift({
+        id: "demo-del-test-" + now,
+        kind: "test",
+        label: "Demo test notice",
+        status: "accepted",
+        reason: "Simulated offline (no Discord message sent)",
+        httpStatus: 204,
+        retryAfterSec: null,
+        attempts: 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+      if (delivery.recent.length > DELIVERY_RECENT_MAX) {
+        delivery.recent.length = DELIVERY_RECENT_MAX;
+      }
+      delivery.counts.accepted = (Number(delivery.counts.accepted) || 0) + 1;
     } else if (action.action === "setFeatured") {
       if (!Array.isArray(action.collectionIds) || action.collectionIds.length > COMMUNITY_MAX_FEATURED) {
         throw new Error(`Choose up to ${COMMUNITY_MAX_FEATURED} featured collections.`);
@@ -2146,6 +2346,107 @@
       : "Loading preview…";
     communityNotifyTest.disabled = busy || !configured;
     communityNotifyTest.title = configured ? "" : "Discord webhook is not configured.";
+    renderCommunityDelivery(loaded ? notifications.delivery : null);
+  }
+
+  function renderCommunityDelivery(rawDelivery) {
+    if (!communityDeliveryQueue || !communityDeliveryCounts || !communityDeliveryList) return;
+    if (!rawDelivery) {
+      communityDeliveryQueue.textContent = "Queue — / —";
+      communityDeliveryQueue.classList.remove("queue-full");
+      communityDeliveryCounts.replaceChildren();
+      const loading = document.createElement("li");
+      loading.className = "meta-subtle";
+      loading.textContent = "Loading delivery status…";
+      communityDeliveryList.replaceChildren(loading);
+      return;
+    }
+    const delivery = normalizeDeliveryStatus(rawDelivery);
+    const isFull = delivery.queueFull || delivery.queueDepth >= delivery.queueCapacity;
+    communityDeliveryQueue.textContent = isFull
+      ? `Queue full · ${delivery.queueDepth} / ${delivery.queueCapacity}`
+      : `Queue ${delivery.queueDepth} / ${delivery.queueCapacity}`;
+    communityDeliveryQueue.classList.toggle("queue-full", isFull);
+
+    const chips = DELIVERY_STATUSES.map(status => {
+      const chip = document.createElement("span");
+      chip.className = `notify-delivery-chip delivery-status-${status}`;
+      chip.textContent = `${DELIVERY_COUNT_LABELS[status]} ${delivery.counts[status] ?? 0}`;
+      if (status === "unknown") {
+        chip.title = "Interrupted or timed out — never treated as confirmed.";
+      }
+      return chip;
+    });
+    communityDeliveryCounts.replaceChildren(...chips);
+
+    if (delivery.recent.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "meta-subtle";
+      empty.textContent = "No event notices recorded since server start.";
+      communityDeliveryList.replaceChildren(empty);
+      return;
+    }
+
+    const items = delivery.recent.slice(0, DELIVERY_RECENT_MAX).map(entry => {
+      const li = document.createElement("li");
+      li.className = "notify-delivery-item";
+      li.dataset.deliveryStatus = entry.status;
+
+      const row = document.createElement("div");
+      row.className = "notify-delivery-row";
+
+      const titleWrap = document.createElement("span");
+      const kindEl = document.createElement("strong");
+      kindEl.textContent = DELIVERY_KIND_LABELS[entry.kind] || "Notice";
+      titleWrap.append(kindEl);
+      if (entry.label) {
+        const labelEl = document.createElement("span");
+        labelEl.textContent = ` · ${entry.label}`;
+        titleWrap.append(labelEl);
+      }
+
+      const badge = document.createElement("span");
+      badge.className = `version-badge delivery-status-${entry.status}`;
+      badge.textContent = DELIVERY_STATUS_LABELS[entry.status] || "Unknown (unconfirmed)";
+      if (entry.status === "unknown") {
+        badge.title = "Interrupted or timed out — outcome could not be confirmed by Discord.";
+      }
+
+      row.append(titleWrap, badge);
+      li.append(row);
+
+      const metaParts = [];
+      if (entry.reason) metaParts.push(entry.reason);
+      else if (entry.status === "unknown") metaParts.push("Delivery interrupted or timed out — outcome unconfirmed");
+      if (entry.httpStatus !== null) metaParts.push(`HTTP ${entry.httpStatus}`);
+      if (entry.retryAfterSec !== null && entry.retryAfterSec > 0) metaParts.push(`Retry after ${entry.retryAfterSec}s`);
+      if (entry.attempts > 0) metaParts.push(`${entry.attempts} ${entry.attempts === 1 ? "attempt" : "attempts"}`);
+
+      const ts = entry.updatedAt || entry.createdAt;
+      if (metaParts.length > 0 || ts > 0) {
+        const meta = document.createElement("div");
+        meta.className = "notify-delivery-meta";
+        if (metaParts.length > 0) meta.append(metaParts.join(" · "));
+        if (ts > 0) {
+          if (metaParts.length > 0) meta.append(" · ");
+          const timeEl = document.createElement("span");
+          timeEl.textContent = formatDeliveryTimestamp(ts);
+          timeEl.title = formatCommunityTime(ts);
+          meta.append(timeEl);
+        }
+        li.append(meta);
+      }
+
+      if (entry.status === "unknown") {
+        const warn = document.createElement("div");
+        warn.className = "notify-delivery-meta";
+        warn.textContent = "Unconfirmed outcome — check Discord before assuming delivery succeeded.";
+        li.append(warn);
+      }
+
+      return li;
+    });
+    communityDeliveryList.replaceChildren(...items);
   }
 
   function formatStorageBytes(value) {

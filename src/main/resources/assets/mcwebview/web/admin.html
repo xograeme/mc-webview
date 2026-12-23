@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.1.4</span>
+          <span class="version-badge">v2.1.5</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -388,6 +388,15 @@
               <button id="communityNotifyTest" class="action-btn" type="button" disabled>Send test notification</button>
             </div>
             <div id="communityNotifyFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
+            <div id="communityDeliverySection" class="notify-delivery-section" aria-labelledby="communityDeliveryHeading">
+              <div class="notify-delivery-head">
+                <h3 id="communityDeliveryHeading" class="ops-subhead">Recent delivery status</h3>
+                <span id="communityDeliveryQueue" class="notify-delivery-queue">Queue 0 / 64</span>
+              </div>
+              <p class="meta-subtle">Shows redacted delivery outcomes only. Unknown outcomes were interrupted or timed out and are never treated as confirmed.</p>
+              <div id="communityDeliveryCounts" class="notify-delivery-counts" aria-label="Delivery outcome counts"></div>
+              <ul id="communityDeliveryList" class="notify-delivery-list" aria-live="polite"></ul>
+            </div>
           </article>
 
           <article class="ops-card">
