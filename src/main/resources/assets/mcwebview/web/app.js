@@ -569,6 +569,36 @@
       locked: false,
     },
     {
+      id: "demo-ow-east-portal",
+      name: "East Ridge Portal",
+      category: "portal",
+      dimension: "minecraft:overworld",
+      x: 240,
+      y: 68,
+      z: -180,
+      note: "Offset ridge portal linked to Crimson Outpost Portal in the Nether.",
+      color: "#c084fc",
+      createdBy: "KaiBuilder",
+      createdAt: Date.now() - 86400000 * 3,
+      updatedAt: Date.now() - 86400000 * 3,
+      locked: false,
+    },
+    {
+      id: "demo-nether-east-portal",
+      name: "Crimson Outpost Portal",
+      category: "portal",
+      dimension: "minecraft:the_nether",
+      x: 95,
+      y: 64,
+      z: -120,
+      note: "Crimson outpost crossing, intentionally offset from 1:8.",
+      color: "#c084fc",
+      createdBy: "NetherRunner",
+      createdAt: Date.now() - 86400000 * 3,
+      updatedAt: Date.now() - 86400000 * 2,
+      locked: false,
+    },
+    {
       id: "demo-nether-bastion",
       name: "Basalt Bridge Outpost",
       category: "poi",
@@ -671,7 +701,10 @@
       dimensions: ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"],
       players,
       pins: demoPins.map((p) => ({ ...p })),
-      portalPairs: [{id: "demo-hub-link", overworldId: "demo-ow-portal", netherId: "demo-nether-portal"}],
+      portalPairs: [
+        {id: "demo-hub-link", overworldId: "demo-ow-portal", netherId: "demo-nether-portal"},
+        {id: "demo-east-link", overworldId: "demo-ow-east-portal", netherId: "demo-nether-east-portal"},
+      ],
       pinsEnabled: true,
       activityEnabled: true,
       activity: [
@@ -3716,6 +3749,7 @@
   let sharedRoute = false;
   let routeStops = [];
   let routeLegs = [];
+  let openCrossingLeg = null;
   let routeGeometryKey = "";
   let routeChoicesKey = "";
 
@@ -3757,6 +3791,271 @@
     return state.portalPairs.some(pair =>
       (pair.overworldId === a && pair.netherId === b) || (pair.overworldId === b && pair.netherId === a)
     );
+  }
+
+  function isOpenOverworldNetherLeg(leg, from, to) {
+    if (leg?.kind !== "open" || !from || !to) return false;
+    return (from.dimension === "minecraft:overworld" && to.dimension === "minecraft:the_nether")
+      || (from.dimension === "minecraft:the_nether" && to.dimension === "minecraft:overworld");
+  }
+
+  function crossingStopsToInsert(from, to, entrance, exit) {
+    const stops = [];
+    if (from.id !== entrance.id) stops.push(entrance.id);
+    if (to.id !== exit.id) stops.push(exit.id);
+    return stops;
+  }
+
+  function evaluateLegCoverage(from, to, checkedTiles) {
+    const size = state.tileSize / ROUTE_GRID;
+    if (!Number.isInteger(size) || size < 1 || size > 128) return "unverified";
+    const spans = traceRouteLeg(from, to);
+    if (!spans.length) return "charted";
+    const dim = from.dimension;
+    const cache = state.demoMode ? state.demoTileCache : state.tileCache;
+    const layers = state.showElevation ? ["|elev|", "|"] : ["|", "|elev|"];
+    const dimTiles = state.data?.tiles?.[dim];
+    let hasGap = false;
+    let hasUnverified = false;
+    for (const span of spans) {
+      const cell = span.cell;
+      if (!cell) {
+        hasUnverified = true;
+        continue;
+      }
+      const rx = Math.floor(cell.x / size);
+      const rz = Math.floor(cell.z / size);
+      const region = `${rx},${rz}`;
+      const cacheRegionKey = `${dim}|${region}`;
+      if (!checkedTiles.has(cacheRegionKey)) {
+        const rev = dimTiles?.[region];
+        if (rev === undefined) {
+          checkedTiles.set(cacheRegionKey, { status: "missing" });
+        } else {
+          const entry = layers.map(layer => cache.get(dim + layer + region))
+            .find(tile => tile?.img && (state.demoMode || tile.revision === rev));
+          if (!entry) {
+            checkedTiles.set(cacheRegionKey, { status: "unloaded" });
+          } else {
+            const mask = routeMask(entry.img, size);
+            checkedTiles.set(cacheRegionKey, mask ? { status: "loaded", mask } : { status: "unloaded" });
+          }
+        }
+      }
+      const tileInfo = checkedTiles.get(cacheRegionKey);
+      if (tileInfo.status === "missing") {
+        hasGap = true;
+      } else if (tileInfo.status === "unloaded") {
+        hasUnverified = true;
+      } else {
+        const x = cell.x - rx * size;
+        const z = cell.z - rz * size;
+        if (!tileInfo.mask[(z * size + x) * 4 + 3]) {
+          hasGap = true;
+        }
+      }
+    }
+    if (hasGap) return "gap";
+    if (hasUnverified) return "unverified";
+    return "charted";
+  }
+
+  function formatCrossingCoverage(leg1Coverage, leg2Coverage, entranceName, exitName) {
+    const gapLegs = [];
+    const unverifiedLegs = [];
+    if (leg1Coverage === "gap") gapLegs.push(`to ${entranceName}`);
+    else if (leg1Coverage === "unverified") unverifiedLegs.push(`to ${entranceName}`);
+    if (leg2Coverage === "gap") gapLegs.push(`from ${exitName}`);
+    else if (leg2Coverage === "unverified") unverifiedLegs.push(`from ${exitName}`);
+    if (gapLegs.length) {
+      const extra = unverifiedLegs.length
+        ? ` (unverified ${unverifiedLegs.join(" and ")})`
+        : "";
+      return {
+        text: `Coverage: Known gap ${gapLegs.join(" and ")}${extra}`,
+        hasGap: true,
+      };
+    }
+    if (unverifiedLegs.length) {
+      return {
+        text: `Coverage: Unverified (tile not loaded in current view) ${unverifiedLegs.join(" and ")}`,
+        hasGap: false,
+      };
+    }
+    return {
+      text: "Coverage: Charted on loaded tiles",
+      hasGap: false,
+    };
+  }
+
+  function getPortalCrossingCandidates(from, to) {
+    if (!Array.isArray(state.portalPairs) || !from || !to) return [];
+    const checkedTiles = new Map();
+    const seenPairIds = new Set();
+    const candidates = [];
+    for (const rawPair of state.portalPairs) {
+      const valid = validPortalPair(rawPair);
+      if (!valid) continue;
+      const { pair, ow, nether } = valid;
+      const pairId = String(pair.id ?? `${ow.id}:${nether.id}`);
+      if (seenPairIds.has(pairId)) continue;
+      seenPairIds.add(pairId);
+      const entrance = from.dimension === "minecraft:overworld" ? ow : nether;
+      const exit = from.dimension === "minecraft:overworld" ? nether : ow;
+      const leg1Dist = Math.hypot(entrance.x - from.x, entrance.z - from.z);
+      const leg2Dist = Math.hypot(to.x - exit.x, to.z - exit.z);
+      const combinedDist = leg1Dist + leg2Dist;
+      const leg1Coverage = evaluateLegCoverage(from, entrance, checkedTiles);
+      const leg2Coverage = evaluateLegCoverage(exit, to, checkedTiles);
+      const stopsToInsert = crossingStopsToInsert(from, to, entrance, exit);
+      candidates.push({
+        pairId,
+        pair,
+        entrance,
+        exit,
+        leg1Dist,
+        leg2Dist,
+        combinedDist,
+        leg1Coverage,
+        leg2Coverage,
+        stopsToInsert,
+      });
+    }
+    candidates.sort((a, b) =>
+      a.combinedDist - b.combinedDist ||
+      a.entrance.name.localeCompare(b.entrance.name) ||
+      a.pairId.localeCompare(b.pairId)
+    );
+    return candidates;
+  }
+
+  function choosePortalCrossing(legIndex, expectedFromId, expectedToId, pairId) {
+    const fromId = routeIds[legIndex - 1];
+    const toId = routeIds[legIndex];
+    const pins = new Map(state.pins.map(p => [p.id, p]));
+    const from = pins.get(fromId) || null;
+    const to = pins.get(toId) || null;
+    const leg = routeLegs[legIndex - 1];
+    if (fromId !== expectedFromId || toId !== expectedToId || !isOpenOverworldNetherLeg(leg, from, to)) {
+      openCrossingLeg = null;
+      syncRoute();
+      routeStatus.textContent = "Route leg changed. Reopen portal crossing suggestions to try again.";
+      return;
+    }
+    const rawPair = Array.isArray(state.portalPairs)
+      ? state.portalPairs.find(p => String(p?.id ?? `${p?.overworldId ?? ""}:${p?.netherId ?? ""}`) === String(pairId))
+      : null;
+    const valid = validPortalPair(rawPair);
+    if (!valid) {
+      syncRoute();
+      routeStatus.textContent = "Selected portal pair is no longer available.";
+      return;
+    }
+    const { ow, nether } = valid;
+    const entrance = from.dimension === "minecraft:overworld" ? ow : nether;
+    const exit = from.dimension === "minecraft:overworld" ? nether : ow;
+    const stopsToInsert = crossingStopsToInsert(from, to, entrance, exit);
+    if (routeIds.length + stopsToInsert.length > ROUTE_STOP_LIMIT) {
+      syncRoute();
+      routeStatus.textContent = `Cannot insert crossing: would exceed the ${ROUTE_STOP_LIMIT}-stop limit (${routeIds.length}/${ROUTE_STOP_LIMIT} stops). Remove stops first.`;
+      return;
+    }
+    routeIds.splice(legIndex, 0, ...stopsToInsert);
+    openCrossingLeg = null;
+    saveRouteDraft();
+    syncRoute();
+    routeStatus.textContent = `Inserted portal crossing: ${entrance.name} → ${exit.name}.`;
+    const focusIndex = legIndex + stopsToInsert.length;
+    const target = routeStopList.children[focusIndex]?.querySelector(".route-stop-name:not(:disabled)")
+      || routeStopList.children[legIndex]?.querySelector(".route-stop-name:not(:disabled)")
+      || routeSearch;
+    target?.focus({ preventScroll: true });
+  }
+
+  function renderCrossingChooser(legIndex, from, to) {
+    const panel = document.createElement("div");
+    panel.className = "route-crossing-chooser";
+    panel.dataset.crossingPanel = String(legIndex);
+
+    const head = document.createElement("div");
+    head.className = "route-crossing-head";
+    const title = document.createElement("strong");
+    title.textContent = "Portal crossing options";
+    const closeBtn = routeAction("Close", () => {
+      openCrossingLeg = null;
+      syncRoute();
+      const toggle = routeStopList.children[legIndex]?.querySelector(".route-crossing-toggle");
+      (toggle || routeStopList.children[legIndex]?.querySelector(".route-stop-name:not(:disabled)") || routeSearch)?.focus({ preventScroll: true });
+    });
+    closeBtn.dataset.routeFocus = legIndex + ":crossing-close";
+    closeBtn.setAttribute("aria-label", "Close portal crossing options");
+    head.append(title, closeBtn);
+    panel.appendChild(head);
+
+    const disclaimer = document.createElement("p");
+    disclaimer.className = "route-crossing-disclaimer";
+    disclaimer.textContent = "Straight-line estimates only — cannot establish passable terrain.";
+    panel.appendChild(disclaimer);
+
+    const candidates = getPortalCrossingCandidates(from, to);
+    if (!candidates.length) {
+      const empty = document.createElement("p");
+      empty.className = "route-crossing-empty";
+      empty.textContent = "No confirmed portal pairs available.";
+      panel.appendChild(empty);
+      return panel;
+    }
+
+    const anyExceedsLimit = candidates.some(c => routeIds.length + c.stopsToInsert.length > ROUTE_STOP_LIMIT);
+    if (anyExceedsLimit) {
+      const warning = document.createElement("p");
+      warning.className = "route-crossing-limit-warning";
+      warning.textContent = `Cannot insert crossing: would exceed the ${ROUTE_STOP_LIMIT}-stop limit (${routeIds.length}/${ROUTE_STOP_LIMIT} stops). Remove stops first.`;
+      panel.appendChild(warning);
+    }
+
+    const list = document.createElement("ul");
+    list.className = "route-crossing-list";
+    const fromDimLabel = getDimMeta(from.dimension).label;
+    const toDimLabel = getDimMeta(to.dimension).label;
+
+    for (const candidate of candidates) {
+      const { pairId, entrance, exit, leg1Dist, leg2Dist, combinedDist, leg1Coverage, leg2Coverage, stopsToInsert } = candidate;
+      const item = document.createElement("li");
+      item.className = "route-crossing-option";
+      item.dataset.pairId = pairId;
+
+      const titleEl = document.createElement("div");
+      titleEl.className = "route-crossing-title";
+      titleEl.textContent = `${entrance.name} → ${exit.name} · ${Math.round(combinedDist).toLocaleString()} blocks total`;
+
+      const dimEl = document.createElement("div");
+      dimEl.className = "route-crossing-dim";
+      dimEl.textContent = `${fromDimLabel} → ${toDimLabel}`;
+
+      const legsEl = document.createElement("div");
+      legsEl.className = "route-crossing-legs";
+      legsEl.textContent = `To ${entrance.name}: ${Math.round(leg1Dist).toLocaleString()} blocks (${fromDimLabel}) · From ${exit.name}: ${Math.round(leg2Dist).toLocaleString()} blocks (${toDimLabel})`;
+
+      const coverage = formatCrossingCoverage(leg1Coverage, leg2Coverage, entrance.name, exit.name);
+      const gapEl = document.createElement("div");
+      gapEl.className = "route-crossing-gap" + (coverage.hasGap ? " has-gap" : "");
+      gapEl.textContent = coverage.text;
+
+      const exceedsLimit = routeIds.length + stopsToInsert.length > ROUTE_STOP_LIMIT;
+      const chooseBtn = routeAction("Choose pair", () => {
+        choosePortalCrossing(legIndex, from.id, to.id, pairId);
+      }, exceedsLimit);
+      chooseBtn.classList.add("route-crossing-choose");
+      chooseBtn.dataset.choosePair = pairId;
+      chooseBtn.dataset.routeFocus = `${legIndex}:choose:${pairId}`;
+
+      item.append(titleEl, dimEl, legsEl, gapEl, chooseBtn);
+      list.appendChild(item);
+    }
+
+    panel.appendChild(list);
+    return panel;
   }
 
   function routeModeKey() {
@@ -3912,6 +4211,7 @@
   function loadRouteDraft() {
     sharedRoute = false;
     renamingRouteId = null;
+    openCrossingLeg = null;
     sharedRouteControls.classList.add("hidden");
     const mode = routeModeKey();
     const libRead = readRouteStorageJson(routeLibraryStorageKey());
@@ -3977,6 +4277,7 @@
     stripSharedRouteParams();
     sharedRoute = false;
     renamingRouteId = null;
+    openCrossingLeg = null;
     sharedRouteControls.classList.add("hidden");
     routeIds = [...entry.ids];
     activeSavedRouteId = entry.id;
@@ -4316,6 +4617,7 @@
   function moveRouteStop(index, delta) {
     const target = index + delta;
     if (target < 0 || target >= routeIds.length) return;
+    openCrossingLeg = null;
     [routeIds[index], routeIds[target]] = [routeIds[target], routeIds[index]];
     saveRouteDraft();
     syncRoute();
@@ -4327,9 +4629,47 @@
   function syncRoute() {
     const pins = new Map(state.pins.map(pin => [pin.id, pin]));
     const stops = routeIds.map(id => pins.get(id) || null);
+    if (openCrossingLeg) {
+      const idx = openCrossingLeg.index;
+      const from = idx > 0 ? stops[idx - 1] : null;
+      const to = idx < stops.length ? stops[idx] : null;
+      const matchesIds = idx > 0 && idx < routeIds.length
+        && routeIds[idx - 1] === openCrossingLeg.fromId
+        && routeIds[idx] === openCrossingLeg.toId;
+      const isValidCrossing = matchesIds && from && to
+        && !matchingPortalPair(routeIds[idx - 1], routeIds[idx])
+        && ((from.dimension === "minecraft:overworld" && to.dimension === "minecraft:the_nether")
+          || (from.dimension === "minecraft:the_nether" && to.dimension === "minecraft:overworld"));
+      if (!isValidCrossing) {
+        openCrossingLeg = null;
+      }
+    }
+    let crossingKey = null;
+    if (openCrossingLeg) {
+      const from = stops[openCrossingLeg.index - 1];
+      const to = stops[openCrossingLeg.index];
+      const validPairs = (Array.isArray(state.portalPairs) ? state.portalPairs : [])
+        .map(validPortalPair)
+        .filter(Boolean);
+      const coverageSnap = getPortalCrossingCandidates(from, to)
+        .map(c => [c.pairId, c.leg1Coverage, c.leg2Coverage]);
+      crossingKey = [
+        openCrossingLeg.index,
+        openCrossingLeg.fromId,
+        openCrossingLeg.toId,
+        state.showElevation,
+        validPairs.map(({ pair, ow, nether }) => [
+          pair.id,
+          ow.id, ow.name, ow.x, ow.z, ow.dimension,
+          nether.id, nether.name, nether.x, nether.z, nether.dimension,
+        ]),
+        coverageSnap,
+      ];
+    }
     const key = JSON.stringify([stops.map((pin, index) => pin
       ? [pin.id, pin.name, pin.dimension, pin.category, pin.radius, pin.x, pin.z] : [routeIds[index]]),
-    routeIds.map(id => portalRecord(id))]);
+    routeIds.map(id => portalRecord(id)),
+    crossingKey]);
     if (key !== routeGeometryKey) {
       routeGeometryKey = key;
       routeStops = stops;
@@ -4377,19 +4717,53 @@
     name.dataset.routeFocus = index + ":jump";
     const meta = document.createElement("span");
     meta.className = "route-stop-meta";
+    const fromPin = index ? routeStops[index - 1] : null;
     const leg = routeLegs[index - 1];
     let detail = index ? "Leg unavailable" : "Start";
     if (leg?.kind === "walk") detail = `${Math.round(leg.distance).toLocaleString()} blocks from previous stop`;
     else if (leg?.kind === "portal") detail = "Confirmed portal hop";
     else if (leg?.kind === "broken") detail = "Broken portal pair";
-    else if (index && pin && routeStops[index - 1]) detail = "Portal connection needed";
+    else if (index && pin && fromPin) detail = "Portal connection needed";
     meta.textContent = pin ? `${getDimMeta(pin.dimension).label} · ${detail}`
       : (leg?.kind === "broken" ? "Broken portal pair · " : "") + "This place is no longer available.";
     const actions = document.createElement("div");
     actions.className = "route-stop-actions";
+    const canSuggestCrossing = isOpenOverworldNetherLeg(leg, fromPin, pin);
+    const isCrossingOpen = Boolean(
+      canSuggestCrossing
+      && openCrossingLeg
+      && openCrossingLeg.index === index
+      && openCrossingLeg.fromId === fromPin.id
+      && openCrossingLeg.toId === pin.id
+    );
+    if (canSuggestCrossing) {
+      const suggestBtn = routeAction(
+        isCrossingOpen ? "Hide portal suggestions" : "Suggest portal crossing",
+        () => {
+          if (isCrossingOpen) {
+            openCrossingLeg = null;
+          } else {
+            openCrossingLeg = { index, fromId: fromPin.id, toId: pin.id };
+          }
+          syncRoute();
+          if (!isCrossingOpen) {
+            const panel = routeStopList.children[index]?.querySelector(".route-crossing-chooser");
+            (panel?.querySelector(".route-crossing-choose:not(:disabled)") || panel?.querySelector(".action-btn"))?.focus({ preventScroll: true });
+          } else {
+            routeStopList.children[index]?.querySelector(".route-crossing-toggle")?.focus({ preventScroll: true });
+          }
+        }
+      );
+      suggestBtn.classList.add("route-crossing-toggle");
+      suggestBtn.dataset.crossingLeg = String(index);
+      suggestBtn.dataset.routeFocus = index + ":crossing";
+      suggestBtn.setAttribute("aria-expanded", String(isCrossingOpen));
+      actions.appendChild(suggestBtn);
+    }
     const up = routeAction("Move up", () => moveRouteStop(index, -1), index === 0);
     const down = routeAction("Move down", () => moveRouteStop(index, 1), index === routeIds.length - 1);
     const remove = routeAction("Remove", () => {
+      openCrossingLeg = null;
       routeIds.splice(index, 1);
       saveRouteDraft();
       syncRoute();
@@ -4403,6 +4777,9 @@
     }
     actions.append(up, down, remove);
     row.append(name, meta, actions);
+    if (isCrossingOpen) {
+      row.appendChild(renderCrossingChooser(index, fromPin, pin));
+    }
     return row;
   }
 
@@ -4474,6 +4851,7 @@
     selectedCollections = new Set(["demo-portal-tour"]);
     syncCollectionFilter();
     sharedRoute = true;
+    openCrossingLeg = null;
     routeIds = [...DEMO_TOUR_STOPS];
     routeVisible.checked = true;
     sharedRouteControls.classList.add("hidden");
@@ -4539,6 +4917,7 @@
     activeSavedRouteId = null;
     sharedRoute = false;
     renamingRouteId = null;
+    openCrossingLeg = null;
     sharedRouteControls.classList.add("hidden");
     routeIds = [];
     routeGeometryKey = routeChoicesKey = "";
@@ -4573,6 +4952,7 @@
       saveRouteLibrary();
     }
     routeIds = [];
+    openCrossingLeg = null;
     saveRouteDraft();
     syncRoute();
     renderRouteLibrary();

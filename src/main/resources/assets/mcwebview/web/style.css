@@ -2235,7 +2235,27 @@ body.elevation-active {
 .route-rename-row { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
 .route-rename-input { flex: 1 1 120px; min-width: 0; border: 1px solid var(--border-strong); border-radius: 7px; color: var(--text); background: var(--surface); padding: 6px 8px; font: inherit; font-size: 12px; }
 .route-rename-row button { min-height: 36px; touch-action: manipulation; }
+.route-crossing-toggle,
+.route-crossing-head button,
+.route-crossing-choose { min-width: 0; max-width: 100%; min-height: 36px; overflow-wrap: anywhere; white-space: normal; touch-action: manipulation; }
+.route-crossing-chooser { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; margin-top: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
+.route-crossing-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; max-width: 100%; }
+.route-crossing-head strong { min-width: 0; font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; white-space: normal; }
+.route-crossing-disclaimer,
+.route-crossing-empty { min-width: 0; max-width: 100%; margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; white-space: normal; }
+.route-crossing-empty { font-style: italic; }
+.route-crossing-limit-warning { min-width: 0; max-width: 100%; margin: 0; padding: 8px 10px; border: 1px solid rgba(245, 158, 11, 0.5); border-radius: 9px; background: rgba(245, 158, 11, 0.12); color: var(--text); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; white-space: normal; }
+.route-crossing-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; list-style: none; margin: 0; padding: 0; }
+.route-crossing-option { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; padding: 7px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.route-crossing-title { min-width: 0; max-width: 100%; font-size: 12px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; white-space: normal; }
+.route-crossing-dim { min-width: 0; max-width: 100%; color: var(--accent); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; white-space: normal; }
+.route-crossing-legs { min-width: 0; max-width: 100%; color: var(--text-muted); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; white-space: normal; }
+.route-crossing-gap { min-width: 0; max-width: 100%; padding: 5px 7px; border: 1px solid transparent; border-radius: 7px; color: var(--text-muted); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; white-space: normal; }
+.route-crossing-gap.has-gap { border-color: rgba(251, 113, 133, 0.5); background: rgba(251, 113, 133, 0.12); color: var(--text); }
 @media (max-width: 620px) {
+  .route-crossing-toggle,
+  .route-crossing-head button,
+  .route-crossing-choose { min-height: 40px; }
   .route-planner { right: 0; bottom: calc(100% + 8px); width: min(330px, calc(100vw - 28px)); box-sizing: border-box; max-height: calc(100dvh - 310px); }
   .route-stop-actions button, .route-choices button { min-height: 40px; }
   #routeSearch, .route-save-form input, .route-rename-input { font-size: 16px; }
