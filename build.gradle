@@ -122,6 +122,12 @@ tasks.register('checkHttpRouter', JavaExec) {
     mainClass = 'com.mcwebview.HttpRouterCheck'
 }
 
+tasks.register('checkReleaseGateV220', JavaExec) {
+    dependsOn integrationClasses
+    classpath = sourceSets.integration.runtimeClasspath
+    mainClass = 'com.mcwebview.ReleaseGateV220Check'
+}
+
 tasks.named('check') {
-    dependsOn checkEventRecaps, checkEventDuplicate, checkEventCalendar, checkCommunityRelease, checkCommunityStorage, checkCommunityClear, checkJsonFileStore, checkHttpRouter, checkEventDeliveryStatus
+    dependsOn checkEventRecaps, checkEventDuplicate, checkEventCalendar, checkCommunityRelease, checkCommunityStorage, checkCommunityClear, checkJsonFileStore, checkHttpRouter, checkEventDeliveryStatus, checkReleaseGateV220
 }

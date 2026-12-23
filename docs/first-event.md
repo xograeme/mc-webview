@@ -20,7 +20,7 @@ Local HTML files start in Demo Preview. You can also use `/?demo=1` and `/admin?
 
 1. In **New map event**, enter a title and description. Choose **Starts at** and **Ends at** in your browser’s local time. Each visitor sees the times in their own time zone. A blank end time leaves the event open until you add one.
 2. Set **Target type** to **Route**. In **Route stops**, select each waypoint and click **Add stop**. Routes accept 2–20 places. Use **Move up**, **Move down** and **Remove** to adjust the order. For a single destination, choose **Area** and a saved area with a positive radius.
-3. Choose **Save draft**. Check the private draft under **Map events**, then choose **Publish** and **Copy link**. A link such as `/?event=<event-id>` opens the map at that event. **View on map** loads a read-only route or focuses an area.
+3. Choose **Save draft**. Check the private draft under **Map events**, then choose **Publish** and **Copy link**. A link such as `/?event=<event-id>` opens the map at that event. **View on map** loads a read-only route or focuses an area. Published upcoming event cards also offer **Add to calendar (.ics)** for a one-time UTC download with a stable event UID. The map link always has the current schedule; imported calendar copies do not update automatically. Hunt clues, player details and admin fields are excluded from the file.
 4. Use **Reschedule** and **Save changes** if plans change. The same link reflects updates. **Cancel** keeps a cancelled card at that link and suppresses pending reminders. **Reopen** restores the event with its existing times and saved progress.
 
 ## Join and check in
@@ -46,10 +46,26 @@ Hunt cards omit route coordinates. Check public waypoint names, collections and 
 
 Set `discordWebhookUrl` in the server configuration and reload. A public HTTPS `publicUrl` enables event links. The three per-world options under **Discord event notifications** start off. Choose announcements for publication and rescheduling, reminders for a single notice within 15 minutes of the start, and cancellations for cancelled events. Automatic sends require Community to be on. **Send test notification** sends a sample even when all three switches are off.
 
+The **Recent delivery status** panel shows queue usage out of 64 slots and the counts for **Queued**, **Accepted**, **Rejected**, **Suppressed** and **Unknown (unconfirmed)**. The bridge respects Discord’s Retry-After delay before retrying. If the event is cancelled, rescheduled or opted out before a retry runs, the pending notice is suppressed automatically. A timeout, stop or interruption can leave an outcome **Unknown (unconfirmed)**; never assume it was delivered. Status entries are redacted and kept in memory only.
+
 ## Close the event and share a recap
 
 Wait for the end time. Only an **Ended** event offers **Publish recap**. A cancelled event has no public recap. Attendance counts current enrollments, including players who never checked in. Completions count finished checklists.
 
 **Copy recap link** shares the event. Names start off. **Include consenting names** shows only players who ran `/tour share <event>` for this event. Each shared result contains a name and completion status. Players can withdraw with `/tour unshare <event>`. Use the event ID if titles repeat. **Withdraw recap** hides the recap and resets the organiser’s names option. Editing the event also withdraws it.
+
+## Repeat an event as a draft
+
+Use **Duplicate as draft** on an existing event to copy its description, target, ordered stops, hunt rules and clues into a fresh draft with a new event ID. Set a new start time before saving. If a copied place is missing, the draft flags it and blocks publication until you fix or remove it.
+
+The duplicate starts with no enrollments, check-ins, consent, recap flags or reminder history. The original link, progress, consent choices and recap stay untouched.
+
+## Monitor storage and clear old records
+
+The **Community storage** card shows event slots used out of 50, Community file bytes out of 1 MiB, progress file bytes out of 2 MiB, and orphaned progress groups whose event no longer exists. It also shows whether each file is writable. If a file fails to load, stop making changes, preserve the file and check the server log before restoring a known-good backup.
+
+**Review & clear old records** previews expired announcements and orphaned progress from deleted events separately. Select only what you want to remove and confirm twice. Cleanup never runs automatically, progress for cancelled events is kept because those events can reopen, and clearing affects only this world; backups still retain prior data.
+
+Before maintenance or upgrades, stop the server and copy the whole world, server configuration and mod configuration together, including the Community and progress files. To recover, stop the server, preserve the current files, restore the backup and restart. Recheck storage health, links and consent afterwards. See [v2.2.0 release validation](release-testing-v2.2.0.md) for the full backup, recovery and rollback rehearsal.
 
 Keep the event ID if players may need to leave after cancellation or deletion. See [retention and rollback](release-testing-v2.1.0.md) before removing records.
