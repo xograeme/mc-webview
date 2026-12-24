@@ -22,11 +22,11 @@ public final class EventNotificationsCheck {
     private static JsonObject action(String name, String fields) {
         JsonObject body = JsonParser.parseString("{" + fields + "}").getAsJsonObject();
         body.addProperty("action", name);
-        return hub.handleAction(body);
+        return TestFixtures.action(hub, body.toString());
     }
 
     private static void check(boolean condition, String detail) {
-        if (!condition) throw new AssertionError(detail);
+        TestFixtures.check(condition, detail);
     }
 
     private static String receive(String prefix) throws InterruptedException {
@@ -51,7 +51,7 @@ public final class EventNotificationsCheck {
             }
         });
         server.start();
-        var dir = Files.createTempDirectory("event-check");
+        var dir = TestFixtures.createTempDir("event-check");
         var file = dir.resolve("community.json");
         var progressFile = dir.resolve("mcwebview-tour-progress.json");
         var bridge = new DiscordWebhookBridge(true);
@@ -118,9 +118,7 @@ public final class EventNotificationsCheck {
             hub.stop();
             bridge.stop();
             server.stop(0);
-            Files.deleteIfExists(file);
-            Files.deleteIfExists(progressFile);
-            Files.deleteIfExists(dir);
+            TestFixtures.deleteTree(dir);
         }
     }
 }

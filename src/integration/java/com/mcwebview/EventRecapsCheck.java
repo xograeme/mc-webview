@@ -2,7 +2,6 @@ package com.mcwebview;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import java.nio.file.Files;
 import java.util.List;
 import java.util.Set;
 
@@ -14,7 +13,7 @@ public final class EventRecapsCheck {
         CommunityHub.WaypointCatalog.of(List.of(), pins));
 
     private static JsonObject action(String fields) {
-        return hub.handleAction(JsonParser.parseString(fields).getAsJsonObject());
+        return TestFixtures.action(hub, fields);
     }
 
     private static JsonObject event() {
@@ -23,11 +22,11 @@ public final class EventRecapsCheck {
     }
 
     private static void check(boolean ok, String detail) {
-        if (!ok) throw new AssertionError(detail);
+        TestFixtures.check(ok, detail);
     }
 
     public static void main(String[] args) throws Exception {
-        var dir = Files.createTempDirectory("recap-check");
+        var dir = TestFixtures.createTempDir("recap-check");
         var community = dir.resolve("community.json");
         var tours = dir.resolve("tours.json");
         try {
@@ -73,9 +72,7 @@ public final class EventRecapsCheck {
             System.out.println("Event recap checks passed");
         } finally {
             hub.stop();
-            Files.deleteIfExists(community);
-            Files.deleteIfExists(tours);
-            Files.deleteIfExists(dir);
+            TestFixtures.deleteTree(dir);
         }
     }
 }

@@ -4,7 +4,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -18,7 +17,7 @@ public final class CommunityClearCheck {
         CommunityHub.WaypointCatalog.of(List.of(), pins));
 
     private static JsonObject action(String fields) {
-        return hub.handleAction(JsonParser.parseString(fields).getAsJsonObject());
+        return TestFixtures.action(hub, fields);
     }
 
     private static JsonObject admin() {
@@ -30,7 +29,7 @@ public final class CommunityClearCheck {
     }
 
     private static void check(boolean ok, String detail) {
-        if (!ok) throw new AssertionError(detail);
+        TestFixtures.check(ok, detail);
     }
 
     private static String eventIdByTitle(String title) {
@@ -95,17 +94,8 @@ public final class CommunityClearCheck {
         hub.start(community, tours);
     }
 
-    private static void deleteTree(Path path) throws IOException {
-        if (!Files.exists(path)) return;
-        try (var stream = Files.walk(path)) {
-            for (Path entry : stream.sorted(java.util.Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(entry);
-            }
-        }
-    }
-
     private static void crossFileRollbackCheck() throws Exception {
-        Path dir = Files.createTempDirectory("community-clear-rollback-check");
+        Path dir = TestFixtures.createTempDir("community-clear-rollback-check");
         Path community = dir.resolve("mcwebview-community.json");
         Path tours = dir.resolve("mcwebview-tour-progress.json");
         CommunityHub rollbackHub = new CommunityHub(
@@ -157,7 +147,7 @@ public final class CommunityClearCheck {
             } catch (TourProgressStore.TourStorageException expected) {
                 progressFailed = true;
             } finally {
-                deleteTree(tours);
+                TestFixtures.deleteTree(tours);
                 Files.copy(backupTours, tours, StandardCopyOption.REPLACE_EXISTING);
             }
             check(progressFailed, "Cross-file clear must surface TourStorageException");
@@ -195,12 +185,12 @@ public final class CommunityClearCheck {
             }
         } finally {
             rollbackHub.stop();
-            deleteTree(dir);
+            TestFixtures.deleteTree(dir);
         }
     }
 
     public static void main(String[] args) throws Exception {
-        Path dir = Files.createTempDirectory("community-clear-check");
+        Path dir = TestFixtures.createTempDir("community-clear-check");
         Path community = dir.resolve("mcwebview-community.json");
         Path tours = dir.resolve("mcwebview-tour-progress.json");
         Path backupCommunity = dir.resolve("backup-community.json");
@@ -326,7 +316,7 @@ public final class CommunityClearCheck {
             check(preview().get("expiredAnnouncementCount").getAsInt() == 1, "Community records unchanged after failed save");
 
             stopHub();
-            deleteTree(community);
+            TestFixtures.deleteTree(community);
             Files.copy(backupCommunity, community);
             restart(community, tours);
             check(preview().get("expiredAnnouncementCount").getAsInt() == 1, "Community records intact after restart");
@@ -346,7 +336,7 @@ public final class CommunityClearCheck {
             check(preview().get("orphanedGroupCount").getAsInt() == 1, "Progress records unchanged after failed save");
 
             stopHub();
-            deleteTree(tours);
+            TestFixtures.deleteTree(tours);
             Files.copy(backupTours, tours);
             restart(community, tours);
             check(preview().get("orphanedGroupCount").getAsInt() == 1, "Progress records intact after restart");
@@ -374,7 +364,7 @@ public final class CommunityClearCheck {
             System.out.println("Community clear checks passed");
         } finally {
             stopHub();
-            deleteTree(dir);
+            TestFixtures.deleteTree(dir);
         }
     }
 }

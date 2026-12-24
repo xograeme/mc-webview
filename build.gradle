@@ -21,21 +21,30 @@ dependencies {
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
     compileOnly 'de.maxhenkel.voicechat:voicechat-api:2.6.0'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
 processResources {
-    inputs.property "version", project.version
-    inputs.property "minecraft_version", project.minecraft_version
-    inputs.property "loader_version", project.loader_version
+    final String modVersion = project.version.toString()
+    final String mcVersion = project.minecraft_version.toString()
+    final String loaderVersion = project.loader_version.toString()
+    inputs.property "version", modVersion
+    inputs.property "minecraft_version", mcVersion
+    inputs.property "loader_version", loaderVersion
     filteringCharset "UTF-8"
 
     filesMatching("fabric.mod.json") {
         filter { line ->
-            line.replace('${version}', project.version.toString())
-                .replace('${minecraft_version}', project.minecraft_version.toString())
-                .replace('${loader_version}', project.loader_version.toString())
+            line.replace('${version}', modVersion)
+                .replace('${minecraft_version}', mcVersion)
+                .replace('${loader_version}', loaderVersion)
         }
     }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -135,5 +144,5 @@ tasks.register('checkReleaseGateV230', JavaExec) {
 }
 
 tasks.named('check') {
-    dependsOn checkEventRecaps, checkEventDuplicate, checkEventCalendar, checkCommunityRelease, checkCommunityStorage, checkCommunityClear, checkJsonFileStore, checkHttpRouter, checkEventDeliveryStatus, checkReleaseGateV220, checkReleaseGateV230
+    dependsOn checkEventNotifications, checkEventRecaps, checkEventDuplicate, checkEventCalendar, checkCommunityRelease, checkCommunityStorage, checkCommunityClear, checkJsonFileStore, checkHttpRouter, checkEventDeliveryStatus, checkReleaseGateV220, checkReleaseGateV230
 }

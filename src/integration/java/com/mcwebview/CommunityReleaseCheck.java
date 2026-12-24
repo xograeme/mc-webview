@@ -13,7 +13,7 @@ public final class CommunityReleaseCheck {
         CommunityHub.WaypointCatalog.of(List.of(), pins));
 
     private static JsonObject action(String fields) {
-        return hub.handleAction(JsonParser.parseString(fields).getAsJsonObject());
+        return TestFixtures.action(hub, fields);
     }
 
     private static JsonObject publicJson() {
@@ -21,19 +21,15 @@ public final class CommunityReleaseCheck {
     }
 
     private static JsonObject publicEvent(String id) {
-        for (var entry : publicJson().getAsJsonArray("events")) {
-            JsonObject event = entry.getAsJsonObject();
-            if (event.get("id").getAsString().equals(id)) return event;
-        }
-        return null;
+        return TestFixtures.findEventById(publicJson(), id);
     }
 
     private static JsonObject adminEvent(String id) {
-        for (var entry : hub.adminJson().getAsJsonArray("events")) {
-            JsonObject event = entry.getAsJsonObject();
-            if (event.get("id").getAsString().equals(id)) return event;
+        JsonObject event = TestFixtures.findEventById(hub.adminJson(), id);
+        if (event == null) {
+            throw new AssertionError("Missing admin event " + id);
         }
-        throw new AssertionError("Missing admin event " + id);
+        return event;
     }
 
     private static String eventIdByTitle(String title) {
@@ -55,7 +51,7 @@ public final class CommunityReleaseCheck {
     }
 
     private static void check(boolean ok, String detail) {
-        if (!ok) throw new AssertionError(detail);
+        TestFixtures.check(ok, detail);
     }
 
     private static String recapAction(String id, boolean names) {
@@ -65,7 +61,7 @@ public final class CommunityReleaseCheck {
     }
 
     public static void main(String[] args) throws Exception {
-        var dir = Files.createTempDirectory("community-release-check");
+        var dir = TestFixtures.createTempDir("community-release-check");
         var community = dir.resolve("community.json");
         var tours = dir.resolve("tours.json");
         var legacyCommunity = dir.resolve("legacy-community.json");
@@ -211,8 +207,7 @@ public final class CommunityReleaseCheck {
             System.out.println("Community release checks passed");
         } finally {
             hub.stop();
-            for (var file : List.of(community, tours, legacyCommunity, legacyTours)) Files.deleteIfExists(file);
-            Files.deleteIfExists(dir);
+            TestFixtures.deleteTree(dir);
         }
     }
 }

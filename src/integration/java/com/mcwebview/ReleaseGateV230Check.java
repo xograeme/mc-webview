@@ -11,8 +11,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -45,9 +43,7 @@ public final class ReleaseGateV230Check {
     }
 
     private static void check(boolean ok, String detail) {
-        if (!ok) {
-            throw new AssertionError(detail);
-        }
+        TestFixtures.check(ok, detail);
     }
 
     private static JsonObject pin(String id, String name, String category, String dimension,
@@ -145,13 +141,7 @@ public final class ReleaseGateV230Check {
     }
 
     private static JsonObject eventById(JsonObject payload, String id) {
-        for (JsonElement entry : payload.getAsJsonArray("events")) {
-            JsonObject event = entry.getAsJsonObject();
-            if (id.equals(event.get("id").getAsString())) {
-                return event;
-            }
-        }
-        return null;
+        return TestFixtures.findEventById(payload, id);
     }
 
     private static Set<String> eventIds(CommunityHub hub) {
@@ -188,29 +178,9 @@ public final class ReleaseGateV230Check {
             "Expected completed=" + expectedCompleted + " for " + uuid + ", got completedAt=" + p.completedAt());
     }
 
-    private static void copyJsonFiles(Path source, Path target) throws IOException {
-        Files.createDirectories(target);
-        try (var stream = Files.list(source)) {
-            for (Path file : stream.filter(Files::isRegularFile).toList()) {
-                Files.copy(file, target.resolve(file.getFileName()), StandardCopyOption.REPLACE_EXISTING);
-            }
-        }
-    }
-
-    private static void deleteTree(Path path) throws IOException {
-        if (!Files.exists(path)) {
-            return;
-        }
-        try (var stream = Files.walk(path)) {
-            for (Path entry : stream.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(entry);
-            }
-        }
-    }
-
     public static void main(String[] args) throws Exception {
-        Path worldDir = Files.createTempDirectory("release-gate-v230");
-        Path backupDir = Files.createTempDirectory("release-gate-v230-backup");
+        Path worldDir = TestFixtures.createTempDir("release-gate-v230");
+        Path backupDir = TestFixtures.createTempDir("release-gate-v230-backup");
         Harness h = null;
         try {
             writeInitialWorld(worldDir, System.currentTimeMillis());
@@ -235,7 +205,7 @@ public final class ReleaseGateV230Check {
             long startsAt = now - 60_000L;
             long endsAt = now + 3_600_000L;
             Set<String> before = eventIds(h.hub);
-            h.hub.handleAction(JsonParser.parseString("""
+            TestFixtures.action(h.hub, """
                 {
                   "action": "saveEvent",
                   "title": "%s",
@@ -245,13 +215,11 @@ public final class ReleaseGateV230Check {
                   "startsAt": %d,
                   "endsAt": %d
                 }
-                """.formatted(EVENT_TITLE, startsAt, endsAt)).getAsJsonObject());
+                """.formatted(EVENT_TITLE, startsAt, endsAt));
             String eventId = newEventId(h.hub, before);
             check(eventById(h.hub.publicJson(now), eventId) == null, "Draft event leaked into publicJson");
 
-            h.hub.handleAction(JsonParser.parseString(
-                "{\"action\":\"publishEvent\",\"id\":\"" + eventId + "\"}"
-            ).getAsJsonObject());
+            TestFixtures.action(h.hub, "{\"action\":\"publishEvent\",\"id\":\"" + eventId + "\"}");
             check(eventById(h.hub.publicJson(now), eventId) != null, "Published event missing from publicJson");
             HttpRouter.Response published = h.router.handle(request("GET", "/api/community", null));
             check(published.status() == 200, "Expected GET /api/community 200, got " + published.status());
@@ -285,7 +253,7 @@ public final class ReleaseGateV230Check {
                 "Expected adminTourProgressJson enrolledCount=2 completedCount=2, got " + progress);
 
             h.stop();
-            copyJsonFiles(worldDir, backupDir);
+            TestFixtures.copyFiles(worldDir, backupDir);
             h = startHarness(worldDir, config);
             PinStore.Pin removed = h.pins.deletePin("ne-off", true);
             check(removed != null && "ne-off".equals(removed.id()), "Expected deleted portal pin ne-off");
@@ -303,7 +271,7 @@ public final class ReleaseGateV230Check {
                 "Expected 2 portal pairs to remain listed after pin deletion");
 
             h.stop();
-            copyJsonFiles(backupDir, worldDir);
+            TestFixtures.copyFiles(backupDir, worldDir);
             h = startHarness(worldDir, config);
             check(h.pins.listPins(null).size() == 6, "Expected 6 pins after backup restore");
             JsonObject restored = eventById(h.hub.publicJson(System.currentTimeMillis()), eventId);
@@ -319,8 +287,8 @@ public final class ReleaseGateV230Check {
             if (h != null) {
                 h.stop();
             }
-            deleteTree(worldDir);
-            deleteTree(backupDir);
+            TestFixtures.deleteTree(worldDir);
+            TestFixtures.deleteTree(backupDir);
         }
     }
 }

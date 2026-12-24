@@ -3,12 +3,10 @@ package com.mcwebview;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -16,7 +14,6 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,20 +24,7 @@ public final class EventCalendarCheck {
         DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
 
     private static void check(boolean ok, String detail) {
-        if (!ok) {
-            throw new AssertionError(detail);
-        }
-    }
-
-    private static void deleteTree(Path path) throws IOException {
-        if (!Files.exists(path)) {
-            return;
-        }
-        try (var stream = Files.walk(path)) {
-            for (Path entry : stream.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(entry);
-            }
-        }
+        TestFixtures.check(ok, detail);
     }
 
     private static void verifyWireFormat(String ics, String label) {
@@ -134,7 +118,7 @@ public final class EventCalendarCheck {
     }
 
     private static JsonObject action(CommunityHub hub, String json) {
-        return hub.handleAction(com.google.gson.JsonParser.parseString(json).getAsJsonObject());
+        return TestFixtures.action(hub, json);
     }
 
     private static JsonObject saveEventJson(
@@ -179,7 +163,7 @@ public final class EventCalendarCheck {
     }
 
     public static void main(String[] args) throws Exception {
-        Path dir = Files.createTempDirectory("event-calendar-check");
+        Path dir = TestFixtures.createTempDir("event-calendar-check");
         CommunityHub.WaypointCatalog catalog = CommunityHub.WaypointCatalog.of(
             List.of(),
             List.of(
@@ -364,7 +348,7 @@ public final class EventCalendarCheck {
             try {
                 hub.stop();
             } finally {
-                deleteTree(dir);
+                TestFixtures.deleteTree(dir);
             }
         }
         System.out.println("Event calendar checks passed");

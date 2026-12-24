@@ -17,7 +17,6 @@ import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -59,33 +58,19 @@ public final class ReleaseGateV220Check {
     }
 
     private static void check(boolean ok, String detail) {
-        if (!ok) {
-            throw new AssertionError(detail);
-        }
+        TestFixtures.check(ok, detail);
     }
 
     private static JsonObject action(CommunityHub hub, String json) {
-        return hub.handleAction(JsonParser.parseString(json).getAsJsonObject());
+        return TestFixtures.action(hub, json);
     }
 
     private static JsonObject adminEvent(CommunityHub hub, String id) {
-        for (JsonElement entry : hub.adminJson().getAsJsonArray("events")) {
-            JsonObject ev = entry.getAsJsonObject();
-            if (id.equals(ev.get("id").getAsString())) {
-                return ev;
-            }
-        }
-        return null;
+        return TestFixtures.findEventById(hub.adminJson(), id);
     }
 
     private static JsonObject publicEvent(CommunityHub hub, String id, long now) {
-        for (JsonElement entry : hub.publicJson(now).getAsJsonArray("events")) {
-            JsonObject ev = entry.getAsJsonObject();
-            if (id.equals(ev.get("id").getAsString())) {
-                return ev;
-            }
-        }
-        return null;
+        return TestFixtures.findEventById(hub.publicJson(now), id);
     }
 
     private static Set<String> allEventIds(CommunityHub hub) {
@@ -261,17 +246,6 @@ public final class ReleaseGateV220Check {
         check(currentProgress.get("completedCount").getAsInt() == 2, "Edition 1 completedCount must remain 2");
     }
 
-    private static void deleteTree(Path path) throws IOException {
-        if (!Files.exists(path)) {
-            return;
-        }
-        try (var stream = Files.walk(path)) {
-            for (Path entry : stream.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(entry);
-            }
-        }
-    }
-
     private static WebViewConfig createConfig(HttpServer server) {
         WebViewConfig cfg = new WebViewConfig();
         cfg.discordWebhookUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/api/webhooks/release-gate-token";
@@ -314,7 +288,7 @@ public final class ReleaseGateV220Check {
         });
         server.start();
 
-        Path dir = Files.createTempDirectory("release-gate-v220");
+        Path dir = TestFixtures.createTempDir("release-gate-v220");
         Path communityFile = dir.resolve("mcwebview-community.json");
         Path progressFile = dir.resolve("mcwebview-tour-progress.json");
         Path backupDir = dir.resolve("backup");
@@ -702,7 +676,7 @@ public final class ReleaseGateV220Check {
             hub.stop();
             bridge.stop();
             server.stop(0);
-            deleteTree(dir);
+            TestFixtures.deleteTree(dir);
         }
     }
 }

@@ -5,10 +5,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
-import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -19,16 +17,7 @@ public final class HttpRouterCheck {
     private static final String TOKEN = "test-secret-token";
 
     private static void check(boolean ok, String detail) {
-        if (!ok) throw new AssertionError(detail);
-    }
-
-    private static void deleteTree(Path path) throws IOException {
-        if (!Files.exists(path)) return;
-        try (var stream = Files.walk(path)) {
-            for (Path entry : stream.sorted(java.util.Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(entry);
-            }
-        }
+        TestFixtures.check(ok, detail);
     }
 
     private static HttpRouter.Request request(String method, String path) {
@@ -123,7 +112,7 @@ public final class HttpRouterCheck {
     }
 
     public static void main(String[] args) throws Exception {
-        Path dir = Files.createTempDirectory("http-router-check");
+        Path dir = TestFixtures.createTempDir("http-router-check");
         PinStore pinStore = new PinStore();
         CommunityHub community = new CommunityHub(CommunityHub.WaypointCatalog.fromPinStore(pinStore));
         PlayerAccessManager access = new PlayerAccessManager(null);
@@ -468,7 +457,7 @@ public final class HttpRouterCheck {
                 try {
                     pinStore.stop();
                 } finally {
-                    deleteTree(dir);
+                    TestFixtures.deleteTree(dir);
                 }
             }
         }

@@ -2,7 +2,6 @@ package com.mcwebview;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,7 +20,7 @@ public final class CommunityStorageCheck {
         CommunityHub.WaypointCatalog.of(List.of(), pins));
 
     private static JsonObject action(String fields) {
-        return hub.handleAction(JsonParser.parseString(fields).getAsJsonObject());
+        return TestFixtures.action(hub, fields);
     }
 
     private static JsonObject health() {
@@ -41,7 +40,7 @@ public final class CommunityStorageCheck {
     }
 
     private static void check(boolean ok, String detail) {
-        if (!ok) throw new AssertionError(detail);
+        TestFixtures.check(ok, detail);
     }
 
     private static void checkHealthShape(JsonObject health) {
@@ -131,17 +130,8 @@ public final class CommunityStorageCheck {
             "Public payload leaked storage health");
     }
 
-    private static void deleteTree(Path path) throws IOException {
-        if (!Files.exists(path)) return;
-        try (var stream = Files.walk(path)) {
-            for (Path entry : stream.sorted(java.util.Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(entry);
-            }
-        }
-    }
-
     public static void main(String[] args) throws Exception {
-        Path dir = Files.createTempDirectory("community-storage-check");
+        Path dir = TestFixtures.createTempDir("community-storage-check");
         Path community = dir.resolve("mcwebview-community.json");
         Path tours = dir.resolve("mcwebview-tour-progress.json");
         Path backupCommunity = dir.resolve("backup-community.json");
@@ -267,8 +257,8 @@ public final class CommunityStorageCheck {
 
             // Restore backups and restart: both stores are ready and writable again.
             stopHub();
-            deleteTree(community);
-            deleteTree(tours);
+            TestFixtures.deleteTree(community);
+            TestFixtures.deleteTree(tours);
             Files.copy(backupCommunity, community);
             Files.copy(backupTours, tours);
             restart(community, tours);
@@ -301,7 +291,7 @@ public final class CommunityStorageCheck {
             check(h.get("orphanedGroups").getAsInt() == 2, "orphanedGroups after failed community save");
 
             stopHub();
-            deleteTree(community);
+            TestFixtures.deleteTree(community);
             Files.copy(backupCommunity, community);
             restart(community, tours);
             h = health();
@@ -328,7 +318,7 @@ public final class CommunityStorageCheck {
             check(h.get("orphanedGroups").getAsInt() == 2, "orphanedGroups after failed progress save");
 
             stopHub();
-            deleteTree(tours);
+            TestFixtures.deleteTree(tours);
             Files.copy(backupTours, tours);
             restart(community, tours);
             h = health();
@@ -344,7 +334,7 @@ public final class CommunityStorageCheck {
             System.out.println("Community storage checks passed");
         } finally {
             stopHub();
-            deleteTree(dir);
+            TestFixtures.deleteTree(dir);
         }
     }
 }

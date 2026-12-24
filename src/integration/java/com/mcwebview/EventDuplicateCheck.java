@@ -12,7 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -46,27 +45,19 @@ public final class EventDuplicateCheck {
     private static final LinkedBlockingQueue<JsonObject> webhookRequests = new LinkedBlockingQueue<>();
 
     private static void check(boolean ok, String detail) {
-        if (!ok) throw new AssertionError(detail);
+        TestFixtures.check(ok, detail);
     }
 
     private static JsonObject action(String json) {
-        return hub.handleAction(JsonParser.parseString(json).getAsJsonObject());
+        return TestFixtures.action(hub, json);
     }
 
     private static JsonObject adminEvent(String id) {
-        for (JsonElement entry : hub.adminJson().getAsJsonArray("events")) {
-            JsonObject ev = entry.getAsJsonObject();
-            if (id.equals(ev.get("id").getAsString())) return ev;
-        }
-        return null;
+        return TestFixtures.findEventById(hub.adminJson(), id);
     }
 
     private static JsonObject publicEvent(String id, long now) {
-        for (JsonElement entry : hub.publicJson(now).getAsJsonArray("events")) {
-            JsonObject ev = entry.getAsJsonObject();
-            if (id.equals(ev.get("id").getAsString())) return ev;
-        }
-        return null;
+        return TestFixtures.findEventById(hub.publicJson(now), id);
     }
 
     private static Set<String> allEventIds() {
@@ -116,15 +107,6 @@ public final class EventDuplicateCheck {
         return result;
     }
 
-    private static void deleteTree(Path path) throws IOException {
-        if (!Files.exists(path)) return;
-        try (var stream = Files.walk(path)) {
-            for (Path entry : stream.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(entry);
-            }
-        }
-    }
-
     public static void main(String[] args) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -136,7 +118,7 @@ public final class EventDuplicateCheck {
         });
         server.start();
 
-        Path dir = Files.createTempDirectory("event-duplicate-check");
+        Path dir = TestFixtures.createTempDir("event-duplicate-check");
         Path communityFile = dir.resolve("mcwebview-community.json");
         Path progressFile = dir.resolve("mcwebview-tour-progress.json");
         DiscordWebhookBridge bridge = new DiscordWebhookBridge(true);
@@ -372,7 +354,7 @@ public final class EventDuplicateCheck {
             hub.stop();
             bridge.stop();
             server.stop(0);
-            deleteTree(dir);
+            TestFixtures.deleteTree(dir);
         }
     }
 }

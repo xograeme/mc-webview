@@ -9,20 +9,11 @@ import java.nio.file.Path;
 /** Integration checks for the shared JsonFileStore storage helper. */
 public final class JsonFileStoreCheck {
     private static void check(boolean ok, String detail) {
-        if (!ok) throw new AssertionError(detail);
-    }
-
-    private static void deleteTree(Path path) throws IOException {
-        if (!Files.exists(path)) return;
-        try (var stream = Files.walk(path)) {
-            for (Path entry : stream.sorted(java.util.Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(entry);
-            }
-        }
+        TestFixtures.check(ok, detail);
     }
 
     public static void main(String[] args) throws Exception {
-        Path dir = Files.createTempDirectory("json-file-store-check");
+        Path dir = TestFixtures.createTempDir("json-file-store-check");
         try {
             // Missing file startup.
             Path missingPath = dir.resolve("missing.json");
@@ -142,7 +133,7 @@ public final class JsonFileStoreCheck {
 
             System.out.println("JsonFileStore checks passed");
         } finally {
-            deleteTree(dir);
+            TestFixtures.deleteTree(dir);
         }
     }
 }

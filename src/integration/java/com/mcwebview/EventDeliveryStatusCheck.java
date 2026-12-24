@@ -24,13 +24,13 @@ public final class EventDeliveryStatusCheck {
     );
 
     private static void check(boolean condition, String detail) {
-        if (!condition) throw new AssertionError(detail);
+        TestFixtures.check(condition, detail);
     }
 
     private static JsonObject action(CommunityHub hub, String name, String fields) {
         JsonObject body = JsonParser.parseString("{" + fields + "}").getAsJsonObject();
         body.addProperty("action", name);
-        return hub.handleAction(body);
+        return TestFixtures.action(hub, body.toString());
     }
 
     private static JsonObject findByLabel(JsonObject delivery, String label) {
@@ -114,7 +114,7 @@ public final class EventDeliveryStatusCheck {
         });
         server.start();
 
-        Path dir = Files.createTempDirectory("delivery-status-check");
+        Path dir = TestFixtures.createTempDir("delivery-status-check");
         Path file = dir.resolve("community.json");
         Path progressFile = dir.resolve("mcwebview-tour-progress.json");
         CommunityHub hub = new CommunityHub(CommunityHub.WaypointCatalog.of(List.of(), PINS));
@@ -459,9 +459,7 @@ public final class EventDeliveryStatusCheck {
             hub.stop();
             if (bridge != null) bridge.stop();
             server.stop(0);
-            Files.deleteIfExists(file);
-            Files.deleteIfExists(progressFile);
-            Files.deleteIfExists(dir);
+            TestFixtures.deleteTree(dir);
         }
     }
 
