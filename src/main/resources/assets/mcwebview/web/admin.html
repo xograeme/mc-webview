@@ -19,7 +19,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.2.4</span>
+          <span class="version-badge">v2.2.5</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -444,6 +444,25 @@
             </div>
             <form id="eventForm" class="ops-form" novalidate>
               <p id="eventDuplicateBanner" class="meta-subtle event-duplicate-banner" role="status" hidden></p>
+              <div id="eventRouteImportSection" class="form-field event-route-import">
+                <label for="eventRouteImportUrl">Import from atlas route link <span class="label-opt">(optional)</span></label>
+                <div class="event-route-import-row">
+                  <input id="eventRouteImportUrl" type="url" inputmode="url" placeholder="Paste an atlas route link from this server (/?atlas=1&amp;route=…)" autocomplete="off" aria-describedby="eventRouteImportHint">
+                  <button id="eventRouteImportBtn" class="action-btn" type="button" disabled>Preview route</button>
+                </div>
+                <small id="eventRouteImportHint" class="meta-subtle">Parsed locally in this browser — never fetches remote URLs or adds credentials. Title, start time, and explicit publication are still required.</small>
+                <div id="eventRouteImportFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
+                <div id="eventRouteImportPreview" class="event-route-import-preview hidden" aria-live="polite">
+                  <div class="event-route-import-preview-head">
+                    <strong id="eventRouteImportSummary"></strong>
+                  </div>
+                  <ol id="eventRouteImportList" class="event-route-import-list" aria-label="Imported route preview"></ol>
+                  <div class="event-route-import-actions">
+                    <button id="eventRouteImportApplyBtn" class="action-btn primary" type="button">Use imported route</button>
+                    <button id="eventRouteImportClearBtn" class="action-btn" type="button">Clear preview</button>
+                  </div>
+                </div>
+              </div>
               <div class="form-field">
                 <label for="eventTitle">Title</label>
                 <input id="eventTitle" type="text" maxlength="80" required aria-describedby="eventTitleHint">

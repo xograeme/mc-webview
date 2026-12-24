@@ -548,6 +548,15 @@
   const eventForm = el("eventForm");
   const eventFormHeading = el("eventFormHeading");
   const eventDuplicateBanner = el("eventDuplicateBanner");
+  const eventRouteImportSection = el("eventRouteImportSection");
+  const eventRouteImportUrl = el("eventRouteImportUrl");
+  const eventRouteImportBtn = el("eventRouteImportBtn");
+  const eventRouteImportFeedback = el("eventRouteImportFeedback");
+  const eventRouteImportPreview = el("eventRouteImportPreview");
+  const eventRouteImportSummary = el("eventRouteImportSummary");
+  const eventRouteImportList = el("eventRouteImportList");
+  const eventRouteImportApplyBtn = el("eventRouteImportApplyBtn");
+  const eventRouteImportClearBtn = el("eventRouteImportClearBtn");
   const eventTitle = el("eventTitle");
   const eventDescription = el("eventDescription");
   const eventStartsAt = el("eventStartsAt");
@@ -684,6 +693,7 @@
   let eventDuplicatingFromTitle = "";
   let eventRouteStopIds = [];
   let eventRouteClues = [];
+  let pendingImportedRoute = null;
   let eventStagePreview = new Map();
   let eventListSignature = "";
   let eventDeleteConfirmKey = null;
@@ -2888,6 +2898,146 @@
     }
   }
 
+  function clearEventRouteImportPreview(options = {}) {
+    const { clearInput = false, clearFeedback = true } = options;
+    pendingImportedRoute = null;
+    if (eventRouteImportPreview) eventRouteImportPreview.classList.add("hidden");
+    if (eventRouteImportSummary) eventRouteImportSummary.textContent = "";
+    if (eventRouteImportList) eventRouteImportList.replaceChildren();
+    if (clearInput && eventRouteImportUrl) eventRouteImportUrl.value = "";
+    if (eventRouteImportUrl) eventRouteImportUrl.removeAttribute("aria-invalid");
+    if (clearFeedback) setCommunityFeedback(eventRouteImportFeedback, "", false);
+  }
+
+  function parseAtlasRouteImportLink(rawInput) {
+    const trimmed = String(rawInput ?? "").trim();
+    if (!trimmed) {
+      return { ok: false, error: "Paste an atlas route link from this server first." };
+    }
+    if (trimmed.length > 4096) {
+      return { ok: false, error: "Link is too long to parse." };
+    }
+    const pageOrigin = window.location.origin && window.location.origin !== "null"
+      ? window.location.origin
+      : "";
+    let url;
+    let wasRelative = false;
+    if ((trimmed.startsWith("/") && !trimmed.startsWith("//")) || trimmed.startsWith("?")) {
+      try {
+        url = new URL(trimmed, pageOrigin || "http://localhost");
+        wasRelative = true;
+      } catch {
+        return { ok: false, error: "Enter a valid atlas route link URL." };
+      }
+    } else {
+      try {
+        const candidate = trimmed.startsWith("//")
+          ? `${window.location.protocol === "https:" ? "https:" : "http:"}${trimmed}`
+          : trimmed;
+        url = new URL(candidate);
+      } catch {
+        return { ok: false, error: "Enter a valid atlas route link URL." };
+      }
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return { ok: false, error: "Only http(s) atlas route links from this server can be imported." };
+    }
+    if (url.username || url.password) {
+      return { ok: false, error: "Links containing credentials cannot be imported." };
+    }
+    if (!wasRelative && pageOrigin && url.origin !== pageOrigin) {
+      return {
+        ok: false,
+        error: `This link belongs to another server (${url.origin}). Only atlas route links from this server (${pageOrigin}) can be imported.`,
+      };
+    }
+    const params = url.searchParams;
+    if (params.has("event")) {
+      return {
+        ok: false,
+        error: "Event and scavenger hunt links cannot be imported as a route. Copy an atlas route link (?atlas=1&route=…) instead.",
+      };
+    }
+    for (const key of params.keys()) {
+      const lower = key.toLowerCase();
+      if (lower === "token" || lower === "admintoken" || lower === "secret") {
+        return { ok: false, error: "Links containing credentials cannot be imported." };
+      }
+    }
+    if (params.get("atlas") !== "1") {
+      return {
+        ok: false,
+        error: "Unsupported link format. Copy a shared atlas route link (?atlas=1&route=…) from this server.",
+      };
+    }
+    const rawStops = params.getAll("route");
+    if (rawStops.length === 0) {
+      return { ok: false, error: "This atlas link does not contain any route stops." };
+    }
+    if (rawStops.length < COMMUNITY_EVENT_ROUTE_MIN || rawStops.length > COMMUNITY_EVENT_ROUTE_MAX) {
+      return {
+        ok: false,
+        error: `Imported routes must have between ${COMMUNITY_EVENT_ROUTE_MIN} and ${COMMUNITY_EVENT_ROUTE_MAX} stops (found ${rawStops.length}).`,
+      };
+    }
+    const placeById = new Map((communityData?.places || []).map(p => [String(p.id), p]));
+    const resolved = [];
+    const missingStops = [];
+    for (let i = 0; i < rawStops.length; i++) {
+      const id = typeof rawStops[i] === "string" ? rawStops[i].trim() : "";
+      const place = id ? placeById.get(id) : null;
+      if (!place) {
+        missingStops.push(i + 1);
+      } else {
+        resolved.push({ id: String(place.id), place });
+      }
+    }
+    if (missingStops.length > 0) {
+      return {
+        ok: false,
+        error: `Cannot import route: ${missingStops.length} of ${rawStops.length} ${missingStops.length === 1 ? "stop is" : "stops are"} missing from this world (stop ${missingStops.join(", ")}). Update the route on the map and try again.`,
+      };
+    }
+    const dimensions = [...new Set(resolved.map(r => formatDimName(r.place.dimension)))];
+    return { ok: true, stops: resolved, dimensions };
+  }
+
+  function previewEventRouteImport() {
+    if (!state.unlocked || communityBusy || !communityData) return;
+    const result = parseAtlasRouteImportLink(eventRouteImportUrl ? eventRouteImportUrl.value : "");
+    if (!result.ok) {
+      clearEventRouteImportPreview({ clearInput: false, clearFeedback: false });
+      if (eventRouteImportUrl) eventRouteImportUrl.setAttribute("aria-invalid", "true");
+      setCommunityFeedback(eventRouteImportFeedback, result.error, true);
+      syncEventFormControls();
+      return;
+    }
+    pendingImportedRoute = result.stops;
+    if (eventRouteImportUrl) eventRouteImportUrl.removeAttribute("aria-invalid");
+    const crossDim = result.dimensions.length > 1 ? " (cross-dimension)" : "";
+    if (eventRouteImportSummary) {
+      eventRouteImportSummary.textContent = `${result.stops.length} stops across ${result.dimensions.join(" → ")}${crossDim}`;
+    }
+    if (eventRouteImportList) {
+      const items = result.stops.map((entry, idx) => {
+        const place = entry.place;
+        const li = document.createElement("li");
+        li.className = "event-route-import-item";
+        const name = (place.name || "").trim() || "Unnamed place";
+        li.textContent = `${idx + 1}. ${name} · ${formatDimName(place.dimension)} · X ${place.x}, Z ${place.z}`;
+        return li;
+      });
+      eventRouteImportList.replaceChildren(...items);
+    }
+    if (eventRouteImportPreview) eventRouteImportPreview.classList.remove("hidden");
+    setCommunityFeedback(
+      eventRouteImportFeedback,
+      "Preview ready. Click Use imported route to load these stops into the draft.",
+      false
+    );
+    syncEventFormControls();
+  }
+
   function syncEventFormControls() {
     const loaded = Boolean(communityData);
     const editing = eventEditingKey !== null;
@@ -2936,6 +3086,11 @@
     eventRouteAddBtn.disabled = !loaded || communityBusy || !eventRoutePlace.value || !placeExists
       || eventRouteStopIds.length >= COMMUNITY_EVENT_ROUTE_MAX;
     eventRouteAddBtn.setAttribute("aria-label", "Add stop to route");
+    const hasImportPreview = Boolean(pendingImportedRoute && pendingImportedRoute.length > 0);
+    if (eventRouteImportUrl) eventRouteImportUrl.disabled = !loaded || communityBusy;
+    if (eventRouteImportBtn) eventRouteImportBtn.disabled = !loaded || communityBusy;
+    if (eventRouteImportApplyBtn) eventRouteImportApplyBtn.disabled = !loaded || communityBusy || !hasImportPreview;
+    if (eventRouteImportClearBtn) eventRouteImportClearBtn.disabled = communityBusy || !hasImportPreview;
   }
 
   function resetEventForm(options = {}) {
@@ -2946,6 +3101,7 @@
     eventDuplicatingFromTitle = "";
     eventRouteStopIds = [];
     eventRouteClues = [];
+    clearEventRouteImportPreview({ clearInput: true, clearFeedback: true });
     eventHuntMode.checked = false;
     eventSequentialClues.checked = true;
     eventTitle.value = "";
@@ -2968,6 +3124,7 @@
     eventEditingId = record.id;
     eventDuplicatingFromId = null;
     eventDuplicatingFromTitle = "";
+    clearEventRouteImportPreview({ clearInput: true, clearFeedback: true });
     eventTitle.value = record.title || "";
     eventDescription.value = record.description || "";
     eventStartsAt.value = toLocalDateTimeValue(record.startsAt);
@@ -2995,6 +3152,7 @@
     eventEditingId = null;
     eventDuplicatingFromId = record.id;
     eventDuplicatingFromTitle = (record.title || "").trim() || "Untitled event";
+    clearEventRouteImportPreview({ clearInput: true, clearFeedback: true });
     eventTitle.value = record.title || "";
     eventDescription.value = record.description || "";
     eventStartsAt.value = "";
@@ -4323,6 +4481,76 @@
   eventRoutePlace.addEventListener("change", () => {
     syncEventFormControls();
   });
+
+  if (eventRouteImportUrl) {
+    eventRouteImportUrl.addEventListener("input", () => {
+      eventRouteImportUrl.removeAttribute("aria-invalid");
+      if (pendingImportedRoute) {
+        clearEventRouteImportPreview({ clearInput: false, clearFeedback: true });
+        syncEventFormControls();
+      }
+    });
+    eventRouteImportUrl.addEventListener("keydown", event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        previewEventRouteImport();
+      }
+    });
+  }
+
+  if (eventRouteImportBtn) {
+    eventRouteImportBtn.addEventListener("click", () => {
+      previewEventRouteImport();
+    });
+  }
+
+  if (eventRouteImportApplyBtn) {
+    eventRouteImportApplyBtn.addEventListener("click", () => {
+      if (!state.unlocked || communityBusy || !communityData || !pendingImportedRoute?.length) return;
+      const totalStops = pendingImportedRoute.length;
+      const placeById = new Map((communityData.places || []).map(p => [String(p.id), p]));
+      const missingStops = [];
+      const validatedIds = [];
+      for (let i = 0; i < totalStops; i++) {
+        const id = String(pendingImportedRoute[i]?.id || "").trim();
+        if (!id || !placeById.has(id)) missingStops.push(i + 1);
+        else validatedIds.push(id);
+      }
+      if (missingStops.length > 0) {
+        clearEventRouteImportPreview({ clearInput: false, clearFeedback: false });
+        if (eventRouteImportUrl) eventRouteImportUrl.setAttribute("aria-invalid", "true");
+        setCommunityFeedback(
+          eventRouteImportFeedback,
+          `Cannot apply route: ${missingStops.length} of ${totalStops} ${missingStops.length === 1 ? "stop is" : "stops are"} no longer available in this world (stop ${missingStops.join(", ")}). Preview again after updating the map.`,
+          true
+        );
+        syncEventFormControls();
+        return;
+      }
+      eventTargetType.value = "route";
+      eventRouteStopIds = validatedIds;
+      eventRouteClues = eventRouteStopIds.map(() => "");
+      eventHuntMode.checked = false;
+      eventSequentialClues.checked = true;
+      eventRoutePlace.removeAttribute("aria-invalid");
+      clearEventRouteImportPreview({ clearInput: true, clearFeedback: false });
+      renderEventRouteStops();
+      syncEventFormControls();
+      const message = `Imported ${eventRouteStopIds.length} route stops into the draft. Enter a title and start time, then save as draft and publish explicitly.`;
+      setCommunityFeedback(eventRouteImportFeedback, message, false);
+      setCommunityFeedback(eventFormFeedback, message, false);
+      if (!eventTitle.value.trim()) eventTitle.focus();
+      else eventStartsAt.focus();
+    });
+  }
+
+  if (eventRouteImportClearBtn) {
+    eventRouteImportClearBtn.addEventListener("click", () => {
+      clearEventRouteImportPreview({ clearInput: true, clearFeedback: true });
+      syncEventFormControls();
+      if (eventRouteImportUrl) eventRouteImportUrl.focus();
+    });
+  }
 
   eventRouteAddBtn.addEventListener("click", () => {
     if (communityBusy || !communityData) return;
