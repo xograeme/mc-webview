@@ -1039,6 +1039,10 @@ public final class CommunityHub {
         tourProgress.tickCheckIns(server, this, catalog.pins());
     }
 
+    Map<String, List<String>> recordTourCheckInSamples(List<TourProgressStore.PlayerSample> samples, long now) {
+        return tourProgress.recordCheckInSamples(samples, this, catalog.pins(), now);
+    }
+
     void startNotifications(DiscordWebhookBridge sender) {
         synchronized (lock) {
             bridge = sender;

@@ -239,39 +239,79 @@ final class TourProgressStore {
         return results;
     }
 
+    record PlayerSample(String uuid, String name, String dimension, double x, double z) {}
+
     void tickCheckIns(MinecraftServer server, CommunityHub community, List<CommunityHub.PinInfo> pins) {
         if (server == null || community == null || server.getPlayerManager() == null) {
             return;
         }
+        List<ServerPlayerEntity> playerList = server.getPlayerManager().getPlayerList();
+        if (playerList == null || playerList.isEmpty()) {
+            return;
+        }
+        List<PlayerSample> samples = new ArrayList<>(playerList.size());
+        Map<String, ServerPlayerEntity> playersByUuid = new LinkedHashMap<>();
+        for (ServerPlayerEntity player : playerList) {
+            if (player == null) {
+                continue;
+            }
+            String uuid = player.getUuidAsString();
+            playersByUuid.put(uuid, player);
+            samples.add(new PlayerSample(
+                uuid,
+                player.getName().getString(),
+                player.getEntityWorld().getRegistryKey().getValue().toString(),
+                player.getX(),
+                player.getZ()
+            ));
+        }
+        Map<String, List<String>> feedback = recordCheckInSamples(samples, community, pins, System.currentTimeMillis());
+        for (Map.Entry<String, List<String>> entry : feedback.entrySet()) {
+            ServerPlayerEntity player = playersByUuid.get(entry.getKey());
+            if (player != null) {
+                for (String msg : entry.getValue()) {
+                    player.sendMessage(Text.literal(msg), false);
+                }
+            }
+        }
+    }
+
+    Map<String, List<String>> recordCheckInSamples(
+        List<PlayerSample> samples,
+        CommunityHub community,
+        List<CommunityHub.PinInfo> pins,
+        long now
+    ) {
+        if (samples == null || samples.isEmpty() || community == null) {
+            return Map.of();
+        }
         synchronized (lock) {
             if (!store.isReady()) {
-                return;
+                return Map.of();
             }
         }
         List<CommunityHub.MapEvent> activeEvents = community.getActiveEvents();
         if (activeEvents.isEmpty()) {
-            return;
+            return Map.of();
         }
         Map<String, CommunityHub.PinInfo> pinIndex = indexPins(pins);
-        List<ServerPlayerEntity> feedbackPlayers = new ArrayList<>();
-        List<String> feedbackMessages = new ArrayList<>();
+        Map<String, List<String>> feedbackByUuid = new LinkedHashMap<>();
         boolean changed = false;
-        long now = System.currentTimeMillis();
         Map<String, Map<String, PlayerRecord>> next;
         synchronized (lock) {
             if (!store.isReady()) {
-                return;
+                return Map.of();
             }
             next = deepCopy(events);
-            for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
-                if (player == null) {
+            for (PlayerSample sample : samples) {
+                if (sample == null || sample.uuid() == null || sample.uuid().isBlank() || sample.dimension() == null) {
                     continue;
                 }
-                String playerUuid = player.getUuidAsString();
-                String playerName = player.getName().getString();
-                String dimension = player.getEntityWorld().getRegistryKey().getValue().toString();
-                double px = player.getX();
-                double pz = player.getZ();
+                String playerUuid = sample.uuid();
+                String playerName = sample.name() == null ? "" : sample.name();
+                String dimension = sample.dimension();
+                double px = sample.x();
+                double pz = sample.z();
                 for (CommunityHub.MapEvent event : activeEvents) {
                     // Scheduled events allow early enrollment, but check-ins start at the advertised time.
                     if (now < event.startsAt() || (event.endsAt() > 0 && now >= event.endsAt())) continue;
@@ -306,24 +346,20 @@ final class TourProgressStore {
                         }
                         record.checkIns.put(pin.id(), now);
                         playerChanged = true;
-                        feedbackPlayers.add(player);
-                        feedbackMessages.add(
+                        List<String> msgs = feedbackByUuid.computeIfAbsent(playerUuid, k -> new ArrayList<>());
+                        msgs.add(
                             "Check-in recorded: " + pin.name() + " (" + event.title() + ") ["
                                 + countValidCheckIns(record, stops) + "/" + stops.size() + "]"
                         );
                         if (allStopsCheckedIn(record, stops)) {
                             record.completedAt = now;
-                            feedbackPlayers.add(player);
-                            feedbackMessages.add("Tour completed: " + event.title());
+                            msgs.add("Tour completed: " + event.title());
                         } else {
                             int nextActive = nextUncheckedStageIndex(record, stops);
                             if (nextActive >= 0) {
                                 String clue = clueAt(event, nextActive);
                                 if (!clue.isEmpty()) {
-                                    feedbackPlayers.add(player);
-                                    feedbackMessages.add(
-                                        "Stage " + (nextActive + 1) + " clue: " + clue
-                                    );
+                                    msgs.add("Stage " + (nextActive + 1) + " clue: " + clue);
                                 }
                             }
                         }
@@ -344,16 +380,15 @@ final class TourProgressStore {
                             }
                             record.checkIns.put(pin.id(), now);
                             playerChanged = true;
-                            feedbackPlayers.add(player);
-                            feedbackMessages.add(
+                            feedbackByUuid.computeIfAbsent(playerUuid, k -> new ArrayList<>()).add(
                                 "Check-in recorded: " + pin.name() + " (" + event.title() + ") ["
                                     + countValidCheckIns(record, stops) + "/" + stops.size() + "]"
                             );
                         }
                         if (playerChanged && record.completedAt == 0 && allStopsCheckedIn(record, stops)) {
                             record.completedAt = now;
-                            feedbackPlayers.add(player);
-                            feedbackMessages.add("Tour completed: " + event.title());
+                            feedbackByUuid.computeIfAbsent(playerUuid, k -> new ArrayList<>())
+                                .add("Tour completed: " + event.title());
                         }
                     }
                     if (playerChanged) {
@@ -365,23 +400,17 @@ final class TourProgressStore {
                 }
             }
             if (!changed) {
-                return;
+                return Map.of();
             }
             try {
                 persist(next);
             } catch (TourStorageException e) {
                 LOGGER.warn("Could not persist tour check-ins; progress unchanged: {}", e.getMessage());
-                return;
+                return Map.of();
             }
             events = next;
         }
-        for (int i = 0; i < feedbackPlayers.size(); i++) {
-            // Feedback is delivered in-order after the persisted commit.
-            ServerPlayerEntity player = feedbackPlayers.get(i);
-            if (player != null) {
-                player.sendMessage(Text.literal(feedbackMessages.get(i)), false);
-            }
-        }
+        return feedbackByUuid;
     }
 
     public List<OrphanGroup> orphanedGroups(List<CommunityHub.MapEvent> knownEvents) {

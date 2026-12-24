@@ -23,6 +23,13 @@ Local HTML files start in Demo Preview. You can also use `/?demo=1` and `/admin?
 3. Choose **Save draft**. Check the private draft under **Map events**, then choose **Publish** and **Copy link**. A link such as `/?event=<event-id>` opens the map at that event. **View on map** loads a read-only route or focuses an area. Published upcoming event cards also offer **Add to calendar (.ics)** for a one-time UTC download with a stable event UID. The map link always has the current schedule; imported calendar copies do not update automatically. Hunt clues, player details and admin fields are excluded from the file.
 4. Use **Reschedule** and **Save changes** if plans change. The same link reflects updates. **Cancel** keeps a cancelled card at that link and suppresses pending reminders. **Reopen** restores the event with its existing times and saved progress.
 
+## Plan and import a journey (v2.3.0)
+
+Use the map to plan across dimensions before scheduling an event:
+
+- Open **Find places** to search places, collections and published events together. Compare confirmed Overworld–Nether portal crossings on open route legs, ranked by straight-line combined horizontal distance with known coverage gaps called out. Save named routes locally in the browser, and share exact pins, coverage areas or routes with atlas links (`/?atlas=1&…`).
+- If you are signed in to Server Ops, paste a same-server atlas route link (`/?atlas=1&route=…`) into **New map event → Import from atlas route link** to preview the ordered stops and load them into the draft. The import runs locally in the browser: it never fetches remote URLs or adds credentials. You still need to enter a title and schedule, then explicitly save or publish. Editing the draft leaves saved browser routes untouched.
+
 ## Join and check in
 
 - `/tour list` lists active tours with `[x]`/`[ ]`, title, and `(<event-id>)`. Look for **Scheduled** or **Live now**.
@@ -66,6 +73,6 @@ The **Community storage** card shows event slots used out of 50, Community file 
 
 **Review & clear old records** previews expired announcements and orphaned progress from deleted events separately. Select only what you want to remove and confirm twice. Cleanup never runs automatically, progress for cancelled events is kept because those events can reopen, and clearing affects only this world; backups still retain prior data.
 
-Before maintenance or upgrades, stop the server and copy the whole world, server configuration and mod configuration together, including the Community and progress files. To recover, stop the server, preserve the current files, restore the backup and restart. Recheck storage health, links and consent afterwards. See [v2.2.0 release validation](release-testing-v2.2.0.md) for the full backup, recovery and rollback rehearsal.
+Before maintenance or upgrades, stop the server and copy the whole world, server configuration and mod configuration together, including the Community and progress files. To recover, stop the server, preserve the current files, restore the backup and restart. Recheck storage health, links and consent afterwards. See [v2.2.0 release validation](release-testing-v2.2.0.md) and [v2.3.0 release validation](release-testing-v2.3.0.md) for the full backup, recovery and rollback rehearsal.
 
 Keep the event ID if players may need to leave after cancellation or deletion. See [retention and rollback](release-testing-v2.1.0.md) before removing records.
