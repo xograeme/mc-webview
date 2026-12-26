@@ -36,3 +36,6 @@ jobs:
 
       - name: Run hygiene checks
         run: node scripts/verify-hygiene.mjs
+
+      - name: Run Demo Preview smoke check
+        run: node scripts/smoke-demo-preview.mjs --require-browser

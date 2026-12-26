@@ -1,6 +1,26 @@
 (() => {
   "use strict";
 
+  const AtlasDomain = globalThis.McWebViewAtlasDomain;
+  const {
+    ATLAS_VIEW_VERSION,
+    ATLAS_QUERY_KEYS,
+    ROUTE_STOP_LIMIT,
+    ROUTE_LIBRARY_LIMIT,
+    ROUTE_NAME_MAX,
+    SHARED_COLLECTION_LIMIT,
+    clampCoord,
+    clampZoom,
+    parseMapHash,
+    formatMapHash,
+    parseAtlasIdParam,
+    normalizeAtlasQuery,
+    cleanRouteName,
+    sanitizeRouteIds,
+    sanitizeRouteLibrary,
+    computeEventStatus,
+  } = AtlasDomain;
+
   const POLL_INTERVAL_MS = 1000;
   const COMMUNITY_REFRESH_MS = 5000;
   const TRAIL_MAX_POINTS = 45;
@@ -1600,31 +1620,13 @@
     }
   }
 
-  function normalizeAtlasQuery(value) {
-    return String(value ?? "").normalize("NFD").replace(/\p{M}/gu, "")
-      .toLowerCase().replace(/[:_/-]/g, " ").replace(/\s+/g, " ").trim();
-  }
-
   function getAtlasResults(query) {
-    const terms = query.split(" ");
-    const matches = [];
-    for (const pin of state.pins) {
-      const name = normalizeAtlasQuery(pin.name);
-      const category = getPinCategory(pin.category).label;
-      const dimension = getDimMeta(pin.dimension).label;
-      const kind = pin.radius > 0 ? "Area" : "Waypoint";
-      const searchText = normalizeAtlasQuery(`${pin.name} ${category} ${dimension} ${pin.dimension} ${kind}`);
-      if (!terms.every((term) => searchText.includes(term))) continue;
-      const rank = name === query ? 0 : name.startsWith(query) ? 1 : name.includes(query) ? 2 : 3;
-      matches.push({ pin, category, dimension, kind, rank });
-    }
-    matches.sort((a, b) =>
-      a.rank - b.rank ||
-      a.pin.name.localeCompare(b.pin.name) ||
-      a.dimension.localeCompare(b.dimension) ||
-      String(a.pin.id).localeCompare(String(b.pin.id))
-    );
-    return matches;
+    return AtlasDomain.rankUnifiedAtlasResults({
+      query,
+      pins: state.pins,
+      getCategoryLabel: (cat) => getPinCategory(cat).label,
+      getDimLabel: (dim) => getDimMeta(dim).label,
+    }).places;
   }
 
   const ATLAS_KIND_ORDER = ["place", "collection", "event"];
@@ -1642,11 +1644,6 @@
     Other: 102,
   };
 
-  function getAtlasDimensionGroup(dimLabels) {
-    if (!dimLabels.length) return "Other";
-    return dimLabels.length === 1 ? dimLabels[0] : "Multi-dimension";
-  }
-
   function compareAtlasDimensionGroups(a, b) {
     const rankA = Object.prototype.hasOwnProperty.call(ATLAS_DIM_RANK, a) ? ATLAS_DIM_RANK[a] : 50;
     const rankB = Object.prototype.hasOwnProperty.call(ATLAS_DIM_RANK, b) ? ATLAS_DIM_RANK[b] : 50;
@@ -1654,165 +1651,82 @@
   }
 
   function compareAtlasItems(a, b) {
-    return a.rank - b.rank ||
+    return (b.score || 0) - (a.score || 0) ||
       a.title.localeCompare(b.title) ||
       a.dimensionGroup.localeCompare(b.dimensionGroup) ||
       a.id.localeCompare(b.id);
   }
 
-  function getAtlasSearchRank(query, rawTitle) {
-    const name = normalizeAtlasQuery(rawTitle);
-    if (name === query) return 0;
-    if (name.startsWith(query)) return 1;
-    if (name.includes(query)) return 2;
-    return 3;
-  }
-
-  function getPublicEventClueTexts(event) {
-    if (!event || event.huntMode !== true) return [];
-    const sequential = event.sequentialClues !== false;
-    if (sequential) {
-      const firstClue = typeof event.firstClue === "string" ? event.firstClue.trim() : "";
-      return firstClue ? [firstClue] : [];
-    }
-    const source = Array.isArray(event.clues) && event.clues.length
-      ? event.clues
-      : [typeof event.firstClue === "string" ? event.firstClue : ""];
-    return source.slice(0, 20)
-      .map((clue) => (typeof clue === "string" ? clue.trim() : ""))
-      .filter(Boolean);
-  }
-
-  function getPublicEventDimensions(event) {
-    if (!event || event.huntMode === true) return [];
-    const destination = getEventDestination(event);
-    if (!destination) return [];
-    if (destination.type === "area") {
-      return destination.available && destination.dimension
-        ? [getDimMeta(destination.dimension).label]
-        : [];
-    }
-    if (destination.type === "route" && Array.isArray(destination.stops)) {
-      return [...new Set(
-        destination.stops
-          .filter((stop) => stop && !stop.missing && stop.dimension)
-          .map((stop) => getDimMeta(stop.dimension).label)
-      )];
-    }
-    return [];
-  }
-
   function getUnifiedAtlasResults(query) {
-    const terms = query.split(" ");
-    const places = [];
-    const collectionMatches = [];
-    const events = [];
+    const communityData = state.community.data;
+    const communityEnabled = Boolean(
+      isCommunityAvailable() && communityData?.enabled && communityData.mode === communityMode()
+    );
+    const ranked = AtlasDomain.rankUnifiedAtlasResults({
+      query,
+      pins: state.pins,
+      collections: Array.isArray(collections) ? collections : [],
+      events: communityEnabled && Array.isArray(communityData.events) ? communityData.events : [],
+      communityEnabled,
+      getCategoryLabel: (cat) => getPinCategory(cat).label,
+      getDimLabel: (dim) => getDimMeta(dim).label,
+    });
 
-    for (const { pin, category, dimension, kind, rank } of getAtlasResults(query)) {
-      const id = String(pin.id);
-      const metadata = `${kind} · ${category} · ${dimension} · X ${Math.round(pin.x)}, Z ${Math.round(pin.z)}`;
-      places.push({
-        key: `place:${id}`,
-        kindKey: "place",
-        kindGroup: ATLAS_KIND_LABELS.place,
-        dimensionGroup: dimension,
-        id,
-        title: pin.name,
-        metadata,
-        rank,
-        pin,
-      });
-    }
+    const places = ranked.places.map((item) => ({
+      key: `place:${item.id}`,
+      kindKey: "place",
+      kindGroup: ATLAS_KIND_LABELS.place,
+      dimensionGroup: item.dimensionGroup,
+      id: item.id,
+      title: item.title,
+      metadata: `${item.kind} · ${item.category} · ${item.dimension} · X ${Math.round(item.pin.x)}, Z ${Math.round(item.pin.z)}`,
+      score: item.score,
+      pin: item.pin,
+    }));
 
-    const pinById = new Map((state.pins || []).map((pin) => [pin.id, pin]));
-    const visibleCollections = Array.isArray(collections) ? collections : [];
-    for (const group of visibleCollections) {
-      if (!group || typeof group.id !== "string") continue;
-      const memberIds = Array.isArray(group.pinIds) ? group.pinIds : [];
-      const seen = new Set();
-      const validMembers = [];
-      for (const pinId of memberIds) {
-        if (seen.has(pinId)) continue;
-        seen.add(pinId);
-        const pin = pinById.get(pinId);
-        if (pin) validMembers.push(pin);
-      }
-      const dimLabels = [...new Set(validMembers.map((pin) => getDimMeta(pin.dimension).label))];
-      const dimensionGroup = getAtlasDimensionGroup(dimLabels);
-      const groupTitle = group.name || "Collection";
-      const searchText = normalizeAtlasQuery(`${groupTitle} Collection ${dimLabels.join(" ")}`);
-      if (!terms.every((term) => searchText.includes(term))) continue;
-      const count = validMembers.length;
-      const countLabel = `${count} ${count === 1 ? "place" : "places"}`;
-      const metadata = dimensionGroup === "Other"
+    const collectionMatches = ranked.collections.map((item) => {
+      const countLabel = `${item.memberCount} ${item.memberCount === 1 ? "place" : "places"}`;
+      const metadata = item.dimensionGroup === "Other"
         ? `Collection · ${countLabel}`
-        : `Collection · ${countLabel} · ${dimensionGroup}`;
-      collectionMatches.push({
-        key: `collection:${group.id}`,
+        : `Collection · ${countLabel} · ${item.dimensionGroup}`;
+      return {
+        key: `collection:${item.id}`,
         kindKey: "collection",
         kindGroup: ATLAS_KIND_LABELS.collection,
-        dimensionGroup,
-        id: group.id,
-        title: groupTitle,
+        dimensionGroup: item.dimensionGroup,
+        id: item.id,
+        title: item.title,
         metadata,
         badgeText: "Collection",
         badgeClassName: "atlas-search-kind-badge",
-        rank: getAtlasSearchRank(query, groupTitle),
-        group,
-      });
-    }
+        score: item.score,
+        group: item.group,
+      };
+    });
 
-    const communityData = state.community.data;
-    if (isCommunityAvailable() && communityData?.enabled && communityData.mode === communityMode()
-      && Array.isArray(communityData.events)) {
-      for (const event of communityData.events) {
-        if (!event || !(event.publishedAt > 0)) continue;
-        const eventTitle = event.title || "Event";
-        const status = computeEventStatus(event);
-        const statusMeta = EVENT_STATUS_META[status] || EVENT_STATUS_META.scheduled;
-        const statusLabel = statusMeta.label;
-        const isHunt = event.huntMode === true;
-        const description = typeof event.description === "string" ? event.description : "";
-        const destinationText = describeEventDestination(event);
-        const dimLabels = getPublicEventDimensions(event);
-        const dimensionGroup = isHunt ? "Scavenger hunts" : getAtlasDimensionGroup(dimLabels);
-        const publicExtras = isHunt
-          ? ["Scavenger Hunt", ...getPublicEventClueTexts(event)]
-          : [destinationText, ...dimLabels];
-        const searchText = normalizeAtlasQuery([
-          eventTitle,
-          description,
-          statusLabel,
-          "Event",
-          ...publicExtras,
-        ].join(" "));
-        if (!terms.every((term) => searchText.includes(term))) continue;
-        const recap = status === "ended" && event.recap ? event.recap : null;
-        const metadata = isHunt
-          ? `${statusLabel} · ${destinationText}`
-          : `Event · ${statusLabel} · ${destinationText}`;
-        events.push({
-          key: `event:${event.id}`,
-          kindKey: "event",
-          kindGroup: ATLAS_KIND_LABELS.event,
-          dimensionGroup,
-          id: event.id,
-          title: eventTitle,
-          metadata,
-          status,
-          statusLabel,
-          badgeText: statusLabel,
-          badgeClassName: `event-status-badge ${statusMeta.className} atlas-search-kind-badge`,
-          hasRecap: Boolean(recap),
-          rank: getAtlasSearchRank(query, eventTitle),
-          event,
-        });
-      }
-    }
-
-    places.sort(compareAtlasItems);
-    collectionMatches.sort(compareAtlasItems);
-    events.sort(compareAtlasItems);
+    const events = ranked.events.map((item) => {
+      const statusMeta = EVENT_STATUS_META[item.status] || EVENT_STATUS_META.scheduled;
+      const recap = item.status === "ended" && item.event.recap ? item.event.recap : null;
+      const metadata = item.isHunt
+        ? `${item.statusLabel} · ${item.destinationText}`
+        : `Event · ${item.statusLabel} · ${item.destinationText}`;
+      return {
+        key: `event:${item.id}`,
+        kindKey: "event",
+        kindGroup: ATLAS_KIND_LABELS.event,
+        dimensionGroup: item.dimensionGroup,
+        id: item.id,
+        title: item.title,
+        metadata,
+        status: item.status,
+        statusLabel: item.statusLabel,
+        badgeText: item.statusLabel,
+        badgeClassName: `event-status-badge ${statusMeta.className} atlas-search-kind-badge`,
+        hasRecap: Boolean(recap),
+        score: item.score,
+        event: item.event,
+      };
+    });
 
     const buckets = [places, collectionMatches, events].filter((bucket) => bucket.length > 0);
     const total = places.length + collectionMatches.length + events.length;
@@ -2870,120 +2784,19 @@
     }
   }
 
-  function computeEventStatus(event, now = Date.now()) {
-    if (!event || !(event.publishedAt > 0)) return "draft";
-    if (event.cancelledAt > 0) return "cancelled";
-    if (now < event.startsAt) return "scheduled";
-    if (event.endsAt > 0 && now >= event.endsAt) return "ended";
-    return "live";
-  }
-
   function getEventDestination(event) {
     const pins = Array.isArray(state.pins) ? state.pins : [];
-    const stored = event?.destination && typeof event.destination === "object" ? event.destination : null;
-    if (event?.huntMode === true || (stored && stored.type === "hunt")) {
-      const rawStageCount = Math.floor(Number(event?.stageCount));
-      const storedStageCount = Math.floor(Number(stored?.stageCount));
-      const stageCount = Number.isFinite(rawStageCount) && rawStageCount > 0
-        ? rawStageCount
-        : (Number.isFinite(storedStageCount) && storedStageCount > 0 ? storedStageCount : 0);
-      const sequentialClues = event?.sequentialClues !== false;
-      const firstClue = typeof event?.firstClue === "string" && event.firstClue
-        ? event.firstClue
-        : (typeof stored?.firstClue === "string" ? stored.firstClue : "");
-      return {
-        type: "hunt",
-        available: stored && typeof stored.available === "boolean" ? stored.available : stageCount > 0,
-        stageCount,
-        sequentialClues,
-        firstClue,
-      };
-    }
-    if (event?.targetType === "route") {
-      const ids = Array.isArray(event.routePinIds) ? event.routePinIds : [];
-      if (!pins.length && stored && stored.type === "route") return stored;
-      const pinById = new Map(pins.map((pin) => [pin.id, pin]));
-      const stops = ids.map((id) => {
-        const pin = pinById.get(id);
-        if (!pin) return { id, name: "", dimension: "", x: 0, z: 0, missing: true };
-        return {
-          id,
-          name: pin.name || "",
-          dimension: pin.dimension || "",
-          x: Number(pin.x) || 0,
-          z: Number(pin.z) || 0,
-          missing: false,
-        };
-      });
-      const resolved = stops.filter((stop) => !stop.missing);
-      const first = resolved[0] || null;
-      return {
-        type: "route",
-        available: resolved.length > 0,
-        stopCount: stops.length,
-        missingStops: stops.length - resolved.length,
-        firstStop: first
-          ? { id: first.id, name: first.name, dimension: first.dimension, x: first.x, z: first.z }
-          : null,
-        stops,
-      };
-    }
-    const pin = pins.find((item) => item.id === event?.areaPinId);
-    if (pin && pin.radius > 0) {
-      return {
-        type: "area",
-        available: true,
-        pinId: pin.id,
-        name: pin.name || "",
-        dimension: pin.dimension || "",
-        x: Number(pin.x) || 0,
-        y: Number(pin.y) || 0,
-        z: Number(pin.z) || 0,
-        radius: Number(pin.radius) || 0,
-      };
-    }
-    if (!pins.length && stored && stored.type === "area") return stored;
-    return {
-      type: "area",
-      available: false,
-      pinId: event?.areaPinId || "",
-      name: "",
-      dimension: "",
-      x: 0,
-      y: 0,
-      z: 0,
-      radius: 0,
-    };
+    const pinMap = new Map(pins.map((pin) => [pin.id, pin]));
+    return AtlasDomain.computeEventDestination(event, pinMap, {
+      fallbackToStoredWhenEmpty: true,
+    });
   }
 
   function describeEventDestination(event) {
-    const destination = getEventDestination(event);
-    if (!destination) return "Destination unavailable.";
-    if (destination.type === "hunt") {
-      const stageCount = Number.isFinite(Number(destination.stageCount)) ? Number(destination.stageCount) : 0;
-      const mode = destination.sequentialClues === false ? "Open clues" : "Progressive clues";
-      return stageCount > 0
-        ? `Scavenger Hunt · ${stageCount} stage${stageCount === 1 ? "" : "s"} · ${mode}`
-        : `Scavenger Hunt · ${mode}`;
-    }
-    if (destination.type === "area") {
-      if (!destination.available) return "Area unavailable.";
-      const name = destination.name || "Area";
-      const dimension = destination.dimension ? `${getDimMeta(destination.dimension).label} · ` : "";
-      const x = Math.round(Number(destination.x) || 0);
-      const z = Math.round(Number(destination.z) || 0);
-      return `${name} · ${dimension}X ${x}, Z ${z}`;
-    }
-    const stopCount = Number.isFinite(Number(destination.stopCount))
-      ? Number(destination.stopCount)
-      : (Array.isArray(destination.stops) ? destination.stops.length : 0);
-    const missing = Number(destination.missingStops) || 0;
-    let text = destination.available ? `${stopCount} stop${stopCount === 1 ? "" : "s"}` : "Route unavailable.";
-    if (!destination.available && stopCount > 0) {
-      text += ` · ${stopCount} stop${stopCount === 1 ? "" : "s"}`;
-    }
-    if (missing > 0) text += ` · ${missing} missing stop${missing === 1 ? "" : "s"}`;
-    return text;
+    return AtlasDomain.describeEventDestination(getEventDestination(event), {
+      formatDimName: (dim) => getDimMeta(dim).label,
+      style: "public",
+    });
   }
 
   function getPublishedCommunityEvent(eventId) {
@@ -3710,9 +3523,6 @@
   });
 
   // Route drafts are local to the browser. The planner never requests terrain.
-  const ROUTE_STOP_LIMIT = 20;
-  const ROUTE_LIBRARY_LIMIT = 24;
-  const ROUTE_NAME_MAX = 64;
   const ROUTE_GRID = 16;
   const ROUTE_GRID_LIMIT = 1024;
   const coverageBtn = document.getElementById("coverageBtn");
@@ -3803,15 +3613,7 @@
 
   function isOpenOverworldNetherLeg(leg, from, to) {
     if (leg?.kind !== "open" || !from || !to) return false;
-    return (from.dimension === "minecraft:overworld" && to.dimension === "minecraft:the_nether")
-      || (from.dimension === "minecraft:the_nether" && to.dimension === "minecraft:overworld");
-  }
-
-  function crossingStopsToInsert(from, to, entrance, exit) {
-    const stops = [];
-    if (from.id !== entrance.id) stops.push(entrance.id);
-    if (to.id !== exit.id) stops.push(exit.id);
-    return stops;
+    return AtlasDomain.isOpenOverworldNetherDimensions(from.dimension, to.dimension);
   }
 
   function evaluateLegCoverage(from, to, checkedTiles) {
@@ -3899,42 +3701,16 @@
   function getPortalCrossingCandidates(from, to) {
     if (!Array.isArray(state.portalPairs) || !from || !to) return [];
     const checkedTiles = new Map();
-    const seenPairIds = new Set();
-    const candidates = [];
+    const validPairs = [];
     for (const rawPair of state.portalPairs) {
       const valid = validPortalPair(rawPair);
-      if (!valid) continue;
-      const { pair, ow, nether } = valid;
-      const pairId = String(pair.id ?? `${ow.id}:${nether.id}`);
-      if (seenPairIds.has(pairId)) continue;
-      seenPairIds.add(pairId);
-      const entrance = from.dimension === "minecraft:overworld" ? ow : nether;
-      const exit = from.dimension === "minecraft:overworld" ? nether : ow;
-      const leg1Dist = Math.hypot(entrance.x - from.x, entrance.z - from.z);
-      const leg2Dist = Math.hypot(to.x - exit.x, to.z - exit.z);
-      const combinedDist = leg1Dist + leg2Dist;
-      const leg1Coverage = evaluateLegCoverage(from, entrance, checkedTiles);
-      const leg2Coverage = evaluateLegCoverage(exit, to, checkedTiles);
-      const stopsToInsert = crossingStopsToInsert(from, to, entrance, exit);
-      candidates.push({
-        pairId,
-        pair,
-        entrance,
-        exit,
-        leg1Dist,
-        leg2Dist,
-        combinedDist,
-        leg1Coverage,
-        leg2Coverage,
-        stopsToInsert,
-      });
+      if (valid) validPairs.push(valid);
     }
-    candidates.sort((a, b) =>
-      a.combinedDist - b.combinedDist ||
-      a.entrance.name.localeCompare(b.entrance.name) ||
-      a.pairId.localeCompare(b.pairId)
-    );
-    return candidates;
+    return AtlasDomain.rankPortalCrossingPairs(from, to, validPairs).map((candidate) => ({
+      ...candidate,
+      leg1Coverage: evaluateLegCoverage(from, candidate.entrance, checkedTiles),
+      leg2Coverage: evaluateLegCoverage(candidate.exit, to, checkedTiles),
+    }));
   }
 
   function choosePortalCrossing(legIndex, expectedFromId, expectedToId, pairId) {
@@ -3962,7 +3738,7 @@
     const { ow, nether } = valid;
     const entrance = from.dimension === "minecraft:overworld" ? ow : nether;
     const exit = from.dimension === "minecraft:overworld" ? nether : ow;
-    const stopsToInsert = crossingStopsToInsert(from, to, entrance, exit);
+    const stopsToInsert = AtlasDomain.crossingStopsToInsert(from.id, to.id, entrance.id, exit.id);
     if (routeIds.length + stopsToInsert.length > ROUTE_STOP_LIMIT) {
       syncRoute();
       routeStatus.textContent = `Cannot insert crossing: would exceed the ${ROUTE_STOP_LIMIT}-stop limit (${routeIds.length}/${ROUTE_STOP_LIMIT} stops). Remove stops first.`;
@@ -4078,68 +3854,16 @@
     return "mcwebview_route_library_v1_" + routeModeKey();
   }
 
-  function cleanRouteName(raw) {
-    return String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, ROUTE_NAME_MAX);
-  }
-
-  function sanitizeRouteIds(raw) {
-    return Array.isArray(raw)
-      ? raw.filter(id => typeof id === "string" && id.length <= 120).slice(0, ROUTE_STOP_LIMIT)
-      : [];
-  }
-
-  function sanitizeRouteLibrary(raw) {
-    const list = Array.isArray(raw?.routes) ? raw.routes : [];
-    const seen = new Set();
-    const routes = [];
-    for (const item of list) {
-      if (routes.length >= ROUTE_LIBRARY_LIMIT) break;
-      if (!item || typeof item.id !== "string") continue;
-      const id = item.id.trim().slice(0, 80);
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      const name = cleanRouteName(item.name) || `Route ${routes.length + 1}`;
-      const ids = sanitizeRouteIds(item.ids);
-      const updatedAt = Number.isFinite(item.updatedAt) && item.updatedAt > 0 ? Math.floor(item.updatedAt) : Date.now();
-      routes.push({ id, name, ids, updatedAt });
-    }
-    const activeId = typeof raw?.activeId === "string" && seen.has(raw.activeId) ? raw.activeId : null;
-    return { activeId, routes };
-  }
-
   function makeRouteEntryId() {
     return "rt-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);
   }
 
   function makeUniqueRouteName(base = "Route") {
-    const existing = new Set(savedRoutes.map(route => route.name.toLowerCase()));
-    const cleanBase = cleanRouteName(base) || "Route";
-    if (base !== "Route" && !existing.has(cleanBase.toLowerCase())) {
-      return cleanBase;
-    }
-    let n = 1;
-    while (n < 1000) {
-      const suffix = ` ${n}`;
-      const candidate = cleanBase.slice(0, ROUTE_NAME_MAX - suffix.length).trimEnd() + suffix;
-      if (!existing.has(candidate.toLowerCase())) return candidate;
-      n++;
-    }
-    return cleanBase.slice(0, ROUTE_NAME_MAX);
+    return AtlasDomain.makeUniqueRouteName(savedRoutes, base);
   }
 
   function makeUniqueCopyName(name) {
-    const existing = new Set(savedRoutes.map(route => route.name.toLowerCase()));
-    const clean = cleanRouteName(name) || "Route";
-    const base = clean.endsWith(" copy") ? clean : `${clean.slice(0, ROUTE_NAME_MAX - 5).trimEnd()} copy`;
-    if (!existing.has(base.toLowerCase())) return base;
-    let n = 2;
-    while (n < 1000) {
-      const suffix = ` ${n}`;
-      const candidate = base.slice(0, ROUTE_NAME_MAX - suffix.length).trimEnd() + suffix;
-      if (!existing.has(candidate.toLowerCase())) return candidate;
-      n++;
-    }
-    return base.slice(0, ROUTE_NAME_MAX);
+    return AtlasDomain.makeUniqueCopyName(savedRoutes, name);
   }
 
   function updateRouteStorageWarning() {
@@ -7856,69 +7580,6 @@
   }
 
   // Camera Actions & Shareable Map Deep-Links
-  const DIM_HASH_ALIASES = {
-    overworld: "minecraft:overworld",
-    nether: "minecraft:the_nether",
-    the_nether: "minecraft:the_nether",
-    end: "minecraft:the_end",
-    the_end: "minecraft:the_end",
-  };
-
-  const MAX_WORLD_COORD = 30000000;
-
-  function clampCoord(v) {
-    return Math.max(-MAX_WORLD_COORD, Math.min(MAX_WORLD_COORD, v));
-  }
-
-  function clampZoom(z) {
-    return Math.max(0.015, Math.min(8, z));
-  }
-
-  function parseMapHash(hashStr) {
-    if (typeof hashStr !== "string") return null;
-    const stripped = hashStr.replace(/^#\/?/, "").replace(/\/+$/, "").trim();
-    if (!stripped) return null;
-    const parts = stripped.split("/");
-    if (parts.length !== 3 && parts.length !== 4) return null;
-
-    let rawDim;
-    try {
-      rawDim = decodeURIComponent(parts[0]).trim();
-    } catch {
-      return null;
-    }
-    if (!rawDim) return null;
-
-    const dimension = DIM_HASH_ALIASES[rawDim.toLowerCase()] || rawDim;
-    if (!/^(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+$/i.test(dimension)) return null;
-
-    if (parts[1] === "" || parts[2] === "") return null;
-    const rawX = Number(parts[1]);
-    const rawZ = Number(parts[2]);
-    if (!Number.isFinite(rawX) || !Number.isFinite(rawZ)) return null;
-    const x = clampCoord(rawX);
-    const z = clampCoord(rawZ);
-
-    let zoom = null;
-    if (parts.length === 4) {
-      if (parts[3] === "") return null;
-      const zNum = Number(parts[3]);
-      if (!Number.isFinite(zNum)) return null;
-      zoom = clampZoom(zNum);
-    }
-    return { dimension, x, z, zoom };
-  }
-
-  function formatMapHash(dim, x, z, zoom) {
-    const safeDim = typeof dim === "string" && dim.trim() ? dim.trim() : "minecraft:overworld";
-    const rx = Number.isFinite(x) ? (Math.round(x) || 0) : 0;
-    const rz = Number.isFinite(z) ? (Math.round(z) || 0) : 0;
-    const clamped = clampZoom(Number.isFinite(zoom) ? zoom : 1);
-    const decimals = clamped < 0.1 ? 3 : 2;
-    const rzoom = Number(clamped.toFixed(decimals));
-    return `#${safeDim.replace(/\//g, "%2F")}/${rx}/${rz}/${rzoom}`;
-  }
-
   function buildMapUrl(dim, x, z, zoom) {
     const hash = formatMapHash(dim, x, z, zoom);
     try {
@@ -7931,9 +7592,6 @@
     }
   }
 
-  const ATLAS_VIEW_VERSION = "1";
-  const SHARED_COLLECTION_LIMIT = 48;
-  const ATLAS_QUERY_KEYS = ["atlas", "layers", "collection", "route", "routeVisible", "tour", "event", "pin", "area"];
   let pendingAtlasTarget = null;
   const ATLAS_LAYERS = [
     ["elevation", "showElevation", toggleElevationBtn],
@@ -7957,21 +7615,6 @@
     atlasViewNoticeEl.textContent = message;
     atlasViewNoticeEl.classList.toggle("hidden", !message);
     updateNoticesOffset();
-  }
-
-  function parseAtlasIdParam(query, key) {
-    if (!query.has(key)) return { present: false, id: null, malformed: false };
-    const raw = query.get(key);
-    if (
-      typeof raw !== "string"
-      || raw.length === 0
-      || raw.length > 120
-      || raw.includes("..")
-      || !/^[A-Za-z0-9._:-]{1,120}$/.test(raw)
-    ) {
-      return { present: true, id: null, malformed: true };
-    }
-    return { present: true, id: raw, malformed: false };
   }
 
   function applyPendingAtlasTarget() {
@@ -8039,9 +7682,6 @@
     const x = options.x ?? state.camera.targetX;
     const z = options.z ?? state.camera.targetZ;
     const zoom = options.zoom ?? state.camera.targetZoom;
-    const url = new URL(buildMapUrl(dim, x, z, zoom));
-    const query = url.searchParams;
-    query.set("atlas", ATLAS_VIEW_VERSION);
 
     const hasExplicitPin = Boolean(options.pin);
     const targetPin = hasExplicitPin
@@ -8065,50 +7705,38 @@
     if (validPin && !layers.includes("pins")) layers.push("pins");
     if (state.showMist) layers.push("mist");
     if (coverageOpen() || options.includeCoverage || validArea) layers.push("coverage");
-    query.set("layers", layers.join(","));
-    query.delete("demo");
-    if (state.demoMode) query.set("demo", "1");
-    for (const id of selectedCollections) query.append("collection", id);
+
     const availablePins = new Set(state.pins.map(pin => pin.id));
     const sharedStops = routeIds.map(id => availablePins.has(id) ? id : "");
-    if (sharedStops.some(Boolean)) {
-      for (const id of sharedStops) query.append("route", id);
-      if (!routeVisible.checked) query.set("routeVisible", "0");
-    }
-    if (validPin) query.set("pin", targetPin.id);
-    if (validArea) query.set("area", targetArea.id);
-    return url.href;
+
+    return AtlasDomain.buildAtlasViewUrl(window.location.href, {
+      dim,
+      x,
+      z,
+      zoom,
+      layers,
+      demo: state.demoMode,
+      collections: selectedCollections,
+      routeStops: sharedStops,
+      routeVisible: routeVisible.checked,
+      pinId: validPin ? targetPin.id : undefined,
+      areaId: validArea ? targetArea.id : undefined,
+    });
   }
 
   function restoreAtlasView() {
-    const query = new URLSearchParams(location.search);
-    const version = query.get("atlas");
-    if (version === null) {
-      const legacyCollection = query.get("collection");
-      if (legacyCollection && legacyCollection.length <= 120) pendingCollections = [legacyCollection];
+    const parsed = AtlasDomain.parseAtlasViewParams(location.search, window.location.hash);
+    if (!parsed.isAtlas) {
+      if (parsed.legacyCollection) pendingCollections = [parsed.legacyCollection];
       return;
     }
-    if (version !== ATLAS_VIEW_VERSION) return;
+    if (!parsed.supportedVersion) return;
     pendingDemoTour = false;
+    pendingAtlasTarget = parsed.target;
+    pendingCollections = parsed.collections;
 
-    const initialHash = parseMapHash(window.location.hash);
-    const pinParam = parseAtlasIdParam(query, "pin");
-    const areaParam = parseAtlasIdParam(query, "area");
-    pendingAtlasTarget = (pinParam.present || areaParam.present)
-      ? {
-          pinId: pinParam.id,
-          pinMalformed: pinParam.malformed,
-          areaId: areaParam.id,
-          areaMalformed: areaParam.malformed,
-          hadHash: Boolean(initialHash),
-          hashDim: initialHash?.dimension || null,
-        }
-      : null;
-
-    pendingCollections = [...new Set(query.getAll("collection").filter(id => id && id.length <= 120))]
-      .slice(0, SHARED_COLLECTION_LIMIT);
-    if (query.has("layers")) {
-      const layers = new Set(query.get("layers").split(","));
+    if (parsed.hasLayers) {
+      const layers = new Set(parsed.layers);
       for (const [name, property, button] of ATLAS_LAYERS) {
         state[property] = layers.has(name);
         syncLayerButton(button, state[property]);
@@ -8119,11 +7747,10 @@
       if (layers.has("coverage")) setCoverageOpen(true, false);
     }
 
-    const stops = query.getAll("route").slice(0, ROUTE_STOP_LIMIT).map(id => id.length <= 120 ? id : "");
-    if (!stops.some(Boolean)) return;
+    if (!parsed.routeStops.some(Boolean)) return;
     sharedRoute = true;
-    routeIds = stops;
-    routeVisible.checked = query.get("routeVisible") !== "0";
+    routeIds = parsed.routeStops;
+    routeVisible.checked = parsed.routeVisible;
     sharedRouteControls.classList.remove("hidden");
     renderRouteLibrary();
     if (!coverageOpen()) setRouteOpen(true, false);

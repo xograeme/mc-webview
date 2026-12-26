@@ -1,6 +1,12 @@
 (() => {
   "use strict";
 
+  const AtlasDomain = globalThis.McWebViewAtlasDomain;
+  const {
+    COMMUNITY_EVENT_ROUTE_MIN,
+    COMMUNITY_EVENT_ROUTE_MAX,
+  } = AtlasDomain;
+
   const TOKEN_KEY = "mcwebview_admin_token";
   const POLL_MS = 3000;
 
@@ -605,8 +611,6 @@
   const COMMUNITY_EVENT_TITLE_MAX = 80;
   const COMMUNITY_EVENT_DESCRIPTION_MAX = 1000;
   const COMMUNITY_EVENT_MAX = 50;
-  const COMMUNITY_EVENT_ROUTE_MIN = 2;
-  const COMMUNITY_EVENT_ROUTE_MAX = 20;
   const COMMUNITY_EVENT_CLUE_MAX = 300;
   const DEMO_NOTIFY_PREVIEW = "Sample event: Lantern Walk starts in 15 minutes at Spawn Plaza.\nThis is a fictitious demo event. No Discord message is sent.";
   const ACCESS_NAME_MAX = 32;
@@ -2118,11 +2122,7 @@
   }
 
   function communityEventStatus(item, now) {
-    if (!(item.publishedAt > 0)) return "draft";
-    if (item.cancelledAt > 0) return "cancelled";
-    if (now < item.startsAt) return "scheduled";
-    if (item.endsAt > 0 && now >= item.endsAt) return "ended";
-    return "live";
+    return AtlasDomain.computeEventStatus(item, now);
   }
 
   function formatEventTime(ms) {
@@ -2154,65 +2154,22 @@
     return (data?.areas || []).find(item => String(item.id) === key) || null;
   }
 
+  function buildEventPinMap(data) {
+    const map = new Map();
+    for (const item of (data?.areas || [])) {
+      if (item && item.id != null) map.set(String(item.id), item);
+    }
+    for (const item of (data?.places || [])) {
+      if (item && item.id != null) map.set(String(item.id), item);
+    }
+    return map;
+  }
+
   function computeEventDestination(item, data) {
-    if (item.targetType === "route") {
-      const stopIds = Array.isArray(item.routePinIds) ? item.routePinIds : [];
-      const stops = stopIds.map(id => {
-        const pin = findEventPin(data, id);
-        if (!pin) {
-          return { id: String(id), name: "", dimension: "", x: 0, z: 0, missing: true };
-        }
-        return {
-          id: String(pin.id),
-          name: pin.name || "",
-          dimension: pin.dimension || "",
-          x: Number(pin.x) || 0,
-          z: Number(pin.z) || 0,
-          missing: false,
-        };
-      });
-      const resolved = stops.filter(stop => !stop.missing);
-      const firstStop = resolved.length ? {
-        id: resolved[0].id,
-        name: resolved[0].name,
-        dimension: resolved[0].dimension,
-        x: resolved[0].x,
-        z: resolved[0].z,
-      } : null;
-      return {
-        type: "route",
-        available: resolved.length > 0,
-        stopCount: stops.length,
-        missingStops: stops.length - resolved.length,
-        firstStop,
-        stops,
-      };
-    }
-    const pin = findEventPin(data, item.areaPinId);
-    if (!pin || !(Number(pin.radius) > 0)) {
-      return {
-        type: "area",
-        available: false,
-        pinId: String(item.areaPinId || ""),
-        name: "",
-        dimension: "",
-        x: 0,
-        y: 0,
-        z: 0,
-        radius: 0,
-      };
-    }
-    return {
-      type: "area",
-      available: true,
-      pinId: String(pin.id),
-      name: pin.name || "",
-      dimension: pin.dimension || "",
-      x: Number(pin.x) || 0,
-      y: Number(pin.y) || 0,
-      z: Number(pin.z) || 0,
-      radius: Number(pin.radius) || 0,
-    };
+    return AtlasDomain.computeEventDestination(item, buildEventPinMap(data), {
+      formatDimName,
+      includeHunt: false,
+    });
   }
 
   function resolveEventDestination(item, data) {
@@ -2225,35 +2182,7 @@
   }
 
   function describeEventDestination(destination) {
-    if (!destination) return "Destination unavailable";
-    if (destination.type === "area") {
-      if (!destination.available) {
-        const pin = destination.pinId ? `pin ${destination.pinId}` : "area pin";
-        return `Area unavailable · ${pin} is missing or has no radius`;
-      }
-      const name = destination.name || "Unnamed area";
-      return `Area ${name} · ${formatDimName(destination.dimension)} · X ${destination.x}, Z ${destination.z} · radius ${destination.radius}`;
-    }
-    if (destination.type === "hunt") {
-      const stageCount = Math.max(0, Number(destination.stageCount) || Number(destination.stopCount) || 0);
-      const missingStops = Math.max(0, Number(destination.missingStops) || 0);
-      let text = `Scavenger hunt · ${stageCount} stage${stageCount === 1 ? "" : "s"}`;
-      if (destination.sequentialClues === false) text += " · open clues";
-      else text += " · sequential clues";
-      if (missingStops > 0) text += ` · ${missingStops} missing pin${missingStops === 1 ? "" : "s"}`;
-      if (!destination.available) text += " · unavailable";
-      return text;
-    }
-    if (destination.type === "route") {
-      const stopCount = Math.max(0, Number(destination.stopCount) || 0);
-      const missingStops = Math.max(0, Number(destination.missingStops) || 0);
-      let text = `Route · ${stopCount} stop${stopCount === 1 ? "" : "s"}`;
-      if (missingStops > 0) text += ` · ${missingStops} missing pin${missingStops === 1 ? "" : "s"}`;
-      if (!destination.available) text += " · unavailable";
-      else if (destination.firstStop) text += ` · starts at ${destination.firstStop.name || destination.firstStop.id}`;
-      return text;
-    }
-    return "Destination unavailable";
+    return AtlasDomain.describeEventDestination(destination, { formatDimName });
   }
 
   function buildEventLink(id) {
@@ -2910,96 +2839,14 @@
   }
 
   function parseAtlasRouteImportLink(rawInput) {
-    const trimmed = String(rawInput ?? "").trim();
-    if (!trimmed) {
-      return { ok: false, error: "Paste an atlas route link from this server first." };
-    }
-    if (trimmed.length > 4096) {
-      return { ok: false, error: "Link is too long to parse." };
-    }
-    const pageOrigin = window.location.origin && window.location.origin !== "null"
-      ? window.location.origin
-      : "";
-    let url;
-    let wasRelative = false;
-    if ((trimmed.startsWith("/") && !trimmed.startsWith("//")) || trimmed.startsWith("?")) {
-      try {
-        url = new URL(trimmed, pageOrigin || "http://localhost");
-        wasRelative = true;
-      } catch {
-        return { ok: false, error: "Enter a valid atlas route link URL." };
-      }
-    } else {
-      try {
-        const candidate = trimmed.startsWith("//")
-          ? `${window.location.protocol === "https:" ? "https:" : "http:"}${trimmed}`
-          : trimmed;
-        url = new URL(candidate);
-      } catch {
-        return { ok: false, error: "Enter a valid atlas route link URL." };
-      }
-    }
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      return { ok: false, error: "Only http(s) atlas route links from this server can be imported." };
-    }
-    if (url.username || url.password) {
-      return { ok: false, error: "Links containing credentials cannot be imported." };
-    }
-    if (!wasRelative && pageOrigin && url.origin !== pageOrigin) {
-      return {
-        ok: false,
-        error: `This link belongs to another server (${url.origin}). Only atlas route links from this server (${pageOrigin}) can be imported.`,
-      };
-    }
-    const params = url.searchParams;
-    if (params.has("event")) {
-      return {
-        ok: false,
-        error: "Event and scavenger hunt links cannot be imported as a route. Copy an atlas route link (?atlas=1&route=…) instead.",
-      };
-    }
-    for (const key of params.keys()) {
-      const lower = key.toLowerCase();
-      if (lower === "token" || lower === "admintoken" || lower === "secret") {
-        return { ok: false, error: "Links containing credentials cannot be imported." };
-      }
-    }
-    if (params.get("atlas") !== "1") {
-      return {
-        ok: false,
-        error: "Unsupported link format. Copy a shared atlas route link (?atlas=1&route=…) from this server.",
-      };
-    }
-    const rawStops = params.getAll("route");
-    if (rawStops.length === 0) {
-      return { ok: false, error: "This atlas link does not contain any route stops." };
-    }
-    if (rawStops.length < COMMUNITY_EVENT_ROUTE_MIN || rawStops.length > COMMUNITY_EVENT_ROUTE_MAX) {
-      return {
-        ok: false,
-        error: `Imported routes must have between ${COMMUNITY_EVENT_ROUTE_MIN} and ${COMMUNITY_EVENT_ROUTE_MAX} stops (found ${rawStops.length}).`,
-      };
-    }
-    const placeById = new Map((communityData?.places || []).map(p => [String(p.id), p]));
-    const resolved = [];
-    const missingStops = [];
-    for (let i = 0; i < rawStops.length; i++) {
-      const id = typeof rawStops[i] === "string" ? rawStops[i].trim() : "";
-      const place = id ? placeById.get(id) : null;
-      if (!place) {
-        missingStops.push(i + 1);
-      } else {
-        resolved.push({ id: String(place.id), place });
-      }
-    }
-    if (missingStops.length > 0) {
-      return {
-        ok: false,
-        error: `Cannot import route: ${missingStops.length} of ${rawStops.length} ${missingStops.length === 1 ? "stop is" : "stops are"} missing from this world (stop ${missingStops.join(", ")}). Update the route on the map and try again.`,
-      };
-    }
-    const dimensions = [...new Set(resolved.map(r => formatDimName(r.place.dimension)))];
-    return { ok: true, stops: resolved, dimensions };
+    return AtlasDomain.parseAtlasRouteImportLink(rawInput, {
+      pageOrigin: window.location.origin,
+      pageProtocol: window.location.protocol,
+      places: communityData?.places || [],
+      formatDimName,
+      minStops: COMMUNITY_EVENT_ROUTE_MIN,
+      maxStops: COMMUNITY_EVENT_ROUTE_MAX,
+    });
   }
 
   function previewEventRouteImport() {

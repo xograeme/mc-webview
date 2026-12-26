@@ -143,6 +143,11 @@ tasks.register('checkReleaseGateV230', JavaExec) {
     mainClass = 'com.mcwebview.ReleaseGateV230Check'
 }
 
+tasks.register('checkWebUnitTests', Exec) {
+    workingDir = projectDir
+    commandLine 'node', '--test', 'test/web/atlas-domain.test.mjs'
+}
+
 tasks.named('check') {
-    dependsOn checkEventNotifications, checkEventRecaps, checkEventDuplicate, checkEventCalendar, checkCommunityRelease, checkCommunityStorage, checkCommunityClear, checkJsonFileStore, checkHttpRouter, checkEventDeliveryStatus, checkReleaseGateV220, checkReleaseGateV230
+    dependsOn checkWebUnitTests, checkEventNotifications, checkEventRecaps, checkEventDuplicate, checkEventCalendar, checkCommunityRelease, checkCommunityStorage, checkCommunityClear, checkJsonFileStore, checkHttpRouter, checkEventDeliveryStatus, checkReleaseGateV220, checkReleaseGateV230
 }

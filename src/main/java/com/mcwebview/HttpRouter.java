@@ -16,7 +16,9 @@ import java.io.InputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -67,7 +69,7 @@ final class HttpRouter {
 
     record ParsedBody(JsonObject body, Response error) {}
 
-    private record StaticAsset(byte[] bytes, String contentType) {}
+    private record StaticAsset(byte[] bytes, String contentType, String etag) {}
 
     private final ServerStateSnapshotter snapshotter;
     private final TerrainTileManager tileManager;
@@ -301,6 +303,7 @@ final class HttpRouter {
         registerAsset("app.js", "application/javascript; charset=utf-8");
         registerAsset("admin.html", "text/html; charset=utf-8");
         registerAsset("admin.js", "application/javascript; charset=utf-8");
+        registerAsset("shared/atlas-domain.js", "application/javascript; charset=utf-8");
     }
 
     private void registerAsset(String fileName, String contentType) {
@@ -310,9 +313,20 @@ final class HttpRouter {
                 LOGGER.warn("Missing web asset resource: {}", resourcePath);
                 return;
             }
-            staticAssets.put(fileName, new StaticAsset(in.readAllBytes(), contentType));
+            byte[] content = in.readAllBytes();
+            staticAssets.put(fileName, new StaticAsset(content, contentType, computeStrongEtag(content)));
         } catch (IOException e) {
             LOGGER.error("Failed to load web asset resource: {}", resourcePath, e);
+        }
+    }
+
+    private static String computeStrongEtag(byte[] content) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(content);
+            return "\"" + HexFormat.of().formatHex(hash, 0, 8) + "\"";
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 MessageDigest unavailable", e);
         }
     }
 
@@ -686,6 +700,8 @@ final class HttpRouter {
             assetKey = "admin.html";
         } else if (path.equals("/admin.js")) {
             assetKey = "admin.js";
+        } else if (path.equals("/shared/atlas-domain.js") || path.equals("/web/shared/atlas-domain.js")) {
+            assetKey = "shared/atlas-domain.js";
         } else {
             return withCommon(text(404, "Not Found"));
         }
@@ -693,13 +709,61 @@ final class HttpRouter {
         if (asset == null) {
             return withCommon(text(500, "Dashboard assets missing from mod jar"));
         }
+        if (etagMatches(req.header("If-None-Match"), asset.etag())) {
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("ETag", asset.etag());
+            headers.put("Cache-Control", "no-cache");
+            return withCommon(new Response(304, headers, new byte[0]));
+        }
         Response res = bytes(
             200,
             asset.contentType(),
             "HEAD".equalsIgnoreCase(method) ? new byte[0] : asset.bytes()
         );
+        res.headers().put("ETag", asset.etag());
         res.headers().put("Cache-Control", "no-cache");
         return withCommon(res);
+    }
+
+    static boolean etagMatches(String ifNoneMatch, String etag) {
+        if (ifNoneMatch == null || ifNoneMatch.isBlank() || etag == null || etag.isBlank()) {
+            return false;
+        }
+        String trimmedHeader = ifNoneMatch.trim();
+        if (trimmedHeader.equals("*")) {
+            return true;
+        }
+        String target = stripWeakPrefix(etag.trim());
+        int len = trimmedHeader.length();
+        int i = 0;
+        while (i < len) {
+            while (i < len && (trimmedHeader.charAt(i) == ' ' || trimmedHeader.charAt(i) == '\t' || trimmedHeader.charAt(i) == ',')) {
+                i++;
+            }
+            if (i >= len) {
+                break;
+            }
+            int start = i;
+            boolean inQuotes = false;
+            while (i < len) {
+                char c = trimmedHeader.charAt(i);
+                if (c == '"') {
+                    inQuotes = !inQuotes;
+                } else if (c == ',' && !inQuotes) {
+                    break;
+                }
+                i++;
+            }
+            String candidate = trimmedHeader.substring(start, i).trim();
+            if (stripWeakPrefix(candidate).equals(target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String stripWeakPrefix(String tag) {
+        return tag.startsWith("W/") ? tag.substring(2) : tag;
     }
 
     private static Map<String, String> parseQuery(String rawQuery) {

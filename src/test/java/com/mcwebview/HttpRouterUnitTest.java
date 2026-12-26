@@ -72,7 +72,15 @@ class HttpRouterUnitTest {
             "/%2e%2e/fabric.mod.json",
             "/assets/mcwebview/web/../fabric.mod.json",
             "/admin/../../etc/passwd",
-            "/index.html/.."
+            "/index.html/..",
+            "/web/shared/../app.js",
+            "/web/shared/%2e%2e/app.js",
+            "/web/shared/missing.js",
+            "/shared/atlas-domain.js/extra",
+            "/shared/../app.js",
+            "/web/shared//atlas-domain.js",
+            "/web/shared/atlas-domain.js/",
+            "/.."
         )) {
             HttpRouter.Response res = router.handle(req("GET", path, Map.of(), null));
             assertEquals(404, res.status(), "Expected 404 for traversal path: " + path);
@@ -158,5 +166,87 @@ class HttpRouterUnitTest {
             assertFalse(pubJson.has(privateKey), "Public /api/community leaked " + privateKey);
         }
         assertFalse(text(pubRes).contains("Secret Draft"));
+    }
+
+    @Test
+    void servesSharedAtlasDomainModuleWithStrongEtagAnd304() {
+        HttpRouter.Response webRes = router.handle(req("GET", "/web/shared/atlas-domain.js", Map.of(), null));
+        assertEquals(200, webRes.status());
+        assertEquals("application/javascript; charset=utf-8", webRes.headers().get("Content-Type"));
+        assertEquals("no-cache", webRes.headers().get("Cache-Control"));
+        assertEquals("nosniff", webRes.headers().get("X-Content-Type-Options"));
+        assertTrue(webRes.body().length > 0);
+        String etag = webRes.headers().get("ETag");
+        assertNotNull(etag);
+        assertTrue(etag.matches("^\"[0-9a-f]{16}\"$"), "Expected strong quoted ETag, got: " + etag);
+
+        HttpRouter.Response sharedRes = router.handle(req("GET", "/shared/atlas-domain.js", Map.of(), null));
+        assertEquals(200, sharedRes.status());
+        assertEquals("application/javascript; charset=utf-8", sharedRes.headers().get("Content-Type"));
+        assertEquals(etag, sharedRes.headers().get("ETag"));
+        assertArrayEquals(webRes.body(), sharedRes.body());
+
+        for (String ifNoneMatch : List.of(
+            etag,
+            "  \"0000000000000000\", " + etag + ", \"ffffffffffffffff\"  ",
+            "W/" + etag,
+            "*"
+        )) {
+            HttpRouter.Response notMod = router.handle(
+                req("GET", "/web/shared/atlas-domain.js", Map.of("If-None-Match", ifNoneMatch), null)
+            );
+            assertEquals(304, notMod.status(), "Expected 304 for If-None-Match: " + ifNoneMatch);
+            assertEquals(0, notMod.body().length);
+            assertEquals(etag, notMod.headers().get("ETag"));
+            assertEquals("no-cache", notMod.headers().get("Cache-Control"));
+            assertNull(notMod.headers().get("Content-Type"));
+        }
+
+        HttpRouter.Response mismatch = router.handle(
+            req("GET", "/web/shared/atlas-domain.js", Map.of("If-None-Match", "\"0000000000000000\""), null)
+        );
+        assertEquals(200, mismatch.status());
+        assertArrayEquals(webRes.body(), mismatch.body());
+        assertEquals(etag, mismatch.headers().get("ETag"));
+
+        HttpRouter.Response lowercaseWeak = router.handle(
+            req("GET", "/web/shared/atlas-domain.js", Map.of("If-None-Match", "w/" + etag), null)
+        );
+        assertEquals(200, lowercaseWeak.status());
+
+        HttpRouter.Response head = router.handle(req("HEAD", "/web/shared/atlas-domain.js", Map.of(), null));
+        assertEquals(200, head.status());
+        assertEquals(0, head.body().length);
+        assertEquals("application/javascript; charset=utf-8", head.headers().get("Content-Type"));
+        assertEquals(etag, head.headers().get("ETag"));
+        assertEquals("no-cache", head.headers().get("Cache-Control"));
+
+        HttpRouter.Response headNotMod = router.handle(
+            req("HEAD", "/web/shared/atlas-domain.js", Map.of("If-None-Match", etag), null)
+        );
+        assertEquals(304, headNotMod.status());
+        assertEquals(0, headNotMod.body().length);
+        assertEquals(etag, headNotMod.headers().get("ETag"));
+        assertNull(headNotMod.headers().get("Content-Type"));
+
+        assertEquals(405, router.handle(req("POST", "/web/shared/atlas-domain.js", Map.of(), null)).status());
+    }
+
+    @Test
+    void existingStaticAssetsEmitEtagAndHonor304() {
+        for (String path : List.of("/", "/app.js")) {
+            HttpRouter.Response ok = router.handle(req("GET", path, Map.of(), null));
+            assertEquals(200, ok.status(), "Expected 200 for " + path);
+            String etag = ok.headers().get("ETag");
+            assertNotNull(etag, "Expected ETag for " + path);
+            assertTrue(etag.matches("^\"[0-9a-f]{16}\"$"), "Expected strong quoted ETag for " + path + ", got: " + etag);
+            assertEquals("no-cache", ok.headers().get("Cache-Control"));
+
+            HttpRouter.Response notMod = router.handle(req("GET", path, Map.of("If-None-Match", etag), null));
+            assertEquals(304, notMod.status(), "Expected 304 for " + path);
+            assertEquals(0, notMod.body().length);
+            assertEquals(etag, notMod.headers().get("ETag"));
+            assertNull(notMod.headers().get("Content-Type"));
+        }
     }
 }
