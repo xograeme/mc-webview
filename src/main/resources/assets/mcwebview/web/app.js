@@ -946,6 +946,11 @@
     renderSidebar(snapshot);
     renderPinsSidebar();
     refreshCollections();
+    if (pendingRoutePackParam !== null) {
+      const rawParam = pendingRoutePackParam;
+      pendingRoutePackParam = null;
+      openRoutePackPreviewFromParam(rawParam);
+    }
     if (!pendingCollections.length) applyPendingAtlasTarget();
     if (state.sidebarTab === "feed") {
       renderFeedPanel();
@@ -3553,6 +3558,20 @@
   const routeSaveBtn = document.getElementById("routeSaveBtn");
   const routeLibraryStatus = document.getElementById("routeLibraryStatus");
   const routeLibraryList = document.getElementById("routeLibraryList");
+  const routePackExportJsonBtn = document.getElementById("routePackExportJsonBtn");
+  const routePackCopyLinkBtn = document.getElementById("routePackCopyLinkBtn");
+  const routePackImportToggleBtn = document.getElementById("routePackImportToggleBtn");
+  const routePackImportPanel = document.getElementById("routePackImportPanel");
+  const routePackInput = document.getElementById("routePackInput");
+  const routePackFileInput = document.getElementById("routePackFileInput");
+  const routePackPreviewBtn = document.getElementById("routePackPreviewBtn");
+  const routePackFeedback = document.getElementById("routePackFeedback");
+  const routePackPreview = document.getElementById("routePackPreview");
+  const routePackSummary = document.getElementById("routePackSummary");
+  const routePackPreviewList = document.getElementById("routePackPreviewList");
+  const routePackConflictMode = document.getElementById("routePackConflictMode");
+  const routePackApplyBtn = document.getElementById("routePackApplyBtn");
+  const routePackCancelBtn = document.getElementById("routePackCancelBtn");
   const routeMaskCache = new WeakMap();
   const routeMemory = {
     demo: { draft: { ids: [], visible: true }, library: { activeId: null, routes: [] } },
@@ -3568,6 +3587,9 @@
   let routeStops = [];
   let routeLegs = [];
   let openCrossingLeg = null;
+  let selectedPackRouteIds = new Set();
+  let pendingRoutePackPreview = null;
+  let pendingRoutePackParam = null;
   let routeGeometryKey = "";
   let routeChoicesKey = "";
 
@@ -3609,6 +3631,32 @@
     return state.portalPairs.some(pair =>
       (pair.overworldId === a && pair.netherId === b) || (pair.overworldId === b && pair.netherId === a)
     );
+  }
+
+  function getValidPortalPairs() {
+    if (!Array.isArray(state.portalPairs)) return [];
+    const validPairs = [];
+    for (const rawPair of state.portalPairs) {
+      const valid = validPortalPair(rawPair);
+      if (valid) validPairs.push(valid);
+    }
+    return validPairs;
+  }
+
+  function isHubRouteDimension(dim) {
+    return dim === "minecraft:overworld" || dim === "minecraft:the_nether";
+  }
+
+  function isSameDimHubLeg(leg, from, to) {
+    return leg?.kind === "walk"
+      && Boolean(from) && Boolean(to)
+      && isHubRouteDimension(from.dimension)
+      && from.dimension === to.dimension;
+  }
+
+  function isEligibleHubRouteLeg(leg, from, to) {
+    if (!from || !to) return false;
+    return isOpenOverworldNetherLeg(leg, from, to) || isSameDimHubLeg(leg, from, to);
   }
 
   function isOpenOverworldNetherLeg(leg, from, to) {
@@ -3670,25 +3718,26 @@
     return "charted";
   }
 
-  function formatCrossingCoverage(leg1Coverage, leg2Coverage, entranceName, exitName) {
+  function formatHubPathCoverage(walkingLegCoverages) {
     const gapLegs = [];
     const unverifiedLegs = [];
-    if (leg1Coverage === "gap") gapLegs.push(`to ${entranceName}`);
-    else if (leg1Coverage === "unverified") unverifiedLegs.push(`to ${entranceName}`);
-    if (leg2Coverage === "gap") gapLegs.push(`from ${exitName}`);
-    else if (leg2Coverage === "unverified") unverifiedLegs.push(`from ${exitName}`);
+    for (const leg of walkingLegCoverages) {
+      const label = `${leg.from?.name || "Start"} → ${leg.to?.name || "Stop"}`;
+      if (leg.coverage === "gap") gapLegs.push(label);
+      else if (leg.coverage === "unverified") unverifiedLegs.push(label);
+    }
     if (gapLegs.length) {
       const extra = unverifiedLegs.length
-        ? ` (unverified ${unverifiedLegs.join(" and ")})`
+        ? ` (unverified ${unverifiedLegs.join(", ")})`
         : "";
       return {
-        text: `Coverage: Known gap ${gapLegs.join(" and ")}${extra}`,
+        text: `Coverage: Known gap on ${gapLegs.join(", ")}${extra}`,
         hasGap: true,
       };
     }
     if (unverifiedLegs.length) {
       return {
-        text: `Coverage: Unverified (tile not loaded in current view) ${unverifiedLegs.join(" and ")}`,
+        text: `Coverage: Unverified (tile not loaded in current view) on ${unverifiedLegs.join(", ")}`,
         hasGap: false,
       };
     }
@@ -3698,57 +3747,73 @@
     };
   }
 
-  function getPortalCrossingCandidates(from, to) {
+  function getPortalCrossingCandidates(from, to, { sameDimension = false } = {}) {
     if (!Array.isArray(state.portalPairs) || !from || !to) return [];
+    const validPairs = getValidPortalPairs();
+    if (!validPairs.length) return [];
     const checkedTiles = new Map();
-    const validPairs = [];
-    for (const rawPair of state.portalPairs) {
-      const valid = validPortalPair(rawPair);
-      if (valid) validPairs.push(valid);
-    }
-    return AtlasDomain.rankPortalCrossingPairs(from, to, validPairs).map((candidate) => ({
-      ...candidate,
-      leg1Coverage: evaluateLegCoverage(from, candidate.entrance, checkedTiles),
-      leg2Coverage: evaluateLegCoverage(candidate.exit, to, checkedTiles),
-    }));
+    return AtlasDomain.rankPortalHubPaths(from, to, validPairs, {
+      maxHops: 3,
+      maxResults: 6,
+      requireShorterThanDirect: sameDimension,
+    }).map((candidate) => {
+      const walkingLegCoverages = candidate.walkingLegs.map((wLeg) => ({
+        ...wLeg,
+        coverage: evaluateLegCoverage(wLeg.from, wLeg.to, checkedTiles),
+      }));
+      return {
+        ...candidate,
+        pairId: candidate.pathId,
+        walkingLegCoverages,
+        leg1Coverage: walkingLegCoverages[0]?.coverage || "charted",
+        leg2Coverage: walkingLegCoverages[walkingLegCoverages.length - 1]?.coverage || "charted",
+      };
+    });
   }
 
-  function choosePortalCrossing(legIndex, expectedFromId, expectedToId, pairId) {
+  function canSuggestHubCrossing(leg, from, to) {
+    if (isOpenOverworldNetherLeg(leg, from, to)) return true;
+    if (!isSameDimHubLeg(leg, from, to)) return false;
+    return AtlasDomain.rankPortalHubPaths(from, to, getValidPortalPairs(), {
+      maxHops: 3,
+      maxResults: 1,
+      requireShorterThanDirect: true,
+    }).length > 0;
+  }
+
+  function choosePortalCrossing(legIndex, expectedFromId, expectedToId, pathId) {
     const fromId = routeIds[legIndex - 1];
     const toId = routeIds[legIndex];
     const pins = new Map(state.pins.map(p => [p.id, p]));
     const from = pins.get(fromId) || null;
     const to = pins.get(toId) || null;
     const leg = routeLegs[legIndex - 1];
-    if (fromId !== expectedFromId || toId !== expectedToId || !isOpenOverworldNetherLeg(leg, from, to)) {
+    if (fromId !== expectedFromId || toId !== expectedToId || !isEligibleHubRouteLeg(leg, from, to)) {
       openCrossingLeg = null;
       syncRoute();
       routeStatus.textContent = "Route leg changed. Reopen portal crossing suggestions to try again.";
       return;
     }
-    const rawPair = Array.isArray(state.portalPairs)
-      ? state.portalPairs.find(p => String(p?.id ?? `${p?.overworldId ?? ""}:${p?.netherId ?? ""}`) === String(pairId))
-      : null;
-    const valid = validPortalPair(rawPair);
-    if (!valid) {
+    const sameDimension = from.dimension === to.dimension;
+    const candidate = getPortalCrossingCandidates(from, to, { sameDimension })
+      .find(item => item.pathId === String(pathId));
+    if (!candidate || !candidate.pairs.every(step => Boolean(validPortalPair(step.pair)))) {
       syncRoute();
-      routeStatus.textContent = "Selected portal pair is no longer available.";
+      routeStatus.textContent = "Selected portal path is no longer available.";
       return;
     }
-    const { ow, nether } = valid;
-    const entrance = from.dimension === "minecraft:overworld" ? ow : nether;
-    const exit = from.dimension === "minecraft:overworld" ? nether : ow;
-    const stopsToInsert = AtlasDomain.crossingStopsToInsert(from.id, to.id, entrance.id, exit.id);
+    const { stopsToInsert } = candidate;
     if (routeIds.length + stopsToInsert.length > ROUTE_STOP_LIMIT) {
       syncRoute();
-      routeStatus.textContent = `Cannot insert crossing: would exceed the ${ROUTE_STOP_LIMIT}-stop limit (${routeIds.length}/${ROUTE_STOP_LIMIT} stops). Remove stops first.`;
+      routeStatus.textContent = `Cannot insert portal path: would exceed the ${ROUTE_STOP_LIMIT}-stop limit (${routeIds.length}/${ROUTE_STOP_LIMIT} stops). Remove stops first.`;
       return;
     }
     routeIds.splice(legIndex, 0, ...stopsToInsert);
     openCrossingLeg = null;
     saveRouteDraft();
     syncRoute();
-    routeStatus.textContent = `Inserted portal crossing: ${entrance.name} → ${exit.name}.`;
+    const chain = candidate.pairs.map(step => `${step.entrance.name} → ${step.exit.name}`).join(", ");
+    routeStatus.textContent = `Inserted portal ${candidate.hops === 1 ? "crossing" : "hub path"}: ${chain}.`;
     const focusIndex = legIndex + stopsToInsert.length;
     const target = routeStopList.children[focusIndex]?.querySelector(".route-stop-name:not(:disabled)")
       || routeStopList.children[legIndex]?.querySelector(".route-stop-name:not(:disabled)")
@@ -3756,7 +3821,7 @@
     target?.focus({ preventScroll: true });
   }
 
-  function renderCrossingChooser(legIndex, from, to) {
+  function renderCrossingChooser(legIndex, from, to, sameDimension = false) {
     const panel = document.createElement("div");
     panel.className = "route-crossing-chooser";
     panel.dataset.crossingPanel = String(legIndex);
@@ -3764,7 +3829,7 @@
     const head = document.createElement("div");
     head.className = "route-crossing-head";
     const title = document.createElement("strong");
-    title.textContent = "Portal crossing options";
+    title.textContent = sameDimension ? "Portal hub route options" : "Portal crossing options";
     const closeBtn = routeAction("Close", () => {
       openCrossingLeg = null;
       syncRoute();
@@ -3772,7 +3837,7 @@
       (toggle || routeStopList.children[legIndex]?.querySelector(".route-stop-name:not(:disabled)") || routeSearch)?.focus({ preventScroll: true });
     });
     closeBtn.dataset.routeFocus = legIndex + ":crossing-close";
-    closeBtn.setAttribute("aria-label", "Close portal crossing options");
+    closeBtn.setAttribute("aria-label", sameDimension ? "Close portal hub route options" : "Close portal crossing options");
     head.append(title, closeBtn);
     panel.appendChild(head);
 
@@ -3781,11 +3846,13 @@
     disclaimer.textContent = "Straight-line estimates only — cannot establish passable terrain.";
     panel.appendChild(disclaimer);
 
-    const candidates = getPortalCrossingCandidates(from, to);
+    const candidates = getPortalCrossingCandidates(from, to, { sameDimension });
     if (!candidates.length) {
       const empty = document.createElement("p");
       empty.className = "route-crossing-empty";
-      empty.textContent = "No confirmed portal pairs available.";
+      empty.textContent = sameDimension
+        ? "No shorter confirmed portal hub routes available."
+        : "No confirmed portal pairs available.";
       panel.appendChild(empty);
       return panel;
     }
@@ -3794,47 +3861,62 @@
     if (anyExceedsLimit) {
       const warning = document.createElement("p");
       warning.className = "route-crossing-limit-warning";
-      warning.textContent = `Cannot insert crossing: would exceed the ${ROUTE_STOP_LIMIT}-stop limit (${routeIds.length}/${ROUTE_STOP_LIMIT} stops). Remove stops first.`;
+      warning.textContent = `Cannot insert portal path: would exceed the ${ROUTE_STOP_LIMIT}-stop limit (${routeIds.length}/${ROUTE_STOP_LIMIT} stops). Remove stops first.`;
       panel.appendChild(warning);
     }
 
     const list = document.createElement("ul");
     list.className = "route-crossing-list";
-    const fromDimLabel = getDimMeta(from.dimension).label;
-    const toDimLabel = getDimMeta(to.dimension).label;
 
     for (const candidate of candidates) {
-      const { pairId, entrance, exit, leg1Dist, leg2Dist, combinedDist, leg1Coverage, leg2Coverage, stopsToInsert } = candidate;
+      const { pathId, hops, pairs, walkingLegCoverages, combinedDist, stopsToInsert } = candidate;
       const item = document.createElement("li");
       item.className = "route-crossing-option";
-      item.dataset.pairId = pairId;
+      item.dataset.pairId = pathId;
+      item.dataset.pathId = pathId;
 
       const titleEl = document.createElement("div");
       titleEl.className = "route-crossing-title";
-      titleEl.textContent = `${entrance.name} → ${exit.name} · ${Math.round(combinedDist).toLocaleString()} blocks total`;
+      const hopChain = pairs.map(step => `${step.entrance.name} → ${step.exit.name}`).join(", ");
+      titleEl.textContent = `${hops} ${hops === 1 ? "hop" : "hops"}: ${hopChain} · ${Math.round(combinedDist).toLocaleString()} blocks total`;
 
       const dimEl = document.createElement("div");
       dimEl.className = "route-crossing-dim";
-      dimEl.textContent = `${fromDimLabel} → ${toDimLabel}`;
+      const dimSequence = [getDimMeta(from.dimension).label];
+      for (const step of pairs) {
+        const last = dimSequence[dimSequence.length - 1];
+        dimSequence.push(last === "Overworld" ? "The Nether" : "Overworld");
+      }
+      dimEl.textContent = dimSequence.join(" → ");
 
-      const legsEl = document.createElement("div");
-      legsEl.className = "route-crossing-legs";
-      legsEl.textContent = `To ${entrance.name}: ${Math.round(leg1Dist).toLocaleString()} blocks (${fromDimLabel}) · From ${exit.name}: ${Math.round(leg2Dist).toLocaleString()} blocks (${toDimLabel})`;
+      const legsList = document.createElement("ul");
+      legsList.className = "route-crossing-leg-list";
+      for (const wLeg of walkingLegCoverages) {
+        const legRow = document.createElement("li");
+        legRow.className = "route-crossing-leg-row";
+        const dimLabel = getDimMeta(wLeg.dimension).label;
+        const covTag = wLeg.coverage === "gap"
+          ? " · gap"
+          : (wLeg.coverage === "unverified" ? " · unverified" : "");
+        legRow.textContent = `${wLeg.from?.name || "Start"} → ${wLeg.to?.name || "Stop"}: ${Math.round(wLeg.distance).toLocaleString()} blocks (${dimLabel})${covTag}`;
+        legsList.appendChild(legRow);
+      }
 
-      const coverage = formatCrossingCoverage(leg1Coverage, leg2Coverage, entrance.name, exit.name);
+      const coverage = formatHubPathCoverage(walkingLegCoverages);
       const gapEl = document.createElement("div");
       gapEl.className = "route-crossing-gap" + (coverage.hasGap ? " has-gap" : "");
       gapEl.textContent = coverage.text;
 
       const exceedsLimit = routeIds.length + stopsToInsert.length > ROUTE_STOP_LIMIT;
-      const chooseBtn = routeAction("Choose pair", () => {
-        choosePortalCrossing(legIndex, from.id, to.id, pairId);
+      const chooseBtn = routeAction("Choose path", () => {
+        choosePortalCrossing(legIndex, from.id, to.id, pathId);
       }, exceedsLimit);
       chooseBtn.classList.add("route-crossing-choose");
-      chooseBtn.dataset.choosePair = pairId;
-      chooseBtn.dataset.routeFocus = `${legIndex}:choose:${pairId}`;
+      chooseBtn.dataset.choosePair = pathId;
+      chooseBtn.dataset.choosePath = pathId;
+      chooseBtn.dataset.routeFocus = `${legIndex}:choose:${pathId}`;
 
-      item.append(titleEl, dimEl, legsEl, gapEl, chooseBtn);
+      item.append(titleEl, dimEl, legsList, gapEl, chooseBtn);
       list.appendChild(item);
     }
 
@@ -3955,6 +4037,8 @@
       : sanitizeRouteLibrary(routeMemory[mode].library);
     savedRoutes = library.routes;
     activeSavedRouteId = library.activeId;
+    selectedPackRouteIds.clear();
+    clearRoutePackPreview();
     syncRouteLibraryMemory();
 
     const draft = draftRead.ok && draftRead.value && typeof draftRead.value === "object"
@@ -4066,6 +4150,7 @@
     const index = savedRoutes.findIndex(item => item.id === entry.id);
     if (index < 0) return;
     savedRoutes.splice(index, 1);
+    selectedPackRouteIds.delete(entry.id);
     if (activeSavedRouteId === entry.id) activeSavedRouteId = null;
     if (renamingRouteId === entry.id) renamingRouteId = null;
     saveRouteLibrary();
@@ -4115,10 +4200,97 @@
     return entry;
   }
 
+  function pruneSelectedPackRouteIds() {
+    const validIds = new Set(savedRoutes.map(r => r.id));
+    for (const id of Array.from(selectedPackRouteIds)) {
+      if (!validIds.has(id)) selectedPackRouteIds.delete(id);
+    }
+  }
+
+  function syncRoutePackButtons() {
+    pruneSelectedPackRouteIds();
+    const hasRoutes = savedRoutes.length > 0;
+    const count = selectedPackRouteIds.size;
+    if (routePackExportJsonBtn) {
+      routePackExportJsonBtn.disabled = !hasRoutes;
+      routePackExportJsonBtn.textContent = count > 0 ? `Export JSON (${count})` : "Export JSON";
+    }
+    if (routePackCopyLinkBtn) {
+      routePackCopyLinkBtn.disabled = !hasRoutes;
+      routePackCopyLinkBtn.textContent = count > 0 ? `Copy pack link (${count})` : "Copy pack link";
+    }
+  }
+
+  function setRoutePackImportOpen(open) {
+    if (!routePackImportPanel || !routePackImportToggleBtn) return;
+    routePackImportPanel.classList.toggle("hidden", !open);
+    routePackImportToggleBtn.setAttribute("aria-expanded", String(open));
+  }
+
+  function clearRoutePackPreview() {
+    pendingRoutePackPreview = null;
+    if (routePackPreview) routePackPreview.classList.add("hidden");
+    if (routePackSummary) routePackSummary.textContent = "";
+    if (routePackPreviewList) routePackPreviewList.replaceChildren();
+    if (routePackFeedback) routePackFeedback.textContent = "";
+  }
+
+  function renderRoutePackPreview(res) {
+    if (!routePackPreview || !routePackSummary || !routePackPreviewList) return;
+    const parts = [`${res.routes.length} ${res.routes.length === 1 ? "route" : "routes"} in pack`];
+    if (res.collisionCount > 0) {
+      parts.push(`${res.collisionCount} name ${res.collisionCount === 1 ? "collision" : "collisions"}`);
+    }
+    if (res.totalMissingStops > 0) {
+      parts.push(`${res.totalMissingStops} missing ${res.totalMissingStops === 1 ? "stop" : "stops"}`);
+    }
+    routePackSummary.textContent = parts.join(" · ");
+    const rows = res.routes.map(route => {
+      const li = document.createElement("li");
+      const meta = [`${route.stopCount} ${route.stopCount === 1 ? "stop" : "stops"}`];
+      if (route.nameCollision) meta.push("name exists");
+      if (route.missingStopCount > 0) {
+        meta.push(`${route.missingStopCount} missing in world`);
+      }
+      li.textContent = `${route.name} — ${meta.join(" · ")}`;
+      return li;
+    });
+    routePackPreviewList.replaceChildren(...rows);
+    routePackPreview.classList.remove("hidden");
+  }
+
+  function runRoutePackPreview(rawText) {
+    const res = AtlasDomain.parseRoutePackInput(rawText, {
+      existingRoutes: savedRoutes,
+      pinIds: state.pins.map(p => p.id),
+    });
+    if (!res.ok) {
+      clearRoutePackPreview();
+      if (routePackFeedback) routePackFeedback.textContent = res.error;
+      return false;
+    }
+    pendingRoutePackPreview = res;
+    renderRoutePackPreview(res);
+    if (routePackFeedback) {
+      routePackFeedback.textContent = "Preview ready. Review the routes below before importing.";
+    }
+    return true;
+  }
+
+  function openRoutePackPreviewFromParam(rawParam) {
+    if (typeof rawParam !== "string" || !rawParam) return;
+    setRouteOpen(true, false);
+    setRoutePackImportOpen(true);
+    const queryStr = `?atlas=1&routePack=${encodeURIComponent(rawParam)}`;
+    if (routePackInput) routePackInput.value = queryStr;
+    runRoutePackPreview(queryStr);
+  }
+
   function renderRouteLibrary() {
     if (!routeLibraryList || !routeLibraryCount) return;
     routeLibraryCount.textContent = String(savedRoutes.length);
     updateRouteLibraryScopeNote();
+    syncRoutePackButtons();
     if (routeSaveBtn) routeSaveBtn.disabled = savedRoutes.length >= ROUTE_LIBRARY_LIMIT;
     if (!savedRoutes.length) {
       const empty = document.createElement("li");
@@ -4175,9 +4347,23 @@
         return row;
       }
 
+      const rowHead = document.createElement("div");
+      rowHead.className = "route-library-row-head";
+      const selectBox = document.createElement("input");
+      selectBox.type = "checkbox";
+      selectBox.className = "route-library-select";
+      selectBox.checked = selectedPackRouteIds.has(entry.id);
+      selectBox.setAttribute("aria-label", `Select ${entry.name} for pack export`);
+      selectBox.addEventListener("change", () => {
+        if (selectBox.checked) selectedPackRouteIds.add(entry.id);
+        else selectedPackRouteIds.delete(entry.id);
+        syncRoutePackButtons();
+      });
+
       const openBtn = routeAction(entry.name, () => openSavedRoute(entry));
       openBtn.classList.add("route-library-open");
       openBtn.setAttribute("aria-pressed", String(isActive));
+      rowHead.append(selectBox, openBtn);
 
       const meta = document.createElement("span");
       meta.className = "route-library-meta";
@@ -4206,7 +4392,7 @@
       deleteBtn.setAttribute("aria-label", `Delete ${entry.name}`);
 
       actions.append(renameBtn, duplicateBtn, deleteBtn);
-      row.append(openBtn, meta, actions);
+      row.append(rowHead, meta, actions);
       return row;
     });
     routeLibraryList.replaceChildren(...rows);
@@ -4361,58 +4547,60 @@
   function syncRoute() {
     const pins = new Map(state.pins.map(pin => [pin.id, pin]));
     const stops = routeIds.map(id => pins.get(id) || null);
+    const nextLegs = stops.slice(1).map((to, i) => {
+      const from = stops[i];
+      if (matchingPortalPair(routeIds[i], routeIds[i + 1])) {
+        return {kind: from && to && confirmedPortal(from)?.id === to.id ? "portal" : "broken"};
+      }
+      if (!from || !to || from.dimension !== to.dimension) return {kind: "open"};
+      return {kind: "walk", from, to, distance: Math.hypot(to.x - from.x, to.z - from.z), spans: traceRouteLeg(from, to)};
+    });
+    const validPairs = getValidPortalPairs();
     if (openCrossingLeg) {
       const idx = openCrossingLeg.index;
       const from = idx > 0 ? stops[idx - 1] : null;
       const to = idx < stops.length ? stops[idx] : null;
+      const leg = idx > 0 ? nextLegs[idx - 1] : null;
       const matchesIds = idx > 0 && idx < routeIds.length
         && routeIds[idx - 1] === openCrossingLeg.fromId
         && routeIds[idx] === openCrossingLeg.toId;
       const isValidCrossing = matchesIds && from && to
-        && !matchingPortalPair(routeIds[idx - 1], routeIds[idx])
-        && ((from.dimension === "minecraft:overworld" && to.dimension === "minecraft:the_nether")
-          || (from.dimension === "minecraft:the_nether" && to.dimension === "minecraft:overworld"));
+        && (isOpenOverworldNetherLeg(leg, from, to)
+          || (isSameDimHubLeg(leg, from, to) && canSuggestHubCrossing(leg, from, to)));
       if (!isValidCrossing) {
         openCrossingLeg = null;
       }
     }
+    const validPairsSnapshot = validPairs.map(({ pair, ow, nether }) => [
+      pair.id,
+      ow.id, ow.name, ow.x, ow.z, ow.dimension,
+      nether.id, nether.name, nether.x, nether.z, nether.dimension,
+    ]);
     let crossingKey = null;
     if (openCrossingLeg) {
       const from = stops[openCrossingLeg.index - 1];
       const to = stops[openCrossingLeg.index];
-      const validPairs = (Array.isArray(state.portalPairs) ? state.portalPairs : [])
-        .map(validPortalPair)
-        .filter(Boolean);
-      const coverageSnap = getPortalCrossingCandidates(from, to)
-        .map(c => [c.pairId, c.leg1Coverage, c.leg2Coverage]);
+      const sameDimension = from.dimension === to.dimension;
+      const coverageSnap = getPortalCrossingCandidates(from, to, { sameDimension })
+        .map(c => [c.pathId, c.walkingLegCoverages.map(w => w.coverage)]);
       crossingKey = [
         openCrossingLeg.index,
         openCrossingLeg.fromId,
         openCrossingLeg.toId,
         state.showElevation,
-        validPairs.map(({ pair, ow, nether }) => [
-          pair.id,
-          ow.id, ow.name, ow.x, ow.z, ow.dimension,
-          nether.id, nether.name, nether.x, nether.z, nether.dimension,
-        ]),
+        validPairsSnapshot,
         coverageSnap,
       ];
     }
     const key = JSON.stringify([stops.map((pin, index) => pin
       ? [pin.id, pin.name, pin.dimension, pin.category, pin.radius, pin.x, pin.z] : [routeIds[index]]),
     routeIds.map(id => portalRecord(id)),
+    validPairsSnapshot,
     crossingKey]);
     if (key !== routeGeometryKey) {
       routeGeometryKey = key;
       routeStops = stops;
-      routeLegs = stops.slice(1).map((to, i) => {
-        const from = stops[i];
-        if (matchingPortalPair(routeIds[i], routeIds[i + 1])) {
-          return {kind: from && to && confirmedPortal(from)?.id === to.id ? "portal" : "broken"};
-        }
-        if (!from || !to || from.dimension !== to.dimension) return {kind: "open"};
-        return {kind: "walk", from, to, distance: Math.hypot(to.x - from.x, to.z - from.z), spans: traceRouteLeg(from, to)};
-      });
+      routeLegs = nextLegs;
       const focus = routeStopList.contains(document.activeElement) ? document.activeElement.dataset.routeFocus : null;
       routeStopList.replaceChildren(...stops.map((pin, i) => renderRouteStop(pin, i)));
       if (focus) [...routeStopList.querySelectorAll("[data-route-focus]")]
@@ -4460,7 +4648,8 @@
       : (leg?.kind === "broken" ? "Broken portal pair · " : "") + "This place is no longer available.";
     const actions = document.createElement("div");
     actions.className = "route-stop-actions";
-    const canSuggestCrossing = isOpenOverworldNetherLeg(leg, fromPin, pin);
+    const sameDimension = isSameDimHubLeg(leg, fromPin, pin);
+    const canSuggestCrossing = canSuggestHubCrossing(leg, fromPin, pin);
     const isCrossingOpen = Boolean(
       canSuggestCrossing
       && openCrossingLeg
@@ -4469,8 +4658,11 @@
       && openCrossingLeg.toId === pin.id
     );
     if (canSuggestCrossing) {
+      const toggleLabel = sameDimension
+        ? (isCrossingOpen ? "Hide hub route suggestions" : "Suggest portal hub route")
+        : (isCrossingOpen ? "Hide portal suggestions" : "Suggest portal crossing");
       const suggestBtn = routeAction(
-        isCrossingOpen ? "Hide portal suggestions" : "Suggest portal crossing",
+        toggleLabel,
         () => {
           if (isCrossingOpen) {
             openCrossingLeg = null;
@@ -4510,7 +4702,7 @@
     actions.append(up, down, remove);
     row.append(name, meta, actions);
     if (isCrossingOpen) {
-      row.appendChild(renderCrossingChooser(index, fromPin, pin));
+      row.appendChild(renderCrossingChooser(index, fromPin, pin, sameDimension));
     }
     return row;
   }
@@ -4690,6 +4882,106 @@
     renderRouteLibrary();
     routeStatus.textContent = "Route cleared.";
     routeSearch.focus();
+  });
+
+  routePackExportJsonBtn?.addEventListener("click", () => {
+    const selectedIds = selectedPackRouteIds.size > 0 ? selectedPackRouteIds : undefined;
+    const res = AtlasDomain.serializeRoutePack(savedRoutes, { selectedIds });
+    if (!res.ok) {
+      setRouteLibraryStatus(res.error);
+      return;
+    }
+    const blob = new Blob([res.json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "mcwebview-route-pack.json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setRouteLibraryStatus(`Exported ${res.pack.routes.length} ${res.pack.routes.length === 1 ? "route" : "routes"} as JSON.`);
+  });
+
+  routePackCopyLinkBtn?.addEventListener("click", () => {
+    const selectedIds = selectedPackRouteIds.size > 0 ? selectedPackRouteIds : undefined;
+    const res = AtlasDomain.encodeRoutePackShareUrl(window.location.href, savedRoutes, {
+      selectedIds,
+      demoMode: state.demoMode,
+    });
+    if (!res.ok) {
+      setRouteLibraryStatus(res.error);
+      return;
+    }
+    copyTextWithFeedback(res.url, "Copy route pack link", () => {
+      setRouteLibraryStatus(`Copied pack link (${res.count} ${res.count === 1 ? "route" : "routes"}).`);
+    });
+  });
+
+  routePackImportToggleBtn?.addEventListener("click", () => {
+    const open = Boolean(routePackImportPanel?.classList.contains("hidden"));
+    setRoutePackImportOpen(open);
+    if (open) {
+      routePackInput?.focus();
+    } else {
+      clearRoutePackPreview();
+    }
+  });
+
+  routePackFileInput?.addEventListener("change", async () => {
+    const file = routePackFileInput.files?.[0];
+    if (!file) return;
+    if (file.size > AtlasDomain.ROUTE_PACK_MAX_BYTES) {
+      clearRoutePackPreview();
+      if (routePackFeedback) {
+        routePackFeedback.textContent = `File exceeds maximum route pack size (${AtlasDomain.ROUTE_PACK_MAX_BYTES} bytes).`;
+      }
+      routePackFileInput.value = "";
+      return;
+    }
+    try {
+      const text = await file.text();
+      if (routePackInput) routePackInput.value = text;
+      runRoutePackPreview(text);
+    } catch {
+      clearRoutePackPreview();
+      if (routePackFeedback) routePackFeedback.textContent = "Could not read selected file.";
+    } finally {
+      routePackFileInput.value = "";
+    }
+  });
+
+  routePackPreviewBtn?.addEventListener("click", () => {
+    runRoutePackPreview(routePackInput?.value || "");
+  });
+
+  routePackApplyBtn?.addEventListener("click", () => {
+    if (!pendingRoutePackPreview?.ok) return;
+    const conflictMode = routePackConflictMode?.value === "skip-duplicates" ? "skip-duplicates" : "keep-both";
+    const merged = AtlasDomain.applyRoutePackImport(savedRoutes, pendingRoutePackPreview.routes, {
+      conflictMode,
+      limit: ROUTE_LIBRARY_LIMIT,
+      now: Date.now(),
+      makeId: makeRouteEntryId,
+    });
+    savedRoutes = merged.routes;
+    saveRouteLibrary();
+    renderRouteLibrary();
+    const parts = [`Imported ${merged.importedCount} ${merged.importedCount === 1 ? "route" : "routes"}`];
+    if (merged.skippedDuplicates > 0) parts.push(`${merged.skippedDuplicates} skipped as duplicate`);
+    if (merged.skippedCapacity > 0) parts.push(`${merged.skippedCapacity} skipped at ${ROUTE_LIBRARY_LIMIT}-route limit`);
+    setRouteLibraryStatus(parts.join(" · ") + ".");
+    clearRoutePackPreview();
+    if (routePackInput) routePackInput.value = "";
+    setRoutePackImportOpen(false);
+    routePackImportToggleBtn?.focus({ preventScroll: true });
+  });
+
+  routePackCancelBtn?.addEventListener("click", () => {
+    clearRoutePackPreview();
+    if (routePackInput) routePackInput.value = "";
+    setRoutePackImportOpen(false);
+    routePackImportToggleBtn?.focus({ preventScroll: true });
   });
 
 
@@ -7734,6 +8026,11 @@
     pendingDemoTour = false;
     pendingAtlasTarget = parsed.target;
     pendingCollections = parsed.collections;
+
+    const query = new URLSearchParams(location.search);
+    if (query.has("routePack")) {
+      pendingRoutePackParam = query.get("routePack");
+    }
 
     if (parsed.hasLayers) {
       const layers = new Set(parsed.layers);

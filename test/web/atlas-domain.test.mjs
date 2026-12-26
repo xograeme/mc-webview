@@ -694,3 +694,258 @@ test("unified search ranks accurately, groups results, and enforces privacy/visi
   assert.equal(disabledRes.places.length, 3);
   assert.equal(disabledRes.collections.length, 1);
 });
+
+test("multi-route pack serialization, share URL encoding, parsing, and non-destructive merge", () => {
+  assert.equal(AtlasDomain.ROUTE_PACK_VERSION, 1);
+  assert.equal(AtlasDomain.ROUTE_PACK_MAX_BYTES, 32768);
+  assert.equal(AtlasDomain.ROUTE_PACK_MAX_URL_LENGTH, 2048);
+  assert.equal(AtlasDomain.ATLAS_QUERY_KEYS.includes("routePack"), true);
+
+  const routes = [
+    { id: "r1", name: "  Hub   Run  ", ids: ["p1", "p2", 123, "p3"], updatedAt: 100 },
+    { id: "r2", name: "Café Trail", ids: ["p2", "missing-1"], updatedAt: 200 },
+    { id: "r3", name: "Empty Route", ids: [], updatedAt: 300 },
+  ];
+
+  // Filter by selectedIds (Set & Array) and omit empty-stop routes
+  const selRes = AtlasDomain.serializeRoutePack(routes, { selectedIds: new Set(["r1", "r3"]) });
+  assert.equal(selRes.ok, true);
+  assert.equal(selRes.pack.version, 1);
+  assert.deepEqual(selRes.pack.routes, [{ name: "Hub Run", ids: ["p1", "p2", "p3"] }]);
+
+  const allRes = AtlasDomain.serializeRoutePack(routes);
+  assert.equal(allRes.ok, true);
+  assert.equal(allRes.pack.routes.length, 2);
+  assert.equal(allRes.pack.routes[1].name, "Café Trail");
+
+  assert.equal(AtlasDomain.serializeRoutePack([{ id: "e", name: "Empty", ids: [] }]).ok, false);
+
+  // Share URL strips ATLAS_QUERY_KEYS and round-trips UTF-8
+  const linkRes = AtlasDomain.encodeRoutePackShareUrl(
+    "https://map.example.org/?keep=1&route=old&pin=p1&atlas=1#overworld/0/0/1",
+    routes,
+    { demoMode: true },
+  );
+  assert.equal(linkRes.ok, true);
+  assert.equal(linkRes.count, 2);
+  const encodedUrl = new URL(linkRes.url);
+  assert.equal(encodedUrl.searchParams.get("atlas"), "1");
+  assert.equal(encodedUrl.searchParams.get("demo"), "1");
+  assert.equal(encodedUrl.searchParams.get("keep"), "1");
+  assert.equal(encodedUrl.searchParams.has("route"), false);
+  assert.equal(encodedUrl.searchParams.has("pin"), false);
+  assert.equal(encodedUrl.searchParams.has("routePack"), true);
+
+  // buildAtlasViewUrl strips routePack on plain links
+  const plainAtlas = new URL(AtlasDomain.buildAtlasViewUrl(linkRes.url, { dim: "minecraft:overworld", x: 0, z: 0, zoom: 1 }));
+  assert.equal(plainAtlas.searchParams.has("routePack"), false);
+
+  // Parse from URL with collision & missing stop annotation
+  const existing = [{ id: "ex-1", name: "hub run", ids: ["p1"], updatedAt: 50 }];
+  const parsedFromUrl = AtlasDomain.parseRoutePackInput(linkRes.url, {
+    existingRoutes: existing,
+    pinIds: new Set(["p1", "p2", "p3"]),
+  });
+  assert.equal(parsedFromUrl.ok, true);
+  assert.equal(parsedFromUrl.collisionCount, 1);
+  assert.equal(parsedFromUrl.totalMissingStops, 1);
+  assert.equal(parsedFromUrl.routes[0].nameCollision, true);
+  assert.equal(parsedFromUrl.routes[0].missingStopCount, 0);
+  assert.equal(parsedFromUrl.routes[1].name, "Café Trail");
+  assert.equal(parsedFromUrl.routes[1].missingStopCount, 1);
+
+  // Parse from query string only and raw JSON
+  const parsedFromQuery = AtlasDomain.parseRoutePackInput(encodedUrl.search);
+  assert.equal(parsedFromQuery.ok, true);
+  assert.equal(parsedFromQuery.routes.length, 2);
+
+  const parsedFromJson = AtlasDomain.parseRoutePackInput(allRes.json, { existingRoutes: existing, pinIds: ["p1", "p2"] });
+  assert.equal(parsedFromJson.ok, true);
+  assert.equal(parsedFromJson.routes[0].missingStopCount, 1);
+
+  // Fallback name for blank route name
+  const fallbackParsed = AtlasDomain.parseRoutePackInput(JSON.stringify({ version: 1, routes: [{ name: "  ", ids: ["p1"] }] }));
+  assert.equal(fallbackParsed.ok, true);
+  assert.equal(fallbackParsed.routes[0].name, "Route 1");
+
+  // Rejections: empty, oversize, malformed base64url/JSON, wrong version, missing routes, >20 stops
+  assert.equal(AtlasDomain.parseRoutePackInput("   ").ok, false);
+  assert.equal(AtlasDomain.parseRoutePackInput("{" + "a".repeat(AtlasDomain.ROUTE_PACK_MAX_BYTES) + "}").ok, false);
+  assert.equal(AtlasDomain.parseRoutePackInput("?atlas=1&routePack=!!!not-base64!!!").ok, false);
+  assert.equal(AtlasDomain.parseRoutePackInput("{bad json").ok, false);
+  assert.equal(AtlasDomain.parseRoutePackInput(JSON.stringify({ version: 2, routes: [{ name: "A", ids: ["p1"] }] })).ok, false);
+  assert.equal(AtlasDomain.parseRoutePackInput(JSON.stringify({ version: 1, routes: "nope" })).ok, false);
+  assert.equal(AtlasDomain.parseRoutePackInput(JSON.stringify({ version: 1, routes: [] })).ok, false);
+  assert.equal(AtlasDomain.parseRoutePackInput(JSON.stringify({ version: 1, routes: [{ name: "No stops", ids: [] }] })).ok, false);
+  const tooManyStops = Array.from({ length: AtlasDomain.ROUTE_STOP_LIMIT + 1 }, (_, i) => `s${i}`);
+  const overStopRes = AtlasDomain.parseRoutePackInput(JSON.stringify({ version: 1, routes: [{ name: "Huge", ids: tooManyStops }] }));
+  assert.equal(overStopRes.ok, false);
+  assert.match(overStopRes.error, /21 stops/i);
+
+  // Oversize share URL rejected cleanly
+  const bigRoutes = Array.from({ length: 12 }, (_, i) => ({
+    id: `b-${i}`,
+    name: `Long Route Name Number ${i}`,
+    ids: Array.from({ length: 18 }, (_, j) => `waypoint-identifier-${i}-${j}`),
+  }));
+  const tooBigUrl = AtlasDomain.encodeRoutePackShareUrl("https://map.example.org/", bigRoutes);
+  assert.equal(tooBigUrl.ok, false);
+  assert.match(tooBigUrl.error, /Export JSON/i);
+
+  // Non-destructive merge: keep-both
+  const origSnapshot = JSON.stringify(existing);
+  let seq = 0;
+  const keepBoth = AtlasDomain.applyRoutePackImport(existing, parsedFromUrl.routes, {
+    conflictMode: "keep-both",
+    now: 9000,
+    makeId: () => `new-${++seq}`,
+  });
+  assert.equal(JSON.stringify(existing), origSnapshot);
+  assert.equal(keepBoth.importedCount, 2);
+  assert.equal(keepBoth.skippedDuplicates, 0);
+  assert.equal(keepBoth.skippedCapacity, 0);
+  assert.equal(keepBoth.routes.length, 3);
+  assert.equal(keepBoth.routes[0].name, "hub run");
+  assert.equal(keepBoth.routes[1].name, "Hub Run 1");
+  assert.equal(keepBoth.routes[1].id, "new-1");
+  assert.equal(keepBoth.routes[2].name, "Café Trail");
+
+  // skip-duplicates
+  const skipped = AtlasDomain.applyRoutePackImport(existing, parsedFromUrl.routes, {
+    conflictMode: "skip-duplicates",
+    now: 9000,
+    makeId: () => `sk-${++seq}`,
+  });
+  assert.equal(skipped.importedCount, 1);
+  assert.equal(skipped.skippedDuplicates, 1);
+  assert.equal(skipped.routes.length, 2);
+  assert.equal(skipped.routes[1].name, "Café Trail");
+
+  // Capacity cap at ROUTE_LIBRARY_LIMIT (24)
+  const full23 = Array.from({ length: 23 }, (_, i) => ({ id: `f-${i}`, name: `Existing ${i}`, ids: ["p1"], updatedAt: 1 }));
+  const capped = AtlasDomain.applyRoutePackImport(full23, parsedFromUrl.routes, {
+    conflictMode: "keep-both",
+    now: 9000,
+    makeId: () => `cap-${++seq}`,
+  });
+  assert.equal(capped.routes.length, AtlasDomain.ROUTE_LIBRARY_LIMIT);
+  assert.equal(capped.importedCount, 1);
+  assert.equal(capped.skippedCapacity, 1);
+});
+
+test("rankPortalHubPaths finds optimal multi-hop Nether hub routes with offset pairs and cycle safety", () => {
+  // 4-portal network forming a cycle:
+  // - pA (standard 1:8): OW (0, 0) <-> Nether (0, 0)
+  // - pB (standard 1:8): OW (800, 0) <-> Nether (100, 0)
+  // - pC (offset non-1:8): OW (400, 300) <-> Nether (40, 20)
+  // - pD (cycle decoy): OW (410, 300) <-> Nether (45, 20)
+  const validPairs = [
+    {
+      pair: { id: "pA" },
+      ow: { id: "ow-A", name: "OW Hub A", dimension: "minecraft:overworld", x: 0, z: 0 },
+      nether: { id: "ne-A", name: "Nether Hub A", dimension: "minecraft:the_nether", x: 0, z: 0 },
+    },
+    {
+      pair: { id: "pB" },
+      ow: { id: "ow-B", name: "OW Hub B", dimension: "minecraft:overworld", x: 800, z: 0 },
+      nether: { id: "ne-B", name: "Nether Hub B", dimension: "minecraft:the_nether", x: 100, z: 0 },
+    },
+    {
+      pair: { id: "pC" },
+      ow: { id: "ow-C", name: "Offset OW C", dimension: "minecraft:overworld", x: 400, z: 300 },
+      nether: { id: "ne-C", name: "Offset Nether C", dimension: "minecraft:the_nether", x: 40, z: 20 },
+    },
+    {
+      pair: { id: "pD" },
+      ow: { id: "ow-D", name: "Cycle OW D", dimension: "minecraft:overworld", x: 410, z: 300 },
+      nether: { id: "ne-D", name: "Cycle Nether D", dimension: "minecraft:the_nether", x: 45, z: 20 },
+    },
+  ];
+
+  // Overworld -> Overworld across 800 blocks via Nether highway (100 blocks!)
+  const startOW = { id: "start-ow", name: "West Base", dimension: "minecraft:overworld", x: 0, z: 0 };
+  const endOW = { id: "end-ow", name: "East Base", dimension: "minecraft:overworld", x: 800, z: 0 };
+  const owHubPaths = AtlasDomain.rankPortalHubPaths(startOW, endOW, validPairs, {
+    maxHops: 3,
+    maxResults: 6,
+    requireShorterThanDirect: true,
+  });
+  assert.ok(owHubPaths.length >= 1);
+  assert.equal(owHubPaths[0].pathId, "pA->pB");
+  assert.equal(owHubPaths[0].hops, 2);
+  assert.equal(owHubPaths[0].combinedDist, 100);
+  assert.deepEqual(owHubPaths[0].dimSwitches, ["Overworld → The Nether", "The Nether → Overworld"]);
+  assert.equal(owHubPaths[0].walkingLegs.length, 3);
+  assert.deepEqual(owHubPaths[0].stopsToInsert, ["ow-A", "ne-A", "ne-B", "ow-B"]);
+
+  // Starting directly on entrance pin & ending directly on exit pin skips duplicate adjacent IDs
+  const directPinPaths = AtlasDomain.rankPortalHubPaths(
+    { id: "ow-A", dimension: "minecraft:overworld", x: 0, z: 0 },
+    { id: "ow-B", dimension: "minecraft:overworld", x: 800, z: 0 },
+    validPairs,
+    { maxHops: 2, maxResults: 3, requireShorterThanDirect: true },
+  );
+  assert.equal(directPinPaths[0].pathId, "pA->pB");
+  assert.deepEqual(directPinPaths[0].stopsToInsert, ["ne-A", "ne-B"]);
+
+  // No pair is ever reused (cycle safety)
+  for (const path of owHubPaths) {
+    const ids = path.pairs.map((p) => p.pairId);
+    assert.equal(new Set(ids).size, ids.length);
+  }
+
+  // requireShorterThanDirect skips hub paths when direct walk is already shorter
+  const nearbyEnd = { id: "near", dimension: "minecraft:overworld", x: 50, z: 0 };
+  assert.deepEqual(
+    AtlasDomain.rankPortalHubPaths(startOW, nearbyEnd, validPairs, { maxHops: 3, requireShorterThanDirect: true }),
+    [],
+  );
+
+  // Without requireShorterThanDirect, returns valid hub paths
+  assert.ok(
+    AtlasDomain.rankPortalHubPaths(startOW, nearbyEnd, validPairs, { maxHops: 3, requireShorterThanDirect: false }).length > 0,
+  );
+
+  // Overworld -> Nether finds 1-hop offset pair when shorter
+  const startNearC = { id: "s-c", dimension: "minecraft:overworld", x: 400, z: 295 };
+  const endNearC = { id: "e-c", dimension: "minecraft:the_nether", x: 40, z: 22 };
+  const owToNether = AtlasDomain.rankPortalHubPaths(startNearC, endNearC, validPairs, { maxHops: 3, maxResults: 4 });
+  assert.equal(owToNether[0].pathId, "pC");
+  assert.equal(owToNether[0].hops, 1);
+  assert.equal(owToNether[0].combinedDist, 7);
+  assert.deepEqual(owToNether[0].dimSwitches, ["Overworld → The Nether"]);
+  assert.deepEqual(owToNether[0].stopsToInsert, ["ow-C", "ne-C"]);
+
+  // End and custom dimensions return []
+  assert.deepEqual(
+    AtlasDomain.rankPortalHubPaths(
+      { id: "e1", dimension: "minecraft:the_end", x: 0, z: 0 },
+      { id: "o1", dimension: "minecraft:overworld", x: 0, z: 0 },
+      validPairs,
+    ),
+    [],
+  );
+  assert.deepEqual(
+    AtlasDomain.rankPortalHubPaths(
+      { id: "c1", dimension: "mod:sky", x: 0, z: 0 },
+      { id: "c2", dimension: "mod:sky", x: 1000, z: 0 },
+      validPairs,
+    ),
+    [],
+  );
+  assert.deepEqual(
+    AtlasDomain.rankPortalHubPaths(null, endOW, validPairs),
+    [],
+  );
+
+  // Results sorted ascending by combinedDist, then hops, then pathId
+  for (let i = 1; i < owHubPaths.length; i++) {
+    const prev = owHubPaths[i - 1];
+    const curr = owHubPaths[i];
+    assert.ok(
+      prev.combinedDist < curr.combinedDist - 1e-12
+      || (Math.abs(prev.combinedDist - curr.combinedDist) <= 1e-12 && prev.hops < curr.hops)
+      || (Math.abs(prev.combinedDist - curr.combinedDist) <= 1e-12 && prev.hops === curr.hops && prev.pathId.localeCompare(curr.pathId) <= 0),
+    );
+  }
+});

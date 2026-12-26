@@ -1,0 +1,28 @@
+# Release Testing — v2.3.3 (Multi-route packs & multi-hop Nether hub routing)
+
+Validated release-testing record for **v2.3.3 · Multi-route packs & multi-hop Nether hub routing**. Adds browser-local multi-route pack export/import (JSON file or share link with route selection, non-destructive preview, collision handling, missing-stop reporting, and route/stop limit enforcement) and multi-hop Nether hub crossing plans (optimal path ranking, safe cycle termination, per-leg walking distances/dimension switches/coverage gaps, straight-line disclaimers, explicit confirmation before insertion, 20-stop limit handling, and zero chunk reads while terrain rendering is paused). Includes wrap-safe CSS for route pack controls and multi-hop leg lists at desktop and narrow mobile widths.
+
+Local candidate built on Java 21 with candidate JAR `build/libs/mc-webview-2.3.3.jar` (SHA-256 `3dbf5bf8bdcce4461d7c7ee228c6d52c5f1111f83aef236d754a12c0fe4c3049`). No production world or external Discord webhook was used.
+
+## Build and integration
+
+- **Passed** — `./gradlew clean build --offline --no-daemon` (`BUILD SUCCESSFUL in 1m 37s`, `22` tasks executed) producing `build/libs/mc-webview-2.3.3.jar` (SHA-256 `3dbf5bf8bdcce4461d7c7ee228c6d52c5f1111f83aef236d754a12c0fe4c3049`), running JUnit 5 `:test`, all 12 Java integration checks, and `:checkWebUnitTests` (`12/12` Node unit tests in `91.09 ms`).
+- **Passed** — `node scripts/verify-hygiene.mjs` (`3 JS files, 1 CSS files, 92 tracked files scanned`, exit `0`) and `git diff --check` clean.
+- **Passed** — `node scripts/smoke-demo-preview.mjs --require-browser` at `1280px`, `390px`, and `320px` across HTTP Map Demo Preview, HTTP Admin Demo Preview, and offline `file://` Map Demo Preview (`3/3` in `1,284 ms`, `0` `/api/` requests, zero overflow, zero JS errors).
+
+## Ship-check table
+
+| # | Requirement | Observed result |
+| --- | --- | --- |
+| 1 | Export 3 named routes from Browser 1 (JSON + pack share link) and import into Browser 2 with one name collision (testing both Keep both and Skip duplicates) and one deleted stop; verify non-destructive preview, `ROUTE_LIBRARY_LIMIT` (24) / `ROUTE_STOP_LIMIT` (20), and preservation of existing routes & `mcwebview_route_v1_*` drafts | **Passed** — Isolated Fabric `1.21.11` + headless Chrome verified 3-route pack link export from Browser 1 (`?atlas=1&routePack=...`) and import into Browser 2 with an existing `Hub Run` collision and deleted stop `pin-vanished`: non-destructive preview flagged `3 routes in pack · 1 name collision · 1 missing stop` without mutating library or `mcwebview_route_v1_live`; `Skip duplicates` preserved original `Hub Run` and draft; JSON paste with `Keep both` renamed incoming copy to `Hub Run 1`; `1280/390/320` zero overflow and zero JS errors. `ROUTE_LIBRARY_LIMIT` (`24`), `ROUTE_STOP_LIMIT` (`20`), byte/URL limits, and malformed input guards verified in `test/web/atlas-domain.test.mjs`. |
+| 2 | Plan a multi-hop Nether hub trip across a 4-portal network (including one pair offset from 1:8 and one cycle); verify optimal ranking, safe cycle termination, per-leg walking distances/dim switches/coverage gaps, straight-line disclaimer, 20-stop limit without truncation, explicit confirmation before insert, and zero chunk reads while terrain rendering is paused | **Passed** — Isolated Fabric `1.21.11` + headless Chrome seeded a 4-portal network (`Pair B` offset from 1:8, `Pairs C/D` mid-way cycle) with terrain rendering paused (`/api/admin/render` `stop`): optimal 2-hop Nether hub path (`Pair A -> Pair B`, `135 blocks total` vs `2000` direct across 3 walking legs) ranked #1 with dimension switches and straight-line disclaimer; explicit confirmation inserted 4 stops (`6` total, `2 portal hops`); 18-stop route blocked 4-stop insert at `ROUTE_STOP_LIMIT` (`20`) without truncation; `/api/admin/metrics` confirmed `queuedChunks = 0` and unchanged rendered tile count while paused. |
+| 3 | Fast `node --test` unit suite (`<1s`) + repo-tracked Demo Preview smoke check (`1280/390/320`, `0` `/api/` calls) + `verify-hygiene.mjs` | **Passed** — `test/web/atlas-domain.test.mjs` `12/12` in `91.09 ms`; `smoke-demo-preview.mjs --require-browser` `3/3` in `1,284 ms` (`0` `/api/` requests); `verify-hygiene.mjs` exit `0`. |
+| 4 | Clean `./gradlew clean build --offline --no-daemon` (JUnit 5 + all 12 Java integration checks + `checkWebUnitTests`) producing `mc-webview-2.3.3.jar` | **Passed** — `BUILD SUCCESSFUL in 1m 37s` (`22` tasks executed); candidate JAR SHA-256 `3dbf5bf8bdcce4461d7c7ee228c6d52c5f1111f83aef236d754a12c0fe4c3049`. |
+
+## Recovery and rollback
+
+`v2.3.3` adds zero server-side storage or protocol schema changes. World data, configuration, event IDs, links, progress, pins, collections, portal pairs, consent choices, and browser-local route storage and drafts remain compatible with `v2.3.2`.
+
+1. **Backup (stopped server):** Stop the server cleanly (`/stop`). Copy the whole world directory, `server.properties`, and `config/mcwebview.json` together, including `mcwebview-community.json`, `mcwebview-tour-progress.json`, `mcwebview-pins.json`, `mcwebview-collections.json`, and `mcwebview-portal-pairs.json`. Keep `adminToken` and webhook URLs in protected backup storage.
+2. **Restore (stopped server):** Stop the server, preserve the current files in a separate folder for inspection, copy the verified backup files into place, and restart. Verify **Server Ops → Community → Community storage** reports both files `Ready` and `Writable` before re-enabling automatic Discord notifications.
+3. **Rollback to v2.3.2:** Stop the server, replace `mc-webview-2.3.3.jar` with `mc-webview-2.3.2.jar`, keeping only one JAR in `mods/`, and restart. No world or config edits are required.

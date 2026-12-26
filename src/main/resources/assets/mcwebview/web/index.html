@@ -382,6 +382,35 @@
             </form>
             <p id="routeLibraryStatus" class="route-status" role="status" aria-live="polite"></p>
             <ul id="routeLibraryList" class="route-library-list" aria-label="Saved routes in this browser"></ul>
+            <div class="route-pack-bar">
+              <button id="routePackExportJsonBtn" class="action-btn" type="button" disabled>Export JSON</button>
+              <button id="routePackCopyLinkBtn" class="action-btn" type="button" disabled>Copy pack link</button>
+              <button id="routePackImportToggleBtn" class="action-btn" type="button" aria-expanded="false" aria-controls="routePackImportPanel">Import pack</button>
+            </div>
+            <div id="routePackImportPanel" class="route-pack-import hidden">
+              <label for="routePackInput">Paste route pack JSON or share link</label>
+              <textarea id="routePackInput" class="route-pack-input" rows="3" placeholder="Paste exported JSON or a ?atlas=1&amp;routePack=… link"></textarea>
+              <div class="route-pack-controls">
+                <input id="routePackFileInput" type="file" accept=".json,application/json" aria-label="Choose route pack JSON file">
+                <button id="routePackPreviewBtn" class="action-btn" type="button">Preview pack</button>
+              </div>
+              <p id="routePackFeedback" class="route-status" role="status" aria-live="polite"></p>
+              <div id="routePackPreview" class="route-pack-preview hidden" aria-live="polite">
+                <strong id="routePackSummary"></strong>
+                <ul id="routePackPreviewList" class="route-pack-preview-list" aria-label="Routes in pack"></ul>
+                <div class="route-pack-conflict">
+                  <label for="routePackConflictMode">If a route name already exists</label>
+                  <select id="routePackConflictMode">
+                    <option value="keep-both">Keep both (rename incoming)</option>
+                    <option value="skip-duplicates">Skip duplicates</option>
+                  </select>
+                </div>
+                <div class="route-pack-actions">
+                  <button id="routePackApplyBtn" class="action-btn primary" type="button">Import routes</button>
+                  <button id="routePackCancelBtn" class="action-btn" type="button">Cancel</button>
+                </div>
+              </div>
+            </div>
           </div>
           <p class="route-legend"><span>Solid · Rendered coverage</span><span>Dashed · Uncharted or unverified</span></p>
           <p class="route-note">Straight-line estimates. Add both endpoints of a confirmed portal pair to connect dimensions.</p>

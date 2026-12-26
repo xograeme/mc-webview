@@ -8,6 +8,7 @@
     "collection",
     "route",
     "routeVisible",
+    "routePack",
     "tour",
     "event",
     "pin",
@@ -16,6 +17,9 @@
   const ROUTE_STOP_LIMIT = 20;
   const ROUTE_LIBRARY_LIMIT = 24;
   const ROUTE_NAME_MAX = 64;
+  const ROUTE_PACK_VERSION = 1;
+  const ROUTE_PACK_MAX_BYTES = 32768;
+  const ROUTE_PACK_MAX_URL_LENGTH = 2048;
   const SHARED_COLLECTION_LIMIT = 48;
   const MAX_WORLD_COORD = 30000000;
   const COMMUNITY_EVENT_ROUTE_MIN = 2;
@@ -366,6 +370,267 @@
     return base.slice(0, ROUTE_NAME_MAX);
   }
 
+  function utf8ByteLength(str) {
+    if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(str).length;
+    if (typeof Buffer !== "undefined") return Buffer.byteLength(str, "utf8");
+    return str.length;
+  }
+
+  function utf8ToBase64Url(str) {
+    let bytes;
+    if (typeof TextEncoder !== "undefined") {
+      bytes = new TextEncoder().encode(str);
+    } else if (typeof Buffer !== "undefined") {
+      bytes = Buffer.from(str, "utf8");
+    } else {
+      throw new Error("UTF-8 encoding unavailable.");
+    }
+    let b64;
+    if (typeof Buffer !== "undefined") {
+      b64 = Buffer.from(bytes).toString("base64");
+    } else {
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) {
+        bin += String.fromCharCode(bytes[i]);
+      }
+      b64 = btoa(bin);
+    }
+    return b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+
+  function base64UrlToUtf8(encoded) {
+    if (typeof encoded !== "string" || !encoded || !/^[A-Za-z0-9_-]+={0,2}$/.test(encoded)) {
+      return null;
+    }
+    const stripped = encoded.replace(/=+$/g, "");
+    if (!stripped || stripped.length % 4 === 1) return null;
+    const remainder = stripped.length % 4;
+    const padded = stripped.replace(/-/g, "+").replace(/_/g, "/") + (remainder === 0 ? "" : "=".repeat(4 - remainder));
+    try {
+      if (typeof Buffer !== "undefined") {
+        const bytes = Buffer.from(padded, "base64");
+        if (typeof TextDecoder !== "undefined") {
+          return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        }
+        return bytes.toString("utf8");
+      }
+      const bin = atob(padded);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      return null;
+    }
+  }
+
+  function serializeRoutePack(routes, { selectedIds } = {}) {
+    const list = Array.isArray(routes) ? routes : [];
+    const filterSet = selectedIds instanceof Set
+      ? (selectedIds.size > 0 ? selectedIds : null)
+      : (Array.isArray(selectedIds) && selectedIds.length > 0 ? new Set(selectedIds) : null);
+    const serialized = [];
+    for (const item of list) {
+      if (serialized.length >= ROUTE_LIBRARY_LIMIT) break;
+      if (!item || typeof item !== "object") continue;
+      if (filterSet && !filterSet.has(item.id)) continue;
+      const ids = sanitizeRouteIds(item.ids, ROUTE_STOP_LIMIT);
+      if (ids.length === 0) continue;
+      const name = cleanRouteName(item.name) || `Route ${serialized.length + 1}`;
+      serialized.push({ name, ids });
+    }
+    if (serialized.length === 0) {
+      return { ok: false, error: "Select at least one saved route with a stop to export." };
+    }
+    const pack = { version: ROUTE_PACK_VERSION, routes: serialized };
+    return { ok: true, pack, json: JSON.stringify(pack) };
+  }
+
+  function encodeRoutePackShareUrl(baseHref, routes, { selectedIds, demoMode } = {}) {
+    const serialized = serializeRoutePack(routes, { selectedIds });
+    if (!serialized.ok) return serialized;
+    let url;
+    try {
+      url = new URL(baseHref);
+    } catch {
+      return { ok: false, error: "Invalid base URL for route pack link." };
+    }
+    for (const key of ATLAS_QUERY_KEYS) url.searchParams.delete(key);
+    url.searchParams.delete("demo");
+    const encoded = utf8ToBase64Url(serialized.json);
+    url.searchParams.set("atlas", ATLAS_VIEW_VERSION);
+    url.searchParams.set("routePack", encoded);
+    if (demoMode) url.searchParams.set("demo", "1");
+    if (url.href.length > ROUTE_PACK_MAX_URL_LENGTH) {
+      return {
+        ok: false,
+        error: "Selected routes are too large for a share link. Use Export JSON instead.",
+      };
+    }
+    return { ok: true, url: url.href, count: serialized.pack.routes.length };
+  }
+
+  function extractRoutePackJson(trimmed) {
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      return { ok: true, json: trimmed };
+    }
+    if (trimmed.includes("routePack=")) {
+      let params;
+      try {
+        if (trimmed.startsWith("?")) {
+          params = new URLSearchParams(trimmed);
+        } else if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("/")) {
+          params = new URL(trimmed, "http://localhost").searchParams;
+        } else {
+          params = new URLSearchParams(trimmed);
+        }
+      } catch {
+        return { ok: false, error: "Malformed route pack share link." };
+      }
+      if (params.has("atlas") && params.get("atlas") !== ATLAS_VIEW_VERSION) {
+        return { ok: false, error: "Unsupported atlas version in route pack link." };
+      }
+      const encoded = params.get("routePack");
+      if (!encoded) {
+        return { ok: false, error: "Route pack share link is missing pack data." };
+      }
+      const decoded = base64UrlToUtf8(encoded);
+      if (decoded === null) {
+        return { ok: false, error: "Malformed route pack share link encoding." };
+      }
+      if (utf8ByteLength(decoded) > ROUTE_PACK_MAX_BYTES) {
+        return { ok: false, error: `Route pack exceeds maximum size (${ROUTE_PACK_MAX_BYTES} bytes).` };
+      }
+      return { ok: true, json: decoded };
+    }
+    return { ok: true, json: trimmed };
+  }
+
+  function parseRoutePackInput(rawInput, { existingRoutes = [], pinIds = null } = {}) {
+    if (typeof rawInput !== "string") {
+      return { ok: false, error: "Paste a route pack JSON or share link first." };
+    }
+    const trimmed = rawInput.trim();
+    if (!trimmed) {
+      return { ok: false, error: "Paste a route pack JSON or share link first." };
+    }
+    if (utf8ByteLength(trimmed) > ROUTE_PACK_MAX_BYTES) {
+      return { ok: false, error: `Route pack exceeds maximum size (${ROUTE_PACK_MAX_BYTES} bytes).` };
+    }
+    const extracted = extractRoutePackJson(trimmed);
+    if (!extracted.ok) return extracted;
+    let parsed;
+    try {
+      parsed = JSON.parse(extracted.json);
+    } catch {
+      return { ok: false, error: "Invalid route pack JSON or share link." };
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, error: "Route pack must be a JSON object." };
+    }
+    if (parsed.version !== ROUTE_PACK_VERSION) {
+      return { ok: false, error: `Unsupported route pack version (expected version ${ROUTE_PACK_VERSION}).` };
+    }
+    if (!Array.isArray(parsed.routes)) {
+      return { ok: false, error: "Route pack is missing a valid routes array." };
+    }
+    if (parsed.routes.length === 0) {
+      return { ok: false, error: "Route pack does not contain any routes." };
+    }
+    const existingNames = new Set(
+      (Array.isArray(existingRoutes) ? existingRoutes : [])
+        .map((r) => cleanRouteName(r?.name).toLowerCase())
+        .filter(Boolean)
+    );
+    const pinIdSet = pinIds instanceof Set
+      ? pinIds
+      : (Array.isArray(pinIds) ? new Set(pinIds.map(String)) : null);
+    const routes = [];
+    for (let i = 0; i < parsed.routes.length; i++) {
+      const item = parsed.routes[i];
+      if (!item || typeof item !== "object" || !Array.isArray(item.ids)) continue;
+      const fallbackName = `Route ${routes.length + 1}`;
+      const name = cleanRouteName(item.name) || fallbackName;
+      if (item.ids.length > ROUTE_STOP_LIMIT) {
+        return {
+          ok: false,
+          error: `Route "${name}" has ${item.ids.length} stops (maximum is ${ROUTE_STOP_LIMIT}).`,
+        };
+      }
+      const ids = item.ids.filter((id) => typeof id === "string" && id.length > 0 && id.length <= 120);
+      if (ids.length === 0) continue;
+      const nameCollision = existingNames.has(name.toLowerCase());
+      const missingStopCount = pinIdSet ? ids.filter((id) => !pinIdSet.has(id)).length : 0;
+      routes.push({
+        name,
+        ids,
+        stopCount: ids.length,
+        missingStopCount,
+        nameCollision,
+      });
+    }
+    if (routes.length === 0) {
+      return { ok: false, error: "Route pack does not contain any valid routes with stops." };
+    }
+    const collisionCount = routes.filter((r) => r.nameCollision).length;
+    const totalMissingStops = routes.reduce((sum, r) => sum + r.missingStopCount, 0);
+    return { ok: true, routes, collisionCount, totalMissingStops };
+  }
+
+  function applyRoutePackImport(
+    existingRoutes,
+    packRoutes,
+    { conflictMode = "keep-both", limit = ROUTE_LIBRARY_LIMIT, now = Date.now(), makeId } = {}
+  ) {
+    const result = (Array.isArray(existingRoutes) ? existingRoutes : []).map((r) => ({
+      ...r,
+      ids: Array.isArray(r?.ids) ? [...r.ids] : [],
+    }));
+    const existingLower = new Set(result.map((r) => cleanRouteName(r?.name).toLowerCase()).filter(Boolean));
+    const incoming = Array.isArray(packRoutes) ? packRoutes : [];
+    const ts = typeof now === "number" && Number.isFinite(now) ? Math.floor(now) : Date.now();
+    const idFactory = typeof makeId === "function"
+      ? makeId
+      : (_route, idx) => `rt-${ts}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
+    let importedCount = 0;
+    let skippedDuplicates = 0;
+    let skippedCapacity = 0;
+    for (let i = 0; i < incoming.length; i++) {
+      const route = incoming[i];
+      if (!route || typeof route !== "object") continue;
+      const ids = sanitizeRouteIds(route.ids, ROUTE_STOP_LIMIT).filter((id) => id.length > 0);
+      if (ids.length === 0) continue;
+      const rawName = cleanRouteName(route.name) || `Route ${result.length + 1}`;
+      const lower = rawName.toLowerCase();
+      if (conflictMode === "skip-duplicates" && existingLower.has(lower)) {
+        skippedDuplicates++;
+        continue;
+      }
+      if (result.length >= limit) {
+        skippedCapacity++;
+        continue;
+      }
+      const finalName = existingLower.has(lower)
+        ? makeUniqueRouteName(result, rawName)
+        : rawName;
+      result.push({
+        id: String(idFactory(route, i)),
+        name: finalName,
+        ids,
+        updatedAt: ts,
+      });
+      existingLower.add(finalName.toLowerCase());
+      importedCount++;
+    }
+    return {
+      routes: result,
+      importedCount,
+      skippedDuplicates,
+      skippedCapacity,
+    };
+  }
+
   function isOpenOverworldNetherDimensions(fromDim, toDim) {
     return (fromDim === "minecraft:overworld" && toDim === "minecraft:the_nether")
       || (fromDim === "minecraft:the_nether" && toDim === "minecraft:overworld");
@@ -411,6 +676,198 @@
       a.pairId.localeCompare(b.pairId)
     );
     return candidates;
+  }
+
+  function isHubDimension(dim) {
+    return dim === "minecraft:overworld" || dim === "minecraft:the_nether";
+  }
+
+  function hubDimensionLabel(dim) {
+    return dim === "minecraft:the_nether" ? "The Nether" : "Overworld";
+  }
+
+  function compareHubHeapItems(a, b) {
+    const diff = a.cost - b.cost;
+    if (Math.abs(diff) > 1e-12) return diff;
+    if (a.hops !== b.hops) return a.hops - b.hops;
+    if (a.isComplete !== b.isComplete) return a.isComplete ? -1 : 1;
+    return a.tieKey.localeCompare(b.tieKey);
+  }
+
+  function heapPush(heap, item) {
+    heap.push(item);
+    let idx = heap.length - 1;
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      if (compareHubHeapItems(heap[idx], heap[parent]) >= 0) break;
+      const tmp = heap[idx];
+      heap[idx] = heap[parent];
+      heap[parent] = tmp;
+      idx = parent;
+    }
+  }
+
+  function heapPop(heap) {
+    if (!heap.length) return null;
+    const top = heap[0];
+    const last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      let idx = 0;
+      const len = heap.length;
+      while (true) {
+        const left = idx * 2 + 1;
+        const right = left + 1;
+        let smallest = idx;
+        if (left < len && compareHubHeapItems(heap[left], heap[smallest]) < 0) smallest = left;
+        if (right < len && compareHubHeapItems(heap[right], heap[smallest]) < 0) smallest = right;
+        if (smallest === idx) break;
+        const tmp = heap[idx];
+        heap[idx] = heap[smallest];
+        heap[smallest] = tmp;
+        idx = smallest;
+      }
+    }
+    return top;
+  }
+
+  function hubStopsToInsert(fromId, toId, chosenPairs) {
+    const stops = [];
+    for (const step of chosenPairs) {
+      for (const pinId of [step.entrance.id, step.exit.id]) {
+        const prevId = stops.length ? stops[stops.length - 1] : fromId;
+        if (pinId !== prevId) stops.push(pinId);
+      }
+    }
+    if (stops.length && stops[stops.length - 1] === toId) {
+      stops.pop();
+    }
+    return stops;
+  }
+
+  function rankPortalHubPaths(
+    from,
+    to,
+    validPairs,
+    { maxHops = 3, maxResults = 6, maxExpansions = 2500, requireShorterThanDirect = false } = {}
+  ) {
+    if (!from || !to || !isHubDimension(from.dimension) || !isHubDimension(to.dimension)) {
+      return [];
+    }
+    if (!Array.isArray(validPairs) || validPairs.length === 0) return [];
+    const seenPairIds = new Set();
+    const pairs = [];
+    for (const valid of validPairs) {
+      if (!valid || !valid.pair || !valid.ow || !valid.nether) continue;
+      const pairId = String(valid.pair.id ?? `${valid.ow.id}:${valid.nether.id}`);
+      if (seenPairIds.has(pairId)) continue;
+      seenPairIds.add(pairId);
+      pairs.push({ pairId, pair: valid.pair, ow: valid.ow, nether: valid.nether });
+    }
+    if (!pairs.length) return [];
+
+    const hopLimit = Math.max(1, Math.min(8, Math.floor(maxHops) || 3));
+    const resultLimit = Math.max(1, Math.min(50, Math.floor(maxResults) || 6));
+    const expansionLimit = Math.max(1, Math.min(20000, Math.floor(maxExpansions) || 2500));
+    const directDist = from.dimension === to.dimension
+      ? Math.hypot(to.x - from.x, to.z - from.z)
+      : Infinity;
+    const distCap = requireShorterThanDirect && Number.isFinite(directDist)
+      ? directDist - 1e-6
+      : Infinity;
+
+    const heap = [];
+    heapPush(heap, {
+      isComplete: false,
+      cost: 0,
+      hops: 0,
+      cur: from,
+      curDim: from.dimension,
+      usedPairIds: new Set(),
+      chosenPairs: [],
+      walkingLegs: [],
+      dimSwitches: [],
+      tieKey: "",
+    });
+
+    const results = [];
+    let expansions = 0;
+
+    while (heap.length > 0 && results.length < resultLimit) {
+      const node = heapPop(heap);
+      if (node.cost >= distCap) break;
+
+      if (node.isComplete) {
+        results.push({
+          pathId: node.tieKey,
+          hops: node.hops,
+          pairs: node.chosenPairs,
+          walkingLegs: node.walkingLegs,
+          dimSwitches: node.dimSwitches,
+          combinedDist: node.cost,
+          stopsToInsert: hubStopsToInsert(from.id, to.id, node.chosenPairs),
+        });
+        continue;
+      }
+
+      if (expansions >= expansionLimit) break;
+      expansions++;
+
+      if (node.hops >= 1 && node.curDim === to.dimension) {
+        const finalDist = Math.hypot(to.x - node.cur.x, to.z - node.cur.z);
+        const totalCost = node.cost + finalDist;
+        if (totalCost < distCap) {
+          heapPush(heap, {
+            isComplete: true,
+            cost: totalCost,
+            hops: node.hops,
+            chosenPairs: node.chosenPairs,
+            walkingLegs: [
+              ...node.walkingLegs,
+              { from: node.cur, to, dimension: node.curDim, distance: finalDist },
+            ],
+            dimSwitches: node.dimSwitches,
+            tieKey: node.tieKey,
+          });
+        }
+      }
+
+      if (node.hops >= hopLimit) continue;
+
+      const nextDim = node.curDim === "minecraft:overworld" ? "minecraft:the_nether" : "minecraft:overworld";
+      const dimSwitchLabel = `${hubDimensionLabel(node.curDim)} → ${hubDimensionLabel(nextDim)}`;
+      for (const candidate of pairs) {
+        if (node.usedPairIds.has(candidate.pairId)) continue;
+        const entrance = node.curDim === "minecraft:overworld" ? candidate.ow : candidate.nether;
+        const exit = node.curDim === "minecraft:overworld" ? candidate.nether : candidate.ow;
+        const legDist = Math.hypot(entrance.x - node.cur.x, entrance.z - node.cur.z);
+        const nextCost = node.cost + legDist;
+        if (nextCost >= distCap) continue;
+        const nextUsed = new Set(node.usedPairIds);
+        nextUsed.add(candidate.pairId);
+        const nextTieKey = node.tieKey ? `${node.tieKey}->${candidate.pairId}` : candidate.pairId;
+        heapPush(heap, {
+          isComplete: false,
+          cost: nextCost,
+          hops: node.hops + 1,
+          cur: exit,
+          curDim: nextDim,
+          usedPairIds: nextUsed,
+          chosenPairs: [
+            ...node.chosenPairs,
+            { pairId: candidate.pairId, pair: candidate.pair, entrance, exit },
+          ],
+          walkingLegs: [
+            ...node.walkingLegs,
+            { from: node.cur, to: entrance, dimension: node.curDim, distance: legDist },
+          ],
+          dimSwitches: [...node.dimSwitches, dimSwitchLabel],
+          tieKey: nextTieKey,
+        });
+      }
+    }
+
+    return results;
   }
 
   function computeEventStatus(event, now = Date.now()) {
@@ -788,6 +1245,9 @@
     ROUTE_STOP_LIMIT,
     ROUTE_LIBRARY_LIMIT,
     ROUTE_NAME_MAX,
+    ROUTE_PACK_VERSION,
+    ROUTE_PACK_MAX_BYTES,
+    ROUTE_PACK_MAX_URL_LENGTH,
     SHARED_COLLECTION_LIMIT,
     MAX_WORLD_COORD,
     COMMUNITY_EVENT_ROUTE_MIN,
@@ -806,9 +1266,14 @@
     sanitizeRouteLibrary,
     makeUniqueRouteName,
     makeUniqueCopyName,
+    serializeRoutePack,
+    encodeRoutePackShareUrl,
+    parseRoutePackInput,
+    applyRoutePackImport,
     isOpenOverworldNetherDimensions,
     crossingStopsToInsert,
     rankPortalCrossingPairs,
+    rankPortalHubPaths,
     computeEventStatus,
     computeEventDestination,
     describeEventDestination,
