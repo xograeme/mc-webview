@@ -145,7 +145,7 @@ tasks.register('checkReleaseGateV230', JavaExec) {
 
 tasks.register('checkWebUnitTests', Exec) {
     workingDir = projectDir
-    commandLine 'node', '--test', 'test/web/atlas-domain.test.mjs'
+    commandLine 'node', '--test', 'test/web/atlas-domain.test.mjs', 'test/web/core.test.mjs'
 }
 
 tasks.named('check') {

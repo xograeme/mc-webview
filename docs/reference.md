@@ -2,6 +2,28 @@
 
 [README](../README.md) · [Configuration](#configuration) · [Commands](#commands) · [Community](#community) · [Server Ops](#server-ops) · [HTTP API](#http-api)
 
+## Commands and themes in the browser
+
+Press **Ctrl+K** or **⌘K** on the map or in Server Ops. On a touchscreen, use **Commands & themes** in the map sidebar or **Commands** in the Server Ops header. Type to filter the list, use the arrow keys to move between results, press **Enter** to choose one or **Esc** to dismiss the list.
+
+Choose **Dark**, **Daylight** or **High contrast**. The browser remembers your choices separately for each page when storage is available. The map also offers **Holiday** and **Follow server**. The default, **Follow server**, uses the operator's Holiday Mode setting. A personal theme choice leaves other visitors and your saved **Layers → Snow** preference unchanged.
+
+## Embedding a map
+
+Copy a map link with **Link** and add `embed=1` to the query before the `#`. Keep any existing atlas parameters and coordinates. For a wiki, replace the example host with your public map address.
+
+```html
+<iframe
+  title="Server map"
+  src="https://map.example.org/?embed=1&amp;atlas=1&amp;theme=daylight#minecraft:overworld/0/0/1"
+  width="800" height="450" style="max-width:100%;border:0" loading="lazy">
+</iframe>
+```
+
+Visitors can drag to pan, zoom, inspect pins and choose **Open full map**. The embed omits editing and admin controls. It uses the public map data and leaves server permissions unchanged. Review [visibility settings](#configuration) before sharing. A wiki and its reverse proxy must allow the map to load in a frame.
+
+Use `theme=dark`, `theme=daylight`, `theme=high-contrast`, `theme=holiday` or `theme=auto` to set the map appearance for a link. Embeds without a theme follow the server. Opening a themed link leaves the visitor's saved choice untouched.
+
 ## Configuration
 
 The server creates `config/mcwebview.json` on first launch. Edit the settings you need and run `/webview reload` as an operator. Keep tokens and webhook URLs out of shared configuration examples.

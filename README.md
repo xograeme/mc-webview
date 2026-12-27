@@ -27,6 +27,8 @@ You'll need Minecraft **1.21.11**, Fabric Loader **0.18.0 or newer**, Fabric API
 - **Read the terrain.** Inspect biomes and elevation, turn on contours, or check which parts of the world have been mapped.
 - **Run an event.** Publish announcements, schedule a tour or set up a scavenger hunt. Players can use `/tour list` to find events and `/tour join <event>` to take part.
 
+Press **Ctrl+K** (**⌘K** on Mac) to find commands or change themes. You can also [embed a map on your server wiki](docs/reference.md#embedding-a-map).
+
 ## Screenshots
 
 Try the map at `/?demo=1` or Server Ops at `/admin?demo=1`. Both previews use simulated data. Select a screenshot to enlarge it.

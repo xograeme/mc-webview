@@ -27,7 +27,9 @@ const STATIC_ROUTES = new Map([
   ["/index.html", { file: "index.html", type: "text/html; charset=utf-8" }],
   ["/admin", { file: "admin.html", type: "text/html; charset=utf-8" }],
   ["/admin.html", { file: "admin.html", type: "text/html; charset=utf-8" }],
-  ["/style.css", { file: "style.css", type: "text/css; charset=utf-8" }],
+  ...["base.css", "map.css", "admin.css", "holiday.css"].map(file =>
+    [`/${file}`, { file, type: "text/css; charset=utf-8" }]),
+  ["/shared/core.js", { file: "shared/core.js", type: "application/javascript; charset=utf-8" }],
   ["/app.js", { file: "app.js", type: "application/javascript; charset=utf-8" }],
   ["/admin.js", { file: "admin.js", type: "application/javascript; charset=utf-8" }],
   ["/shared/atlas-domain.js", { file: "shared/atlas-domain.js", type: "application/javascript; charset=utf-8" }],
@@ -293,11 +295,114 @@ async function assertNoHorizontalOverflow(cdp, sessionId, label) {
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
     }))()`);
-    if (metrics.scrollWidth > metrics.innerWidth) {
+    if (metrics.scrollWidth > metrics.innerWidth || metrics.innerWidth > vp.width) {
       throw new Error(
-        `${label}: horizontal overflow at ${vp.width}x${vp.height} (scrollWidth=${metrics.scrollWidth} > innerWidth=${metrics.innerWidth})`,
+        `${label}: horizontal overflow at ${vp.width}x${vp.height} (scrollWidth=${metrics.scrollWidth}, innerWidth=${metrics.innerWidth})`,
       );
     }
+  }
+}
+
+async function checkCommands(client, sid, admin) {
+  const read = expression => evaluateJson(client, sid, expression);
+  async function key(key, windowsVirtualKeyCode, modifiers = 0) {
+    for (const type of ["keyDown", "keyUp"]) {
+      const params = { type, key, windowsVirtualKeyCode, modifiers };
+      if (key === "Enter" && type === "keyDown") params.text = "\r";
+      await client.send("Input.dispatchKeyEvent", params, sid);
+    }
+  }
+  const resources = await read("performance.getEntriesByType('resource').map(entry => new URL(entry.name).pathname)");
+  if (!resources.includes("/base.css") || !resources.includes(admin ? "/admin.css" : "/map.css")
+      || resources.includes(admin ? "/map.css" : "/admin.css") || resources.includes("/holiday.css")) {
+    throw new Error("Unexpected initial stylesheets: " + resources.filter(name => name.endsWith(".css")));
+  }
+  async function choose(text) {
+    await key("k", 75, 2);
+    if (!await read("document.activeElement.matches('#commandPalette input')")) throw new Error("Palette did not focus search");
+    await client.send("Input.insertText", { text }, sid);
+    await key("ArrowDown", 40);
+    if (!await read("document.activeElement.matches('.command-results button')")) throw new Error("No match for " + text);
+    await key("Enter", 13);
+    if (await read("commandPalette.open")) throw new Error("Command did not close the dialog for " + text);
+  }
+  for (const vp of VIEWPORTS) {
+    await client.send("Emulation.setDeviceMetricsOverride", { ...vp, deviceScaleFactor: 1 }, sid);
+    for (const theme of ["daylight", "high-contrast", "dark"]) {
+      await choose(theme.replace("-", " "));
+      const actual = await read("document.body.dataset.theme");
+      if (actual !== theme) throw new Error("Theme did not change to " + theme);
+      if (await read("document.documentElement.scrollWidth > " + vp.width)) throw new Error("Theme overflow at " + vp.width);
+    }
+    await key("k", 75, 2);
+    if (await read("commandPalette.scrollWidth > commandPalette.clientWidth || commandPalette.getBoundingClientRect().right > " + vp.width)) {
+      throw new Error("Palette overflow at " + vp.width);
+    }
+    await key("Escape", 27);
+    if (await read("commandPalette.open")) throw new Error("Escape did not close the palette");
+  }
+  if (admin) {
+    await choose("Performance");
+    if (!await read('document.querySelector(".ops-nav [aria-current=page]").dataset.view === "performance"')) {
+      throw new Error("Server Ops command failed");
+    }
+  } else {
+    await read("localStorage.setItem('mcwebview_snow_v1', '0')");
+    await choose("holiday");
+    await waitFor(() => read("Boolean(document.getElementById('holidayStyles')?.sheet && document.body.classList.contains('holiday-mode'))"), "Holiday CSS");
+    await choose("dark");
+    if (!await read("!document.body.classList.contains('holiday-mode') && localStorage.getItem('mcwebview_snow_v1') === '0'")) {
+      throw new Error("Holiday mode changed the snow preference");
+    }
+    await choose("Find places");
+    if (!await read("document.activeElement.id === 'atlasSearchInput'")) throw new Error("Map command failed");
+    await key("Escape", 27);
+  }
+}
+
+async function checkEmbed(client, sid) {
+  const read = expression => evaluateJson(client, sid, expression);
+  const frame = expression => read(`(win => ${expression})(document.getElementById("embedTest").contentWindow)`);
+  for (const [width, height, theme] of [[800, 450, "daylight"], [360, 300, "high-contrast"]]) {
+    const src = `/?demo=1&embed=1&atlas=1&theme=${theme}&pin=demo-spawn-town#minecraft:overworld/0/0/1`;
+    await read(`(() => {
+      document.getElementById("embedTest")?.remove();
+      const iframe = document.createElement("iframe");
+      iframe.id = "embedTest";
+      iframe.src = ${JSON.stringify(src)};
+      iframe.style.cssText = "display:block;position:fixed;inset:0;border:0;width:${width}px;height:${height}px;z-index:9999";
+      document.body.append(iframe);
+    })()`);
+    await waitFor(() => frame("win.document.getElementById('pinCard')?.offsetWidth > 0"), "Embedded pin at " + width);
+    if (!await frame(`win.document.body.dataset.theme === "${theme}" && win.innerWidth === ${width} && win.innerHeight === ${height}
+      && win.document.documentElement.scrollWidth === win.innerWidth && win.document.documentElement.scrollHeight === win.innerHeight
+      && win.pinCard.scrollWidth <= win.pinCard.clientWidth && win.pinCard.getBoundingClientRect().bottom <= win.innerHeight
+      && !win.document.querySelector(".hud-admin-link") && !win.pinCardEditBtn.offsetWidth && !win.pinCardDeleteBtn.offsetWidth
+      && !win.routePlannerBtn.offsetWidth && !win.commandBtn.offsetWidth && win.openFullMap.offsetWidth > 0
+      && !new URL(win.openFullMap.href).searchParams.has("embed") && new URL(win.openFullMap.href).searchParams.get("pin") === "demo-spawn-town"`)) {
+      throw new Error("Embedded controls, dimensions or full map link failed at " + width);
+    }
+    await frame("win.pinCardCloseBtn.click()");
+    await frame("win.mapCanvas.dispatchEvent(new MouseEvent('contextmenu', { bubbles:true, cancelable:true }))");
+    if (await frame("win.document.querySelector('.modal-backdrop:not(.hidden)') !== null")) {
+      throw new Error("Embedded map opened an editing dialog");
+    }
+    const mouse = (type, x, y) => client.send("Input.dispatchMouseEvent", {
+      type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1,
+    }, sid);
+    const x = width / 2, y = height / 2;
+    await mouse("mousePressed", x, y);
+    await mouse("mouseReleased", x, y);
+    await waitFor(() => frame("win.pinCard.offsetWidth > 0"), "Pin inspection at " + width);
+    await frame("win.pinCardCloseBtn.click()");
+    const before = await frame("win.location.hash");
+    await mouse("mousePressed", x, y);
+    await mouse("mouseMoved", x + 65, y);
+    await mouse("mouseReleased", x + 65, y);
+    await waitFor(() => frame("win.location.hash").then(hash => hash.split("/")[1] !== before.split("/")[1]), "Pan at " + width);
+    const zoom = await frame("win.location.hash.split('/').pop()");
+    await frame("win.zoomInBtn.click()");
+    await waitFor(() => frame("win.location.hash.split('/').pop()").then(value => Number(value) > Number(zoom)), "Zoom at " + width);
   }
 }
 
@@ -438,7 +543,7 @@ async function main() {
     const wsUrl = await launched.wsUrlPromise;
     cdp = await CdpClient.connect(wsUrl);
 
-    // Scenario 1: HTTP Map Demo Preview with deep-linked pin card
+    // HTTP Map Demo Preview with deep-linked pin card
     await runPageScenario(cdp, {
       label: "HTTP Map Demo Preview (/?demo=1&atlas=1&pin=demo-spawn-town)",
       url: `${origin}/?demo=1&atlas=1&layers=terrain,grid,pins,areas,mist&pin=demo-spawn-town#minecraft:overworld/0/0/1.25`,
@@ -459,7 +564,7 @@ async function main() {
       },
     });
 
-    // Scenario 2: HTTP Admin Demo Preview + Community route import preview
+    // HTTP Admin Demo Preview + Community route import preview
     await runPageScenario(cdp, {
       label: "HTTP Admin Demo Preview (/admin.html?demo=1 + route import)",
       url: `${origin}/admin.html?demo=1`,
@@ -512,7 +617,29 @@ async function main() {
       },
     });
 
-    // Scenario 3: Direct file:// Demo Preview (ensures shared/atlas-domain.js works offline with zero CORS errors)
+    for (const admin of [false, true]) {
+      await runPageScenario(cdp, {
+        label: (admin ? "Server Ops" : "Map") + " keyboard commands and themes",
+        url: origin + (admin ? "/admin" : "/") + "?demo=1",
+        apiRequests,
+        checkFn: async (client, sid) => {
+          await waitFor(() => evaluateJson(client, sid, "Boolean(document.getElementById('commandPalette'))"), "Command palette ready");
+          await checkCommands(client, sid, admin);
+        },
+      });
+    }
+    await runPageScenario(cdp, {
+      label: "Embedded atlas in desktop and mobile frames",
+      url: origin + "/?demo=1",
+      apiRequests,
+      checkViewports: false,
+      checkFn: async (client, sid) => {
+        await waitFor(() => evaluateJson(client, sid, "Boolean(document.getElementById('commandPalette'))"), "Host ready");
+        await checkEmbed(client, sid);
+      },
+    });
+
+    // Direct file:// Demo Preview (ensures shared/atlas-domain.js works offline with zero CORS errors)
     const fileUrl = pathToFileURL(path.join(webRoot, "index.html")).href;
     await runPageScenario(cdp, {
       label: "file:// Map Demo Preview (offline index.html)",

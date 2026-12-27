@@ -7,6 +7,15 @@
     COMMUNITY_EVENT_ROUTE_MAX,
   } = AtlasDomain;
 
+  const WebCore = globalThis.McWebViewCore;
+  const {
+    escapeHtml,
+    makeFallbackAvatar,
+    formatDimensionLabel: formatDimName,
+    formatCommunityTime,
+    formatEventTime,
+  } = WebCore;
+
   const TOKEN_KEY = "mcwebview_admin_token";
   const POLL_MS = 3000;
 
@@ -105,39 +114,13 @@
     }
   }
 
-  function escapeHtml(str) {
-    return String(str ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  function makeFallbackAvatar(name) {
-    const clean = String(name || "?");
-    let hash = 0;
-    for (let i = 0; i < clean.length; i++) {
-      hash = ((hash << 5) - hash + clean.charCodeAt(i)) | 0;
-    }
-    const hue = Math.abs(hash) % 360;
-    const bg = `hsl(${hue}, 52%, 34%)`;
-    const shade = `hsl(${hue}, 52%, 24%)`;
-    const initial = (clean[0] || "?").toUpperCase();
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
-      <rect width="48" height="48" fill="${bg}"/>
-      <rect x="0" y="34" width="48" height="14" fill="${shade}"/>
-      <text x="24" y="31" text-anchor="middle" fill="#ffffff" font-family="monospace" font-size="24" font-weight="700">${initial}</text>
-    </svg>`;
-    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
-  }
-
   function buildAdminAvatarUrl(player) {
-    if (state.demoMode) return "";
-    const params = [];
-    if (player?.uuid) params.push("uuid=" + encodeURIComponent(player.uuid));
-    if (player?.name) params.push("name=" + encodeURIComponent(player.name));
-    if (player?.avatarRev) params.push("v=" + encodeURIComponent(player.avatarRev));
-    return params.length > 0 ? "/api/avatar?" + params.join("&") : "";
+    return WebCore.buildAvatarUrl({
+      uuid: player?.uuid,
+      name: player?.name,
+      rev: player?.avatarRev,
+      demo: state.demoMode,
+    });
   }
 
   function getAdminAvatarSrc(player) {
@@ -145,16 +128,6 @@
     const url = buildAdminAvatarUrl(player);
     if (!url || state.failedAvatars.has(url)) return makeFallbackAvatar(name);
     return url;
-  }
-
-  function formatDimName(dimId) {
-    if (dimId === "minecraft:overworld") return "Overworld";
-    if (dimId === "minecraft:the_nether") return "The Nether";
-    if (dimId === "minecraft:the_end") return "The End";
-    return String(dimId || "unknown")
-      .replace(/^[^:]+:/, "")
-      .replace(/_/g, " ")
-      .replace(/\b\w/g, (c) => c.toUpperCase());
   }
 
   function setConnState(mode, label) {
@@ -628,11 +601,11 @@
     cancelled: "Cancelled",
   };
   const COMMUNITY_STATUS_COLORS = {
-    draft: "#cbd5e1",
-    scheduled: "#93c5fd",
-    live: "#4ade80",
-    ended: "#94a3b8",
-    cancelled: "#fca5a5",
+    draft: "var(--ink, #cbd5e1)",
+    scheduled: "var(--info, #93c5fd)",
+    live: "var(--positive, #4ade80)",
+    ended: "var(--ink, #94a3b8)",
+    cancelled: "var(--negative, #fca5a5)",
   };
   const STORAGE_STATES = new Set(["missing", "ready", "unreadable", "oversized", "write_failed", "unavailable"]);
   const STORAGE_STATE_LABELS = {
@@ -706,7 +679,6 @@
   let eventProgressCache = new Map();
   let eventProgressRequests = new Map();
   let eventProgressRevision = 0;
-  let eventTimeFormatter = null;
 
   function setCommunityFeedback(element, message, isError) {
     if (!element) return;
@@ -2107,12 +2079,6 @@
     return "published";
   }
 
-  function formatCommunityTime(ms) {
-    if (!(ms > 0)) return "unknown";
-    const date = new Date(ms);
-    return Number.isNaN(date.getTime()) ? "unknown" : date.toLocaleString();
-  }
-
   function toLocalDateTimeValue(ms) {
     if (!(ms > 0)) return "";
     const date = new Date(ms);
@@ -2123,27 +2089,6 @@
 
   function communityEventStatus(item, now) {
     return AtlasDomain.computeEventStatus(item, now);
-  }
-
-  function formatEventTime(ms) {
-    if (!(ms > 0)) return "unknown";
-    const date = new Date(ms);
-    if (Number.isNaN(date.getTime())) return "unknown";
-    try {
-      if (!eventTimeFormatter) {
-        eventTimeFormatter = new Intl.DateTimeFormat(undefined, {
-          year: "numeric",
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
-          timeZoneName: "short",
-        });
-      }
-      return eventTimeFormatter.format(date);
-    } catch {
-      return date.toLocaleString();
-    }
   }
 
   function findEventPin(data, pinId) {
@@ -2186,58 +2131,14 @@
   }
 
   function buildEventLink(id) {
-    const origin = window.location.origin && window.location.origin !== "null" ? window.location.origin : "";
-    return `${origin}/?event=${encodeURIComponent(String(id))}${state.demoMode ? "&demo=1" : ""}`;
+    return WebCore.buildEventUrl(id, {
+      origin: window.location.origin,
+      demo: state.demoMode,
+    });
   }
 
-  function fallbackCopyText(text) {
-    if (typeof document.execCommand !== "function") return false;
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.setAttribute("readonly", "");
-    area.style.position = "fixed";
-    area.style.top = "-9999px";
-    area.style.left = "-9999px";
-    area.style.opacity = "0";
-    const previousFocus = document.activeElement;
-    document.body.appendChild(area);
-    let copied = false;
-    try {
-      if (typeof area.focus === "function") area.focus({ preventScroll: true });
-      if (typeof area.select === "function") area.select();
-      if (typeof area.setSelectionRange === "function") area.setSelectionRange(0, text.length);
-      copied = Boolean(document.execCommand("copy"));
-    } catch {
-      copied = false;
-    } finally {
-      if (area.parentNode && typeof area.parentNode.removeChild === "function") {
-        area.parentNode.removeChild(area);
-      } else if (typeof area.remove === "function") {
-        area.remove();
-      }
-      if (previousFocus && previousFocus !== area && typeof previousFocus.focus === "function") {
-        try {
-          previousFocus.focus({ preventScroll: true });
-        } catch {
-          // Ignore focus restore errors
-        }
-      }
-    }
-    return copied;
-  }
-
-  async function copyEventLinkText(text) {
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        await navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch {
-      // Fall through to execCommand fallback
-    }
-    if (fallbackCopyText(text)) return true;
-    if (typeof window.prompt === "function") window.prompt("Copy event link:", text);
-    return false;
+  function copyEventLinkText(text) {
+    return WebCore.copyTextWithFallback(text, "Copy event link:");
   }
 
   function describeCommunityMeta(item, status) {
@@ -2761,7 +2662,7 @@
       const label = document.createElement("span");
       if (missing) {
         label.textContent = `${index + 1}. Missing pin (${key}) — replace or remove before saving`;
-        label.style.color = "#fbbf24";
+        label.style.color = "var(--caution, #fbbf24)";
       } else {
         label.textContent = `${index + 1}. ${stopName} · ${formatDimName(place.dimension)} · X ${place.x}, Z ${place.z}`;
       }
@@ -3180,7 +3081,7 @@
       const badge = document.createElement("span");
       badge.className = "version-badge";
       badge.textContent = completed ? "Completed" : "In progress";
-      badge.style.color = completed ? "#4ade80" : "#93c5fd";
+      badge.style.color = completed ? "var(--positive, #4ade80)" : "var(--info, #93c5fd)";
       badge.style.whiteSpace = "nowrap";
       head.append(nameEl, badge);
       const countEl = document.createElement("div");
@@ -3450,10 +3351,10 @@
         destinationEl.textContent = `Scavenger hunt · ${stopCount} stage${stopCount === 1 ? "" : "s"}`
           + (missingStops > 0 ? ` · ${missingStops} missing pin${missingStops === 1 ? "" : "s"}` : "")
           + " · checkpoints hidden from public map";
-        if (missingStops > 0 || !destination?.available) destinationEl.style.color = "#fbbf24";
+        if (missingStops > 0 || !destination?.available) destinationEl.style.color = "var(--caution, #fbbf24)";
       } else {
         destinationEl.textContent = describeEventDestination(destination);
-        if (eventDestinationHasIssue(destination)) destinationEl.style.color = "#fbbf24";
+        if (eventDestinationHasIssue(destination)) destinationEl.style.color = "var(--caution, #fbbf24)";
       }
 
       detail.append(heading, timeEl, destinationEl);
@@ -4924,9 +4825,7 @@
   }
 
   function formatAccessTime(ms) {
-    if (!(ms > 0)) return "unknown";
-    const date = new Date(ms);
-    return Number.isNaN(date.getTime()) ? "unknown" : date.toLocaleString();
+    return formatCommunityTime(ms);
   }
 
   function renderAccessControls(data) {
@@ -6507,11 +6406,11 @@
     const chunks = Number(cur.loadedChunks ?? 0);
 
     metricTpsValEl.textContent = tps.toFixed(1);
-    metricTpsValEl.style.color = tps < 15 ? "#f87171" : tps < 18 ? "#fbbf24" : "#4ade80";
+    metricTpsValEl.style.color = tps < 15 ? "var(--negative, #f87171)" : tps < 18 ? "var(--caution, #fbbf24)" : "var(--positive, #4ade80)";
     metricTpsSubEl.textContent = `${history.length} samples · target 20.0`;
 
     metricMsptValEl.textContent = `${mspt.toFixed(1)} ms`;
-    metricMsptValEl.style.color = mspt > 50 ? "#f87171" : mspt > 35 ? "#fbbf24" : "";
+    metricMsptValEl.style.color = mspt > 50 ? "var(--negative, #f87171)" : mspt > 35 ? "var(--caution, #fbbf24)" : "";
     metricMsptSubEl.textContent = "50.0 ms tick budget";
 
     metricRamValEl.textContent = `${ramUsed.toLocaleString()} MB`;
@@ -7099,6 +6998,18 @@
       renderMetricCards(state.metrics);
       renderChunkHeatmap();
     }
+  });
+
+  WebCore.installCommands({
+    commands: () => state.unlocked ? Array.from(nav, button => [
+      button.textContent.trim(),
+      () => {
+        if (!state.unlocked) return;
+        selectView(button.dataset.view);
+        button.focus();
+        WebCore.toast(button.textContent.trim() + " opened");
+      },
+    ]) : [],
   });
 
   // Boot

@@ -4,11 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>MC WebView — Live Server Map</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="base.css">
+  <link rel="stylesheet" href="map.css">
 </head>
 <body data-dimension="minecraft:overworld">
   <main class="workspace">
     <section class="map-stage" aria-label="Live player map">
+      <a id="openFullMap" target="_blank" rel="noopener" hidden>Open full map <span aria-hidden="true">↗</span></a>
       <canvas id="mapCanvas"></canvas>
       <div id="holidayOverlay" class="holiday-overlay hidden" aria-hidden="true"></div>
 
@@ -692,6 +694,7 @@
 
         <div class="sidebar-footer">
           <span id="lastUpdated" class="last-updated">Waiting for data…</span>
+          <button id="commandBtn" class="demo-toggle" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" title="Commands and themes (Ctrl+K)">Commands &amp; themes</button>
           <button id="demoToggleBtn" class="demo-toggle hidden" type="button" title="Preview with simulated players">Demo</button>
         </div>
       </aside>
@@ -783,6 +786,7 @@
       </div>
     </form>
   </dialog>
+  <script src="shared/core.js"></script>
   <script src="shared/atlas-domain.js"></script>
   <script src="app.js"></script>
 </body>

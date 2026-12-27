@@ -9,6 +9,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -74,6 +75,32 @@ public final class HttpRouterCheck {
         String actual = header(res, name);
         check(expected.equals(actual),
             label + ": expected " + name + "=" + expected + " but got " + actual);
+    }
+
+    private static void expectStaticAsset(HttpRouter router, String path, String contentType) {
+        String label = "GET " + path;
+        HttpRouter.Response res = router.handle(request("GET", path));
+        expectStatus(res, 200, label);
+        expectHeader(res, "Content-Type", contentType, label);
+        expectHeader(res, "Cache-Control", "no-cache", label);
+        expectHeader(res, "X-Content-Type-Options", "nosniff", label);
+        check(res.body().length > 0, label + ": expected non-empty body");
+        String etag = header(res, "ETag");
+        check(etag != null && etag.length() > 2 && etag.startsWith("\"") && etag.endsWith("\""),
+            label + ": expected quoted ETag, got " + etag);
+
+        HttpRouter.Response notModified = router.handle(request("GET", path, null,
+            headers("If-None-Match", etag), null));
+        expectStatus(notModified, 304, label + " If-None-Match");
+        check(notModified.body().length == 0, label + " If-None-Match: expected empty body");
+        expectHeader(notModified, "ETag", etag, label + " If-None-Match");
+        expectHeader(notModified, "Cache-Control", "no-cache", label + " If-None-Match");
+
+        HttpRouter.Response head = router.handle(request("HEAD", path));
+        expectStatus(head, 200, label + " HEAD");
+        check(head.body().length == 0, label + " HEAD: expected empty body");
+        expectHeader(head, "Content-Type", contentType, label + " HEAD");
+        expectHeader(head, "ETag", etag, label + " HEAD");
     }
 
     private static JsonElement json(HttpRouter.Response res, String label) {
@@ -441,12 +468,32 @@ public final class HttpRouterCheck {
             expectHeader(adminPage, "Content-Type", "text/html; charset=utf-8", "GET /admin");
             check(adminPage.body().length > 0, "GET /admin: expected non-empty body");
 
-            HttpRouter.Response style = router.handle(request("GET", "/style.css"));
-            expectStatus(style, 200, "GET /style.css");
-            expectHeader(style, "Content-Type", "text/css; charset=utf-8", "GET /style.css");
+            String cssType = "text/css; charset=utf-8";
+            String jsType = "application/javascript; charset=utf-8";
+            for (String cssPath : List.of("/base.css", "/map.css", "/admin.css", "/holiday.css")) {
+                expectStaticAsset(router, cssPath, cssType);
+            }
+            for (String jsPath : List.of(
+                "/shared/core.js",
+                "/web/shared/core.js",
+                "/shared/atlas-domain.js",
+                "/web/shared/atlas-domain.js"
+            )) {
+                expectStaticAsset(router, jsPath, jsType);
+            }
 
-            HttpRouter.Response notFound = router.handle(request("GET", "/does-not-exist"));
-            expectStatus(notFound, 404, "GET /does-not-exist");
+            for (String unknownPath : List.of(
+                "/does-not-exist",
+                "/style.css",
+                "/web/base.css",
+                "/shared/missing.js",
+                "/web/shared/missing.js",
+                "/shared/core.js/extra",
+                "/web/shared/core.js/",
+                "/web/shared//core.js"
+            )) {
+                expectStatus(router.handle(request("GET", unknownPath)), 404, "GET " + unknownPath);
+            }
 
             HttpRouter.Response postRoot = router.handle(request("POST", "/"));
             expectStatus(postRoot, 405, "POST /");

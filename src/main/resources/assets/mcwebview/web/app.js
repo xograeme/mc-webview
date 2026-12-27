@@ -21,6 +21,15 @@
     computeEventStatus,
   } = AtlasDomain;
 
+  const WebCore = globalThis.McWebViewCore;
+  const embedded = new URLSearchParams(location.search).get("embed") === "1";
+  const {
+    escapeHtml,
+    makeFallbackAvatar,
+    formatCommunityDate,
+    formatEventDateTime,
+  } = WebCore;
+
   const POLL_INTERVAL_MS = 1000;
   const COMMUNITY_REFRESH_MS = 5000;
   const TRAIL_MAX_POINTS = 45;
@@ -64,8 +73,7 @@
 
   const DIMENSION_META = {
     "minecraft:overworld": {
-      label: "Overworld",
-      short: "Overworld",
+      ...WebCore.getDimensionLabels("minecraft:overworld"),
       color: "#22c55e",
       gridMajor: "rgba(148, 179, 214, 0.14)",
       gridMinor: "rgba(148, 179, 214, 0.055)",
@@ -74,8 +82,7 @@
       patternInk: "rgba(216, 232, 255, 0.038)",
     },
     "minecraft:the_nether": {
-      label: "The Nether",
-      short: "Nether",
+      ...WebCore.getDimensionLabels("minecraft:the_nether"),
       color: "#f97316",
       gridMajor: "rgba(249, 140, 88, 0.15)",
       gridMinor: "rgba(249, 140, 88, 0.055)",
@@ -84,8 +91,7 @@
       patternInk: "rgba(255, 200, 176, 0.04)",
     },
     "minecraft:the_end": {
-      label: "The End",
-      short: "The End",
+      ...WebCore.getDimensionLabels("minecraft:the_end"),
       color: "#c084fc",
       gridMajor: "rgba(186, 148, 255, 0.16)",
       gridMinor: "rgba(186, 148, 255, 0.055)",
@@ -97,11 +103,10 @@
 
   function getDimMeta(dimId) {
     if (DIMENSION_META[dimId]) return DIMENSION_META[dimId];
-    const clean = (dimId || "unknown").replace(/^[^:]+:/, "").replace(/_/g, " ");
-    const label = clean.replace(/\b\w/g, (c) => c.toUpperCase());
+    const labels = WebCore.getDimensionLabels(dimId);
     return {
-      label,
-      short: label,
+      label: labels.label,
+      short: labels.short,
       color: "#06b6d4",
       gridMajor: "rgba(56, 189, 248, 0.15)",
       gridMinor: "rgba(148, 184, 214, 0.055)",
@@ -370,7 +375,7 @@
       walkthroughStep: -1,
     },
     demoMode: new URLSearchParams(window.location.search).get("demo") === "1" || window.location.protocol === "file:",
-    holidayPreview: new URLSearchParams(window.location.search).get("holiday") === "1",
+    theme: "auto",
     holidayMode: false,
     connectionState: "connecting", // live | demo | offline | connecting
     consecutiveFailures: 0,
@@ -417,7 +422,7 @@
   let snowUserOverride = false;
 
   function canEditPins() {
-    return state.demoMode || Boolean(state.pinsEnabled);
+    return !embedded && (state.demoMode || Boolean(state.pinsEnabled));
   }
 
   function loadSavedAuthor() {
@@ -436,30 +441,8 @@
     }
   }
 
-  // Fallback pixel-styled avatar SVG data URL
-  function makeFallbackAvatar(name) {
-    let hash = 0;
-    for (let i = 0; i < name.length; i++) {
-      hash = ((hash << 5) - hash + name.charCodeAt(i)) | 0;
-    }
-    const hue = Math.abs(hash) % 360;
-    const bg = `hsl(${hue}, 52%, 34%)`;
-    const shade = `hsl(${hue}, 52%, 24%)`;
-    const initial = (name[0] || "?").toUpperCase();
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
-      <rect width="48" height="48" fill="${bg}"/>
-      <rect x="0" y="34" width="48" height="14" fill="${shade}"/>
-      <text x="24" y="31" text-anchor="middle" fill="#ffffff" font-family="monospace" font-size="24" font-weight="700">${initial}</text>
-    </svg>`;
-    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
-  }
-
   function buildAvatarUrl(uuid, name, rev) {
-    const params = [];
-    if (uuid) params.push("uuid=" + encodeURIComponent(uuid));
-    if (name) params.push("name=" + encodeURIComponent(name));
-    if (rev) params.push("v=" + encodeURIComponent(rev));
-    return "/api/avatar?" + params.join("&");
+    return WebCore.buildAvatarUrl({ uuid, name, rev, demo: state.demoMode });
   }
 
   function refreshAvatarSurfaces() {
@@ -979,7 +962,7 @@
   }
 
   function setSidebarOpen(open) {
-    state.sidebarOpen = Boolean(open);
+    state.sidebarOpen = !embedded && Boolean(open);
     sidebarEl.classList.toggle("open", state.sidebarOpen);
     sidebarEl.inert = !state.sidebarOpen;
     sidebarEl.setAttribute("aria-hidden", String(!state.sidebarOpen));
@@ -1018,7 +1001,14 @@
       data.mode === "live" &&
       data.holidayMode === true
     );
-    const active = state.holidayPreview || liveHoliday;
+    const active = state.theme === "holiday" || (state.theme === "auto" && liveHoliday);
+    if (active && !document.getElementById("holidayStyles")) {
+      const link = document.createElement("link");
+      link.id = "holidayStyles";
+      link.rel = "stylesheet";
+      link.href = "holiday.css";
+      document.head.append(link);
+    }
     const wasActive = state.holidayMode === true;
     state.holidayMode = active;
     document.body.classList.toggle("holiday-mode", active);
@@ -2692,22 +2682,6 @@
     return data;
   }
 
-  function formatCommunityDate(timestamp) {
-    const date = new Date(timestamp);
-    if (Number.isNaN(date.getTime())) return "";
-    try {
-      return date.toLocaleString(undefined, {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      });
-    } catch {
-      return date.toLocaleString();
-    }
-  }
-
   function communityMode() {
     return state.demoMode ? "demo" : "live";
   }
@@ -2766,28 +2740,6 @@
     cancelled: { label: "Cancelled", className: "status-cancelled" },
     draft: { label: "Draft", className: "status-cancelled" },
   };
-
-  let eventDateFormatter = null;
-
-  function formatEventDateTime(timestamp) {
-    const date = new Date(Number(timestamp));
-    if (!Number.isFinite(date.getTime())) return "";
-    try {
-      if (!eventDateFormatter) {
-        eventDateFormatter = new Intl.DateTimeFormat(undefined, {
-          month: "short",
-          day: "numeric",
-          year: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
-          timeZoneName: "short",
-        });
-      }
-      return eventDateFormatter.format(date);
-    } catch {
-      return date.toLocaleString();
-    }
-  }
 
   function getEventDestination(event) {
     const pins = Array.isArray(state.pins) ? state.pins : [];
@@ -2886,7 +2838,7 @@
     }
     state.community.focusedEventId = event.id;
     setAtlasViewNotice("");
-    setCommunityOpen(true, false);
+    if (!embedded) setCommunityOpen(true, false);
     if (!event.huntMode) applyCommunityEventDestination(event);
   }
 
@@ -4023,6 +3975,7 @@
   }
 
   function loadRouteDraft() {
+    if (embedded) return;
     sharedRoute = false;
     renamingRouteId = null;
     openCrossingLeg = null;
@@ -4061,7 +4014,7 @@
   }
 
   function saveRouteDraft() {
-    if (sharedRoute) return;
+    if (embedded || sharedRoute) return;
     let ok = true;
     const activeEntry = activeSavedRouteId ? savedRoutes.find(route => route.id === activeSavedRouteId) : null;
     if (activeEntry) {
@@ -4732,6 +4685,7 @@
   }
 
   function setRouteOpen(open, focusButton = true) {
+    if (open && embedded) return;
     if (open && state.community.open) setCommunityOpen(false, false);
     if (open && coverageOpen()) setCoverageOpen(false, false);
     routePanel.classList.toggle("hidden", !open);
@@ -4755,7 +4709,7 @@
   const demoTourPrevBtn = document.getElementById("demoTourPrevBtn");
   const demoTourNextBtn = document.getElementById("demoTourNextBtn");
   let demoTourStep = -1;
-  let pendingDemoTour = state.demoMode && new URLSearchParams(window.location.search).get("tour") === "1";
+  let pendingDemoTour = !embedded && state.demoMode && new URLSearchParams(window.location.search).get("tour") === "1";
 
   function syncDemoTourBar() {
     demoTourBar.classList.toggle("hidden", !state.demoMode);
@@ -6321,7 +6275,7 @@
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    const dimMeta = getDimMeta(state.activeDimension);
+    const dimMeta = mapPalette || getDimMeta(state.activeDimension);
     drawDraftingBed(width, height, dimMeta);
 
     // Draw coordinate grid UNDER terrain so uncharted bed feels structured without cutting over land
@@ -6354,7 +6308,7 @@
     }
     drawPlayers(width, height, dimMeta);
     drawMeasureRuler(width, height);
-    drawCompass(width);
+    if (!embedded) drawCompass(width);
     if (state.showSnow) {
       drawSnow(width, height, dt);
     }
@@ -7814,14 +7768,6 @@
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
   // Hit-testing player & pin markers
   function hitTestPlayer(sx, sy) {
     let closest = null;
@@ -8028,11 +7974,13 @@
     pendingCollections = parsed.collections;
 
     const query = new URLSearchParams(location.search);
-    if (query.has("routePack")) {
+    if (!embedded && query.has("routePack")) {
       pendingRoutePackParam = query.get("routePack");
     }
 
     if (parsed.hasLayers) {
+      // An explicit layer list takes priority over the server's default snowfall.
+      snowUserOverride = true;
       const layers = new Set(parsed.layers);
       for (const [name, property, button] of ATLAS_LAYERS) {
         state[property] = layers.has(name);
@@ -8141,57 +8089,8 @@
     return true;
   }
 
-  function fallbackCopyExecCommand(text) {
-    if (typeof document.execCommand !== "function") return false;
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.setAttribute("readonly", "");
-    ta.style.position = "fixed";
-    ta.style.top = "-9999px";
-    ta.style.left = "-9999px";
-    ta.style.opacity = "0";
-    const prevFocus = document.activeElement;
-    document.body.appendChild(ta);
-    let ok = false;
-    try {
-      if (typeof ta.focus === "function") ta.focus({ preventScroll: true });
-      if (typeof ta.select === "function") ta.select();
-      if (typeof ta.setSelectionRange === "function") ta.setSelectionRange(0, text.length);
-      ok = Boolean(document.execCommand("copy"));
-    } catch {
-      ok = false;
-    } finally {
-      if (ta.parentNode && typeof ta.parentNode.removeChild === "function") {
-        ta.parentNode.removeChild(ta);
-      } else if (typeof ta.remove === "function") {
-        ta.remove();
-      }
-      if (prevFocus && prevFocus !== ta && typeof prevFocus.focus === "function") {
-        try {
-          prevFocus.focus({ preventScroll: true });
-        } catch {
-          // Ignore focus restore errors
-        }
-      }
-    }
-    return ok;
-  }
-
-  async function copyTextWithFeedback(text, promptLabel, onSuccess) {
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        await navigator.clipboard.writeText(text);
-        if (onSuccess) onSuccess();
-        return;
-      }
-    } catch {
-      // Fall through to execCommand fallback
-    }
-    if (fallbackCopyExecCommand(text)) {
-      if (onSuccess) onSuccess();
-      return;
-    }
-    window.prompt(promptLabel, text);
+  function copyTextWithFeedback(text, promptLabel, onSuccess) {
+    return WebCore.copyTextWithFallback(text, promptLabel, onSuccess);
   }
 
   function zoomAt(factor, screenX, screenY) {
@@ -8412,7 +8311,7 @@
         state.hoveredDeathId = null;
         canvas.classList.remove("pointer");
       } else {
-        const hitPlayer = hitTestPlayer(sx, sy);
+        const hitPlayer = !embedded && hitTestPlayer(sx, sy);
         const hitDeath = hitPlayer ? null : hitTestDeath(sx, sy);
         const hitPin = (hitPlayer || hitDeath) ? null : hitTestPin(sx, sy);
         state.hoveredUuid = hitPlayer ? hitPlayer.uuid : null;
@@ -8449,11 +8348,11 @@
         }
         syncModeBanner();
       } else {
-        const hitPlayer = hitTestPlayer(sx, sy);
+        const hitPlayer = !embedded && hitTestPlayer(sx, sy);
         if (hitPlayer) {
           focusPlayer(hitPlayer.uuid, true);
         } else {
-          const hitDeath = hitTestDeath(sx, sy);
+          const hitDeath = !embedded && hitTestDeath(sx, sy);
           if (hitDeath) {
             focusDeath(hitDeath.id, false);
           } else {
@@ -9000,7 +8899,7 @@
     ) {
       return;
     }
-    if (e.key === "b" || e.key === "B" || e.code === "KeyB") {
+    if (!embedded && (e.key === "b" || e.key === "B" || e.code === "KeyB")) {
       if (e.repeat) return;
       e.preventDefault();
       setSidebarOpen(!state.sidebarOpen);
@@ -9028,6 +8927,58 @@
     }
   });
 
+  function mapCommands() {
+    const actions = [
+      ["Find places", () => setAtlasSearchOpen(true)],
+      ["Plan a route", () => setRouteOpen(true)],
+      ["Exploration coverage", () => setCoverageOpen(true)],
+      ["Map layers", () => { setLayersOpen(true); togglePinsBtn.focus(); }],
+      ["Fit players or center spawn", () => fitSpawnBtn.click()],
+    ];
+    if (!communityBtn.classList.contains("hidden")) actions.push(["Community", () => setCommunityOpen(true)]);
+    const panels = actions.map(([label, run]) => [label, () => {
+      closeSidebarOnMobile();
+      setLayersOpen(false);
+      setAtlasSearchOpen(false, false);
+      setCommunityOpen(false, false);
+      setRouteOpen(false, false);
+      setCoverageOpen(false, false);
+      run();
+    }]);
+    panels.push(["Copy atlas link", () => copyTextWithFeedback(buildAtlasViewUrl(), "Copy atlas link", () => WebCore.toast("Atlas link copied"))]);
+    return panels;
+  }
+
+  function setupEmbed() {
+    document.body.classList.add("map-embed");
+    document.querySelector(".hud-admin-link").remove();
+    const link = document.getElementById("openFullMap");
+    link.hidden = false;
+    function updateLink() {
+      const url = new URL(location.href);
+      url.searchParams.delete("embed");
+      if (state.camera.initialized) {
+        url.hash = formatMapHash(state.activeDimension, state.camera.targetX, state.camera.targetZ, state.camera.targetZoom);
+      }
+      link.href = url.href;
+    }
+    updateLink();
+    link.addEventListener("focus", updateLink);
+    link.addEventListener("pointerdown", updateLink);
+    link.addEventListener("click", updateLink);
+    canvas.tabIndex = 0;
+    canvas.setAttribute("aria-label", "Map. Arrow keys pan. Plus and minus zoom.");
+    canvas.addEventListener("keydown", event => {
+      const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+      if (!direction || event.ctrlKey || event.metaKey || event.altKey) return;
+      event.preventDefault();
+      const step = 48 / state.camera.targetZoom;
+      state.camera.targetX += direction[0] * step;
+      state.camera.targetZ += direction[1] * step;
+      scheduleHashSync();
+    });
+  }
+
   // Boot (parse initial URL hash deep-link before first poll so it wins over spawn-center)
   const initialEventId = new URLSearchParams(window.location.search).get("event");
   if (initialEventId && initialEventId.length <= 120) {
@@ -9045,8 +8996,27 @@
     }
     state.camera.initialized = true;
   }
+  let mapPalette = null;
+  if (embedded) setupEmbed();
   restoreAtlasView();
-  syncHolidayMode();
+  WebCore.installCommands({
+    embedded,
+    commands: mapCommands,
+    blocked: () => state.modal.open,
+    onMapTheme(theme) {
+      state.theme = theme;
+      const daylight = theme === "daylight";
+      mapPalette = daylight || theme === "high-contrast" ? {
+        bg: daylight ? "#e6eef1" : "#000000",
+        mist: daylight ? "#6c94ac" : "#8999ab",
+        gridMajor: daylight ? "#708898" : "#97a6b6",
+        gridMinor: daylight ? "#c5d5dc" : "#46505a",
+        patternInk: daylight ? "#c7d3da" : "#343e4b",
+        color: daylight ? "#00664d" : "#ffdf36",
+      } : null;
+      syncHolidayMode();
+    },
+  });
   setSidebarOpen(state.sidebarOpen);
   resizeCanvas();
   renderPinCategoryChips();

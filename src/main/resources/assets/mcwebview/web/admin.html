@@ -4,7 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>MC WebView — Admin &amp; Server Ops</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="base.css">
+  <link rel="stylesheet" href="admin.css">
 </head>
 <body class="admin-body" data-dimension="minecraft:overworld">
   <header class="topbar">
@@ -19,7 +20,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.3.3</span>
+          <span class="version-badge">v2.3.4</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -32,6 +33,7 @@
     </div>
 
     <div class="topbar-right">
+      <button id="commandBtn" class="topbar-link" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" title="Commands and themes (Ctrl+K)">Commands</button>
       <button id="adminDemoBtn" class="demo-toggle" type="button" aria-pressed="false" title="Preview with simulated server metrics">Demo Preview</button>
       <button id="adminLogoutBtn" class="topbar-link hidden" type="button" title="Clear saved admin token">Sign Out</button>
       <a href="/" class="topbar-link" title="Return to Live Map">Live Map</a>
@@ -834,6 +836,7 @@
     </div>
   </main>
 
+  <script src="shared/core.js"></script>
   <script src="shared/atlas-domain.js"></script>
   <script src="admin.js"></script>
 </body>

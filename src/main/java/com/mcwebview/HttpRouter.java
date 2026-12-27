@@ -20,6 +20,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -70,6 +71,37 @@ final class HttpRouter {
     record ParsedBody(JsonObject body, Response error) {}
 
     private record StaticAsset(byte[] bytes, String contentType, String etag) {}
+
+    private record StaticRoute(String assetKey, String contentType, List<String> paths) {}
+
+    private static final List<StaticRoute> STATIC_ROUTES = List.of(
+        new StaticRoute("index.html", "text/html; charset=utf-8", List.of("/", "/index.html")),
+        new StaticRoute("base.css", "text/css; charset=utf-8", List.of("/base.css")),
+        new StaticRoute("map.css", "text/css; charset=utf-8", List.of("/map.css")),
+        new StaticRoute("admin.css", "text/css; charset=utf-8", List.of("/admin.css")),
+        new StaticRoute("holiday.css", "text/css; charset=utf-8", List.of("/holiday.css")),
+        new StaticRoute("app.js", "application/javascript; charset=utf-8", List.of("/app.js")),
+        new StaticRoute("admin.html", "text/html; charset=utf-8", List.of("/admin", "/admin.html")),
+        new StaticRoute("admin.js", "application/javascript; charset=utf-8", List.of("/admin.js")),
+        new StaticRoute("shared/atlas-domain.js", "application/javascript; charset=utf-8",
+            List.of("/shared/atlas-domain.js", "/web/shared/atlas-domain.js")),
+        new StaticRoute("shared/core.js", "application/javascript; charset=utf-8",
+            List.of("/shared/core.js", "/web/shared/core.js"))
+    );
+
+    private static final Map<String, String> STATIC_ROUTE_ASSETS = buildStaticRouteAssets();
+
+    private static Map<String, String> buildStaticRouteAssets() {
+        Map<String, String> routes = new HashMap<>();
+        for (StaticRoute route : STATIC_ROUTES) {
+            for (String path : route.paths()) {
+                if (routes.put(path, route.assetKey()) != null) {
+                    throw new IllegalStateException("Duplicate static asset route: " + path);
+                }
+            }
+        }
+        return Map.copyOf(routes);
+    }
 
     private final ServerStateSnapshotter snapshotter;
     private final TerrainTileManager tileManager;
@@ -298,12 +330,9 @@ final class HttpRouter {
     }
 
     private void loadStaticAssets() {
-        registerAsset("index.html", "text/html; charset=utf-8");
-        registerAsset("style.css", "text/css; charset=utf-8");
-        registerAsset("app.js", "application/javascript; charset=utf-8");
-        registerAsset("admin.html", "text/html; charset=utf-8");
-        registerAsset("admin.js", "application/javascript; charset=utf-8");
-        registerAsset("shared/atlas-domain.js", "application/javascript; charset=utf-8");
+        for (StaticRoute route : STATIC_ROUTES) {
+            registerAsset(route.assetKey(), route.contentType());
+        }
     }
 
     private void registerAsset(String fileName, String contentType) {
@@ -689,20 +718,8 @@ final class HttpRouter {
             return withCommon(text(405, "Method Not Allowed"));
         }
         String path = req.path();
-        String assetKey;
-        if (path == null || path.equals("/") || path.equals("/index.html")) {
-            assetKey = "index.html";
-        } else if (path.equals("/style.css")) {
-            assetKey = "style.css";
-        } else if (path.equals("/app.js")) {
-            assetKey = "app.js";
-        } else if (path.equals("/admin") || path.equals("/admin.html")) {
-            assetKey = "admin.html";
-        } else if (path.equals("/admin.js")) {
-            assetKey = "admin.js";
-        } else if (path.equals("/shared/atlas-domain.js") || path.equals("/web/shared/atlas-domain.js")) {
-            assetKey = "shared/atlas-domain.js";
-        } else {
+        String assetKey = path == null ? "index.html" : STATIC_ROUTE_ASSETS.get(path);
+        if (assetKey == null) {
             return withCommon(text(404, "Not Found"));
         }
         StaticAsset asset = staticAssets.get(assetKey);

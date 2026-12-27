@@ -132,7 +132,7 @@ class HttpRouterUnitTest {
         HttpRouter.Response badCommunity = router.handle(req("POST", "/api/community", Map.of(), "{}"));
         assertEquals(405, badCommunity.status());
 
-        HttpRouter.Response badStatic = router.handle(req("DELETE", "/style.css", Map.of(), null));
+        HttpRouter.Response badStatic = router.handle(req("DELETE", "/base.css", Map.of(), null));
         assertEquals(405, badStatic.status());
     }
 
