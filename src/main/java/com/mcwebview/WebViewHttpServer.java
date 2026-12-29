@@ -36,7 +36,6 @@ public final class WebViewHttpServer {
         PlayerAccessManager playerAccessManager
     ) {}
 
-    private final Dependencies deps;
     private final HttpRouter router;
 
     private HttpServer server;
@@ -55,9 +54,10 @@ public final class WebViewHttpServer {
                 ? deps.playerAccessManager()
                 : new PlayerAccessManager(deps.snapshotter())
         );
-        this.deps = normalized;
         this.router = new HttpRouter(normalized);
     }
+
+    ServerOpsRuntime ops() { return router.ops(); }
 
     public void setMinecraftServer(MinecraftServer minecraftServer) {
         router.setMinecraftServer(minecraftServer);
@@ -70,16 +70,6 @@ public final class WebViewHttpServer {
     synchronized void start(WebViewConfig config, Path experimentFile) throws IOException {
         stop();
         router.setConfig(config);
-        ExtendedHistory history = new ExtendedHistory(experimentFile.resolveSibling("mcwebview-history-v1.bin"));
-        OpsExperiments experiments;
-        try {
-            experiments = new OpsExperiments(experimentFile);
-        } catch (IOException ex) {
-            experiments = null;
-            LOGGER.warn("Experiment settings unavailable. Experiments disabled until reload.", ex);
-        }
-        router.setRuntimeState(experiments, history);
-
         InetSocketAddress bindAddress = new InetSocketAddress(config.host, config.port);
         HttpServer httpServer = HttpServer.create(bindAddress, 64);
         httpServer.createContext("/", this::handleExchange);
@@ -91,24 +81,19 @@ public final class WebViewHttpServer {
             return t;
         });
         httpServer.setExecutor(pool);
-        httpServer.start();
-
         this.server = httpServer;
         this.executor = pool;
-        router.setServerRunning(true);
-        syncExperiments();
+        try {
+            router.ops().start(config, experimentFile);
+            httpServer.start();
+        } catch (RuntimeException ex) {
+            stop();
+            throw ex;
+        }
         LOGGER.info("MC WebView dashboard listening on http://{}:{}", config.host, config.port);
     }
 
     public synchronized void stop() {
-        ServerOpsTracker opsTracker = deps.opsTracker();
-        TerrainTileManager tileManager = deps.tileManager();
-        if (opsTracker != null) opsTracker.playerSessions.configure(false);
-        if (opsTracker != null) opsTracker.alerts.configure(java.util.Set.of(), null, null);
-        if (tileManager != null) tileManager.adaptiveRendering.configure(AdaptiveRendering.Mode.OFF);
-        if (opsTracker != null) opsTracker.incidents.configure(false, 0, 0);
-        if (opsTracker != null) opsTracker.chunkActivity.configure(false);
-        router.closeHistory();
         if (server != null) {
             server.stop(0);
             server = null;
@@ -117,7 +102,7 @@ public final class WebViewHttpServer {
             executor.shutdownNow();
             executor = null;
         }
-        router.setServerRunning(false);
+        router.ops().close();
     }
 
     public synchronized boolean isRunning() {
@@ -132,9 +117,7 @@ public final class WebViewHttpServer {
         return "http://" + activeConfig.host + ":" + (server == null ? activeConfig.port : server.getAddress().getPort());
     }
 
-    private synchronized void syncExperiments() {
-        router.syncExperiments();
-    }
+
 
     private void handleExchange(HttpExchange exchange) throws IOException {
         try {

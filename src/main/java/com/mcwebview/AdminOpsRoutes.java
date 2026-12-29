@@ -21,6 +21,39 @@ final class AdminOpsRoutes {
         this.router = router;
     }
 
+    Response handleTuning(Request req) {
+        if ("OPTIONS".equals(req.method())) return router.withPin(router.noContent());
+        Response denied = router.requireAdmin(req);
+        if (denied != null) return denied;
+        var ops = router.ops();
+        if ("GET".equals(req.method())) {
+            var state = ops.tuning();
+            return router.withPin(state == null ? router.jsonError(503, "Tuning unavailable")
+                : router.json(200, state.toString()));
+        }
+        if (!"POST".equals(req.method())) return router.withPin(router.jsonError(405, "Method Not Allowed"));
+        var parsed = router.parseJsonObject(req);
+        if (parsed.error() != null) return router.withPin(parsed.error());
+        try {
+            return router.withPin(router.json(200, ops.updateTuning(parsed.body()).toString()));
+        } catch (java.util.ConcurrentModificationException ex) {
+            return router.withPin(router.jsonError(409, "Settings changed. Refresh and try again."));
+        } catch (IllegalArgumentException ex) {
+            return router.withPin(router.jsonError(400, "Invalid tuning value or revision"));
+        } catch (IOException ex) {
+            return router.withPin(router.jsonError(500, "Could not save tuning settings"));
+        }
+    }
+
+    private Response handlePrometheus(Request req) {
+        var metrics = router.ops().prometheus();
+        if (metrics == null) return router.withPin(router.jsonError(403, "Prometheus export is disabled"));
+        var headers = HttpRouter.jsonHeaders();
+        headers.put("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+        return router.withPin(new Response(200, headers, "HEAD".equals(req.method())
+            ? new byte[0] : metrics.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
     Response handleMetrics(Request req) {
         String method = req.method();
         if ("OPTIONS".equalsIgnoreCase(method)) {
@@ -34,19 +67,8 @@ final class AdminOpsRoutes {
             return denied;
         }
         var params = req.query();
-        String dim = params.get("dim");
-        ServerOpsTracker opsTracker = router.opsTracker();
-        OpsExperiments experiments = router.experiments();
-        JsonObject payload = opsTracker != null
-            ? opsTracker.getMetricsJson(router.tileManager(), router.config(), dim)
-            : new ServerOpsTracker().getMetricsJson(router.tileManager(), router.config(), dim);
-        if (experiments != null) payload.add("experiments", HttpRouter.GSON.toJsonTree(experiments.snapshot()));
-        if (opsTracker != null && experiments != null && experiments.snapshot().enabled().contains("serverAlerts")) {
-            payload.add("alerts", HttpRouter.GSON.toJsonTree(opsTracker.alerts.snapshot()));
-        }
-        ExtendedHistory history = router.history();
-        payload.addProperty("historyWriteFailed", history != null && history.writeFailed());
-        payload.addProperty("serverTime", System.currentTimeMillis());
+        if ("prom".equals(params.get("format"))) return handlePrometheus(req);
+        JsonObject payload = router.ops().metrics(params.get("dim"));
         if ("HEAD".equalsIgnoreCase(method)) {
             return router.withPin(new Response(200, HttpRouter.jsonHeaders(), new byte[0]));
         }
@@ -65,8 +87,7 @@ final class AdminOpsRoutes {
         if (denied != null) {
             return denied;
         }
-        ServerOpsTracker opsTracker = router.opsTracker();
-        JsonArray players = opsTracker != null ? opsTracker.getAdminPlayersJson() : new JsonArray();
+        JsonArray players = router.ops().adminPlayersJson();
         if ("HEAD".equalsIgnoreCase(method)) {
             return router.withPin(new Response(200, HttpRouter.jsonHeaders(), new byte[0]));
         }
@@ -85,8 +106,7 @@ final class AdminOpsRoutes {
         if (!"GET".equals(method)) {
             return router.withPin(router.jsonError(405, "Method Not Allowed"));
         }
-        ServerOpsTracker opsTracker = router.opsTracker();
-        if (opsTracker == null || !opsTracker.playerSessions.enabled()) {
+        if (!router.ops().playerSessionsEnabled()) {
             return router.withPin(router.jsonError(403, "Session timeline is disabled"));
         }
         String id = req.query().getOrDefault("uuid", "");
@@ -97,7 +117,7 @@ final class AdminOpsRoutes {
         } catch (IllegalArgumentException ex) {
             return router.withPin(router.jsonError(400, "Expected a player UUID"));
         }
-        var timeline = opsTracker.playerSessions.timeline(uuid, System.currentTimeMillis());
+        var timeline = router.ops().playerSessionTimeline(uuid);
         if (timeline == null) {
             return router.withPin(router.jsonError(404, "No tracked session for this player"));
         }
@@ -116,10 +136,9 @@ final class AdminOpsRoutes {
         if (!"GET".equals(method)) {
             return router.withPin(router.jsonError(405, "Method Not Allowed"));
         }
-        var experimentStore = router.experiments();
+        var experimentStore = router.ops().experiments();
         var enabled = experimentStore == null ? java.util.Set.<String>of() : experimentStore.snapshot().enabled();
-        ServerOpsTracker opsTracker = router.opsTracker();
-        if (opsTracker == null || !enabled.contains("diagnosticExport")) {
+        if (!router.ops().diagnosticsEnabled()) {
             return router.withPin(router.jsonError(403, "Diagnostic export is disabled"));
         }
         var params = req.query();
@@ -133,12 +152,8 @@ final class AdminOpsRoutes {
         if (sections.isEmpty()) {
             return router.withPin(router.jsonError(400, "No selected sections are available"));
         }
-        var samples = sections.contains("metrics")
-            ? opsTracker.diagnosticSamples()
-            : java.util.List.<ServerOpsTracker.MetricSample>of();
-        var incidents = sections.contains("incidents") ? opsTracker.incidents.snapshot() : null;
         return router.withPin(router.json(200, HttpRouter.GSON.toJson(
-            DiagnosticReport.build(System.currentTimeMillis(), sections, enabled, samples, incidents)
+            router.ops().diagnostics(sections, enabled)
         )));
     }
 
@@ -151,7 +166,7 @@ final class AdminOpsRoutes {
         if (denied != null) {
             return denied;
         }
-        OpsExperiments experiments = router.experiments();
+        OpsExperiments experiments = router.ops().experiments();
         if (experiments == null) {
             return router.withPin(router.jsonError(503, "Experiment settings unavailable"));
         }
@@ -172,8 +187,7 @@ final class AdminOpsRoutes {
         }
         OpsExperiments.Snapshot result;
         try {
-            result = experiments.update(body.get("id").getAsString(), body.get("enabled").getAsBoolean());
-            router.syncExperiments();
+            result = router.ops().changeExperiment(body.get("id").getAsString(), body.get("enabled").getAsBoolean());
         } catch (IllegalArgumentException ex) {
             return router.withPin(router.jsonError(400, ex.getMessage()));
         } catch (IOException ex) {
@@ -194,23 +208,25 @@ final class AdminOpsRoutes {
         if (!"GET".equals(method)) {
             return router.withPin(router.jsonError(405, "Method Not Allowed"));
         }
-        OpsExperiments experiments = router.experiments();
+        OpsExperiments experiments = router.ops().experiments();
         if (experiments == null || !experiments.snapshot().enabled().contains("extendedHistory")) {
             return router.withPin(router.jsonError(403, "Extended history is disabled"));
         }
         String range = req.query().get("range");
-        if (!"1h".equals(range) && !"24h".equals(range)) {
-            return router.withPin(router.jsonError(400, "Expected range=1h or 24h"));
+        if (!"1h".equals(range) && !"24h".equals(range) && !"7d".equals(range)) {
+            return router.withPin(router.jsonError(400, "Expected range=1h, 24h or 7d"));
         }
         long now = System.currentTimeMillis();
         JsonObject payload = new JsonObject();
         payload.addProperty("serverTime", now);
-        ExtendedHistory history = router.history();
+        ExtendedHistory history = router.ops().history();
         if (history == null) {
             return router.withPin(router.jsonError(500, "Could not read performance history"));
         }
         try {
-            payload.add("history", HttpRouter.GSON.toJsonTree(history.read(now, "1h".equals(range) ? 60 : 1440)));
+            payload.add("history", HttpRouter.GSON.toJsonTree("7d".equals(range) ? history.readHourly(now) : history.read(now, "1h".equals(range) ? 60 : 1440)));
+        } catch (IllegalStateException ex) {
+            return router.withPin(router.jsonError(403, "Hourly history is disabled"));
         } catch (IOException ex) {
             return router.withPin(router.jsonError(500, "Could not read performance history"));
         }
@@ -229,13 +245,12 @@ final class AdminOpsRoutes {
         if (!"GET".equals(method)) {
             return router.withPin(router.jsonError(405, "Method Not Allowed"));
         }
-        ServerOpsTracker opsTracker = router.opsTracker();
-        OpsExperiments experiments = router.experiments();
-        if (opsTracker == null || experiments == null
+        OpsExperiments experiments = router.ops().experiments();
+        if (!router.ops().available() || experiments == null
             || !experiments.snapshot().enabled().contains("incidentCapture")) {
             return router.withPin(router.jsonError(403, "Incident capture is disabled"));
         }
-        return router.withPin(router.json(200, HttpRouter.GSON.toJson(opsTracker.incidents.snapshot())));
+        return router.withPin(router.json(200, HttpRouter.GSON.toJson(router.ops().incidentsSnapshot())));
     }
 
     Response handleAlertTest(Request req) {
@@ -250,8 +265,7 @@ final class AdminOpsRoutes {
         if (!"POST".equals(method)) {
             return router.withPin(router.jsonError(405, "Method Not Allowed"));
         }
-        ServerOpsTracker opsTracker = router.opsTracker();
-        int status = opsTracker == null ? 503 : opsTracker.alerts.test(System.currentTimeMillis());
+        int status = router.ops().alertTest();
         return switch (status) {
             case 202 -> router.withPin(router.json(202, "{\"status\":\"queued\"}"));
             case 403 -> router.withPin(router.jsonError(403, "Enable Discord alert delivery and turn off maintenance mute"));
@@ -272,9 +286,8 @@ final class AdminOpsRoutes {
         if (!"GET".equals(method)) {
             return router.withPin(router.jsonError(405, "Method Not Allowed"));
         }
-        ServerOpsTracker opsTracker = router.opsTracker();
-        OpsExperiments experiments = router.experiments();
-        if (opsTracker == null || experiments == null
+        OpsExperiments experiments = router.ops().experiments();
+        if (!router.ops().available() || experiments == null
             || !experiments.snapshot().enabled().contains("chunkActivity")) {
             return router.withPin(router.jsonError(403, "Chunk activity is disabled"));
         }
@@ -283,7 +296,7 @@ final class AdminOpsRoutes {
             return router.withPin(router.jsonError(400, "Expected a dimension identifier"));
         }
         return router.withPin(router.json(200, HttpRouter.GSON.toJson(
-            opsTracker.chunkActivity.snapshot(dimension, System.nanoTime())
+            router.ops().chunkActivitySnapshot(dimension)
         )));
     }
 

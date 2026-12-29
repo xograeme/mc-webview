@@ -20,7 +20,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.4.0</span>
+          <span class="version-badge">v2.4.1</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -96,6 +96,7 @@
             <button type="button" data-minutes="10" aria-pressed="true">10 min</button>
             <button type="button" data-minutes="60" aria-pressed="false">1 hour</button>
             <button type="button" data-minutes="1440" aria-pressed="false">24 hours</button>
+            <button type="button" id="weeklyHistory" data-minutes="10080" aria-pressed="false" hidden>7 days</button>
           </div>
           <span id="historyInfo"></span>
         </div>
@@ -711,6 +712,98 @@
       </section>
       <section class="ops-split hidden" data-views="experiments">
         <div class="experiment-list">
+        <article class="ops-card tuning-card" id="tuningCard" aria-labelledby="tuningHeading">
+          <div class="ops-card-head">
+            <h2 id="tuningHeading" class="ops-card-title">Server tuning</h2>
+            <span id="tuningBadge" class="version-badge">Loading</span>
+          </div>
+          <p>Edit alert thresholds, incident capture and optional history exporters. Changes apply to all admins and appear in Recent changes.</p>
+          <p id="tuningReadonly" class="ops-feedback tuning-readonly hidden">Read-only: this server does not allow tuning changes.</p>
+          <form id="tuningForm" class="ops-form tuning-form" novalidate>
+            <fieldset class="tuning-fieldset">
+              <legend>Alert thresholds</legend>
+              <div class="tuning-grid">
+                <div class="form-field">
+                  <label for="tuningAlertTpsThreshold">Low TPS threshold (TPS)</label>
+                  <input id="tuningAlertTpsThreshold" name="alertTpsThreshold" type="number" min="1" max="20" step="1" inputmode="numeric" required aria-describedby="tuningAlertTpsThresholdHint tuningErrorAlertTpsThreshold">
+                  <small id="tuningAlertTpsThresholdHint" class="meta-subtle">1-20 TPS. Alerts fire below this value.</small>
+                  <small id="tuningErrorAlertTpsThreshold" class="tuning-field-error hidden" data-tuning-error="alertTpsThreshold"></small>
+                </div>
+                <div class="form-field">
+                  <label for="tuningAlertTpsSeconds">Low TPS duration (seconds)</label>
+                  <input id="tuningAlertTpsSeconds" name="alertTpsSeconds" type="number" min="5" max="3600" step="1" inputmode="numeric" required aria-describedby="tuningAlertTpsSecondsHint tuningErrorAlertTpsSeconds">
+                  <small id="tuningAlertTpsSecondsHint" class="meta-subtle">5-3600 seconds below the TPS threshold.</small>
+                  <small id="tuningErrorAlertTpsSeconds" class="tuning-field-error hidden" data-tuning-error="alertTpsSeconds"></small>
+                </div>
+                <div class="form-field">
+                  <label for="tuningAlertHeapPercent">High heap threshold (% of JVM heap)</label>
+                  <input id="tuningAlertHeapPercent" name="alertHeapPercent" type="number" min="10" max="100" step="1" inputmode="numeric" required aria-describedby="tuningAlertHeapPercentHint tuningErrorAlertHeapPercent">
+                  <small id="tuningAlertHeapPercentHint" class="meta-subtle">10-100 percent of the JVM heap.</small>
+                  <small id="tuningErrorAlertHeapPercent" class="tuning-field-error hidden" data-tuning-error="alertHeapPercent"></small>
+                </div>
+                <div class="form-field">
+                  <label for="tuningAlertHeapSeconds">High heap duration (seconds)</label>
+                  <input id="tuningAlertHeapSeconds" name="alertHeapSeconds" type="number" min="5" max="3600" step="1" inputmode="numeric" required aria-describedby="tuningAlertHeapSecondsHint tuningErrorAlertHeapSeconds">
+                  <small id="tuningAlertHeapSecondsHint" class="meta-subtle">5-3600 seconds sustained above the heap threshold.</small>
+                  <small id="tuningErrorAlertHeapSeconds" class="tuning-field-error hidden" data-tuning-error="alertHeapSeconds"></small>
+                </div>
+                <div class="form-field">
+                  <label for="tuningAlertRenderStallSeconds">Stalled render duration (seconds)</label>
+                  <input id="tuningAlertRenderStallSeconds" name="alertRenderStallSeconds" type="number" min="15" max="3600" step="1" inputmode="numeric" required aria-describedby="tuningAlertRenderStallSecondsHint tuningErrorAlertRenderStallSeconds">
+                  <small id="tuningAlertRenderStallSecondsHint" class="meta-subtle">15-3600 seconds without render output.</small>
+                  <small id="tuningErrorAlertRenderStallSeconds" class="tuning-field-error hidden" data-tuning-error="alertRenderStallSeconds"></small>
+                </div>
+                <div class="form-field">
+                  <label for="tuningAlertDiscordCooldownSeconds">Discord alert cooldown (seconds)</label>
+                  <input id="tuningAlertDiscordCooldownSeconds" name="alertDiscordCooldownSeconds" type="number" min="30" max="3600" step="1" inputmode="numeric" required aria-describedby="tuningAlertDiscordCooldownSecondsHint tuningErrorAlertDiscordCooldownSeconds">
+                  <small id="tuningAlertDiscordCooldownSecondsHint" class="meta-subtle">30-3600 seconds between Discord alerts per rule.</small>
+                  <small id="tuningErrorAlertDiscordCooldownSeconds" class="tuning-field-error hidden" data-tuning-error="alertDiscordCooldownSeconds"></small>
+                </div>
+              </div>
+            </fieldset>
+            <fieldset class="tuning-fieldset">
+              <legend>Incident capture</legend>
+              <div class="tuning-grid">
+                <div class="form-field">
+                  <label for="tuningIncidentThresholdMs">Incident MSPT threshold (ms)</label>
+                  <input id="tuningIncidentThresholdMs" name="incidentThresholdMs" type="number" min="10" max="1000" step="1" inputmode="numeric" required aria-describedby="tuningIncidentThresholdMsHint tuningErrorIncidentThresholdMs">
+                  <small id="tuningIncidentThresholdMsHint" class="meta-subtle">10-1000 ms sampled MSPT.</small>
+                  <small id="tuningErrorIncidentThresholdMs" class="tuning-field-error hidden" data-tuning-error="incidentThresholdMs"></small>
+                </div>
+                <div class="form-field">
+                  <label for="tuningIncidentSustainSeconds">Incident sustain duration (seconds)</label>
+                  <input id="tuningIncidentSustainSeconds" name="incidentSustainSeconds" type="number" min="5" max="120" step="1" inputmode="numeric" required aria-describedby="tuningIncidentSustainSecondsHint tuningErrorIncidentSustainSeconds">
+                  <small id="tuningIncidentSustainSecondsHint" class="meta-subtle">5-120 seconds above the MSPT threshold.</small>
+                  <small id="tuningErrorIncidentSustainSeconds" class="tuning-field-error hidden" data-tuning-error="incidentSustainSeconds"></small>
+                </div>
+              </div>
+            </fieldset>
+            <fieldset class="tuning-fieldset">
+              <legend>Opt-in exporters</legend>
+              <div class="tuning-optins">
+                <div class="form-field ms-check">
+                  <label for="tuningPrometheusEnabled">
+                    <input id="tuningPrometheusEnabled" name="prometheusEnabled" type="checkbox" aria-describedby="tuningPrometheusEnabledHint">
+                    <span>Prometheus metrics</span>
+                  </label>
+                  <small id="tuningPrometheusEnabledHint">Expose Prometheus metrics for scraping. Off by default.</small>
+                </div>
+                <div class="form-field ms-check">
+                  <label for="tuningHourlyRollupsEnabled">
+                    <input id="tuningHourlyRollupsEnabled" name="hourlyRollupsEnabled" type="checkbox" aria-describedby="tuningHourlyRollupsEnabledHint">
+                    <span>Seven-day hourly rollups</span>
+                  </label>
+                  <small id="tuningHourlyRollupsEnabledHint">Keep hourly averages for seven days while Extended history is on.</small>
+                </div>
+              </div>
+            </fieldset>
+            <div class="tuning-actions">
+              <button id="tuningSave" class="action-btn primary" type="submit" disabled>Save tuning</button>
+              <span id="tuningState" class="meta-subtle" role="status" aria-live="polite"></span>
+            </div>
+            <div id="tuningFeedback" class="ops-feedback" role="status" aria-live="polite"></div>
+          </form>
+        </article>
         <article class="ops-card">
           <div class="ops-card-head">
             <h2 class="ops-card-title">Diagnostic export</h2>
@@ -787,8 +880,8 @@
           </div>
           <p>Capture sustained slowdowns with up to 30 seconds of context on either side. Review player joins, chunk counts and render activity alongside MSPT.</p>
           <dl class="ops-details">
-            <dt>Trigger</dt><dd>Set in <code>config/mcwebview.json</code></dd>
-            <dt>Retention</dt><dd>12 completed incidents in memory until disabled or reloaded</dd>
+            <dt>Trigger</dt><dd>Adjust in Server tuning</dd>
+            <dt>Retention</dt><dd>12 summaries across restarts. Detailed samples stay in memory.</dd>
             <dt>Dependencies</dt><dd>No other experiments</dd>
           </dl>
           <button type="button" class="action-btn" data-view="performance">View performance</button>

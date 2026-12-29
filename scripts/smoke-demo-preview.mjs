@@ -681,6 +681,31 @@ async function main() {
       },
     });
 
+    await runPageScenario(cdp, {
+      label: "Server Ops tuning validation and local audit",
+      url: origin + "/admin?demo=1",
+      apiRequests,
+      checkFn: async (client, sid) => {
+        const read = expression => evaluateJson(client, sid, expression);
+        await waitFor(() => read('document.getElementById("adminDashboard")?.offsetWidth > 0'), "Ops ready");
+        await read('document.querySelector("button[data-view=experiments]").click()');
+        const tps = 'document.querySelector("#tuningForm [name=alertTpsThreshold]")';
+        await waitFor(() => read(tps + '?.value === "18"'), "Tuning defaults");
+        for (const value of [0, 17]) {
+          await read(`(() => {
+            const input = ${tps};
+            input.value = ${value};
+            input.dispatchEvent(new Event("input", {bubbles: true}));
+            document.getElementById("tuningForm").requestSubmit();
+          })()`);
+          if (!value) assert.equal(await read(tps + '.getAttribute("aria-invalid")'), "true");
+        }
+        await waitFor(() => read('document.getElementById("tuningFeedback").textContent.includes("Saved")'),
+          "Local tuning saved");
+        assert.ok(await read('document.getElementById("experimentHistory").textContent.includes("17")'));
+      },
+    });
+
     for (const admin of [false, true]) {
       await runPageScenario(cdp, {
         label: (admin ? "Server Ops" : "Map") + " keyboard commands and themes",

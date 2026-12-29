@@ -25,6 +25,22 @@ final class ExtendedHistory implements AutoCloseable {
     private ScheduledExecutorService writer;
     private long lastTimestamp;
     private volatile boolean writeFailed;
+    private boolean hourlyEnabled;
+    private HourlyHistory hourly;
+
+    synchronized void setHourlyEnabled(boolean enabled) {
+        hourlyEnabled = enabled;
+    }
+
+    private HourlyHistory hourly() throws IOException {
+        if (hourly == null) hourly = new HourlyHistory(file.resolveSibling("mcwebview-hourly.json"));
+        return hourly;
+    }
+
+    synchronized List<Point> readHourly(long now) throws IOException {
+        if (!hourlyEnabled) throw new IllegalStateException("Hourly history disabled");
+        return hourly().read(now);
+    }
 
     ExtendedHistory(Path file) {
         this.file = file;
@@ -70,6 +86,7 @@ final class ExtendedHistory implements AutoCloseable {
             out.writeLong(s.ts());
         }
         lastTimestamp = s.ts();
+        if (hourlyEnabled) hourly().record(s);
     }
 
     synchronized List<Point> read(long now, int minutes) throws IOException {
@@ -97,6 +114,7 @@ final class ExtendedHistory implements AutoCloseable {
     @Override public synchronized void close() {
         if (writer != null) writer.shutdownNow();
         writer = null;
+        hourlyEnabled = false;
         lastTimestamp = 0;
         writeFailed = false;
     }

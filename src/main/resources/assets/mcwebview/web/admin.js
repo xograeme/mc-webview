@@ -5903,10 +5903,10 @@
     if (reports.some(report => String(report.started) === selected)) incidentSelect.value = selected;
     const report = reports[incidentSelect.selectedIndex];
     incidentSelect.classList.toggle("hidden", !report);
-    el("incidentTimeline").classList.toggle("hidden", !report);
-    const trigger = `Trigger: above ${threshold} ms for ${seconds}s`;
+    el("incidentTimeline").classList.toggle("hidden", !report?.rows.length);
+    const trigger = `Current trigger above ${threshold} ms for ${seconds}s` + (state.metrics?.incidentWriteFailed ? " · Summary storage unavailable" : "");
     el("incidentSummary").textContent = report
-      ? `${report.active ? "Capturing" : "Complete"} · Peak ${report.peak.toFixed(1)} ms · ${trigger}`
+      ? `${report.active ? "Capturing" : report.rows.length ? "Complete" : "Saved summary"} · Peak ${report.peak.toFixed(1)} ms · ${trigger}`
       : `No incidents captured · ${trigger}`;
     const body = el("incidentRows");
     body.replaceChildren();
@@ -6015,22 +6015,7 @@
         : "Waiting for samples…";
     }
     if (state.view !== "experiments") return;
-    const history = el("experimentHistory");
-    history.replaceChildren();
-    if (!settings?.changes.length) {
-      const empty = document.createElement("li");
-      empty.className = "meta-subtle";
-      empty.textContent = settings ? "No changes yet." : "Settings unavailable. Check the server log.";
-      history.append(empty);
-    } else for (const change of settings.changes) {
-      const row = document.createElement("li");
-      const name = experimentNames[change.id] || change.id;
-      row.textContent = name + (change.enabled ? " enabled" : " disabled");
-      const time = document.createElement("time");
-      time.textContent = new Date(change.ts).toLocaleString();
-      row.append(time);
-      history.append(row);
-    }
+    renderChangeHistory(settings);
   }
 
   async function changeExperiment(id, enabled) {
@@ -6087,6 +6072,445 @@
   el("sessionTimelineToggle").addEventListener("click", () => changeExperiment("sessionTimeline", !state.experiments.enabled.includes("sessionTimeline")));
   el("disableExperiments").addEventListener("click", () => changeExperiment("all", false));
 
+  // Server tuning
+  const TUNING_REFRESH_MS = 5000;
+  const TUNING_FIELDS = [
+    {name: "alertTpsThreshold", label: "Low TPS threshold", min: 1, max: 20},
+    {name: "alertTpsSeconds", label: "Low TPS duration", min: 5, max: 3600},
+    {name: "alertHeapPercent", label: "High heap threshold", min: 10, max: 100},
+    {name: "alertHeapSeconds", label: "High heap duration", min: 5, max: 3600},
+    {name: "alertRenderStallSeconds", label: "Stalled render duration", min: 15, max: 3600},
+    {name: "alertDiscordCooldownSeconds", label: "Discord alert cooldown", min: 30, max: 3600},
+    {name: "incidentThresholdMs", label: "Incident MSPT threshold", min: 10, max: 1000},
+    {name: "incidentSustainSeconds", label: "Incident sustain duration", min: 5, max: 120},
+  ];
+  const TUNING_BOOLEANS = ["prometheusEnabled", "hourlyRollupsEnabled"];
+  const TUNING_DEFAULTS = {
+    alertTpsThreshold: 18,
+    alertTpsSeconds: 30,
+    alertHeapPercent: 90,
+    alertHeapSeconds: 60,
+    alertRenderStallSeconds: 120,
+    alertDiscordCooldownSeconds: 300,
+    incidentThresholdMs: 50,
+    incidentSustainSeconds: 15,
+    prometheusEnabled: false,
+    hourlyRollupsEnabled: false,
+  };
+  const TUNING_LABELS = {
+    ...Object.fromEntries(TUNING_FIELDS.map(field => [field.name, field.label])),
+    prometheusEnabled: "Prometheus metrics",
+    hourlyRollupsEnabled: "Seven-day hourly rollups",
+  };
+  const tuningForm = el("tuningForm");
+  let tuningData = null;
+  let demoTuning = null;
+  let tuningRequest = null;
+  let tuningBusy = false;
+  let tuningDirty = false;
+  let tuningStale = false;
+  let tuningLoadFailed = false;
+  let tuningLastRefresh = 0;
+
+  function tuningInput(name) {
+    if (!tuningForm) return null;
+    const item = tuningForm.elements.namedItem(name);
+    return item && typeof item === "object" && "value" in item ? item : null;
+  }
+
+  function ensureDemoTuning() {
+    if (!demoTuning) {
+      const now = Date.now();
+      demoTuning = {
+        values: {...TUNING_DEFAULTS},
+        audit: [{at: now - 48 * 60 * 1000, changes: {alertTpsThreshold: 18, incidentThresholdMs: 50}}],
+        revision: 2,
+        writable: true,
+      };
+    }
+    return demoTuning;
+  }
+
+  function normalizeTuning(raw) {
+    const source = raw && typeof raw === "object" ? raw : {};
+    const rawValues = source.values && typeof source.values === "object" ? source.values : {};
+    const values = {};
+    for (const field of TUNING_FIELDS) {
+      const value = Number(rawValues[field.name]);
+      values[field.name] = Number.isFinite(value) ? Math.trunc(value) : TUNING_DEFAULTS[field.name];
+    }
+    for (const name of TUNING_BOOLEANS) values[name] = rawValues[name] === true;
+    const audit = Array.isArray(source.audit) ? source.audit
+      .filter(entry => entry && typeof entry === "object")
+      .map(entry => ({
+        at: Number.isFinite(Number(entry.at)) ? Number(entry.at) : 0,
+        changes: entry.changes && typeof entry.changes === "object" ? {...entry.changes} : {},
+      })) : [];
+    const revision = Number(source.revision);
+    return {
+      values,
+      audit,
+      revision: Number.isFinite(revision) ? revision : 0,
+      writable: source.writable !== false,
+    };
+  }
+
+  function clearTuningFieldError(name) {
+    const input = tuningInput(name);
+    if (input) input.removeAttribute("aria-invalid");
+    const error = tuningForm?.querySelector(`[data-tuning-error="${name}"]`);
+    if (error) {
+      error.textContent = "";
+      error.classList.add("hidden");
+    }
+  }
+
+  function clearTuningErrors() {
+    for (const field of TUNING_FIELDS) clearTuningFieldError(field.name);
+  }
+
+  function showTuningErrors(errors) {
+    clearTuningErrors();
+    for (const error of errors) {
+      if (error.input) error.input.setAttribute("aria-invalid", "true");
+      const node = tuningForm?.querySelector(`[data-tuning-error="${error.name}"]`);
+      if (node) {
+        node.textContent = error.message;
+        node.classList.remove("hidden");
+      }
+    }
+  }
+
+  function setTuningFeedback(message, isError) {
+    const feedback = el("tuningFeedback");
+    if (!feedback) return;
+    feedback.textContent = message || "";
+    feedback.classList.toggle("error", Boolean(isError));
+  }
+
+  function readTuningFormValues() {
+    const values = {};
+    const errors = [];
+    for (const field of TUNING_FIELDS) {
+      const input = tuningInput(field.name);
+      const raw = input ? String(input.value).trim() : "";
+      const parsed = /^-?\d+$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isInteger(parsed) || parsed < field.min || parsed > field.max) {
+        errors.push({
+          name: field.name,
+          input,
+          message: `Enter a whole number from ${field.min} to ${field.max}.`,
+        });
+      }
+      values[field.name] = parsed;
+    }
+    for (const name of TUNING_BOOLEANS) {
+      const input = tuningInput(name);
+      values[name] = Boolean(input?.checked);
+    }
+    return {values, errors};
+  }
+
+  function applyTuningToForm(values) {
+    for (const field of TUNING_FIELDS) {
+      const input = tuningInput(field.name);
+      if (!input) continue;
+      const value = values?.[field.name];
+      input.value = value === undefined || value === null ? "" : String(value);
+    }
+    for (const name of TUNING_BOOLEANS) {
+      const input = tuningInput(name);
+      if (input) input.checked = Boolean(values?.[name]);
+    }
+    clearTuningErrors();
+  }
+
+  function applyTuningData(incoming, forceApply) {
+    if (!incoming) return;
+    if (!tuningData || (!tuningDirty && !tuningBusy) || forceApply) {
+      tuningData = incoming;
+      tuningDirty = false;
+      tuningStale = false;
+      applyTuningToForm(incoming.values);
+      return;
+    }
+    const stale = incoming.revision !== tuningData.revision;
+    tuningData = {...tuningData, audit: incoming.audit, writable: incoming.writable};
+    if (stale) tuningStale = true;
+  }
+
+  function formatTuningAuditValue(name, value) {
+    if (typeof value === "boolean" || TUNING_BOOLEANS.includes(name)) return value ? "on" : "off";
+    return String(value);
+  }
+
+  function renderChangeHistory(settings) {
+    const history = el("experimentHistory");
+    if (!history) return;
+    const entries = [];
+    for (const change of Array.isArray(settings?.changes) ? settings.changes : []) {
+      const id = change?.id;
+      if (!id) continue;
+      entries.push({
+        ts: Number(change.ts) || 0,
+        text: (experimentNames[id] || id) + (change.enabled ? " enabled" : " disabled"),
+      });
+    }
+    for (const entry of tuningData?.audit || []) {
+      const changes = entry?.changes && typeof entry.changes === "object" ? entry.changes : {};
+      const names = Object.keys(changes);
+      if (!names.length) continue;
+      const details = names.map(name =>
+        `${TUNING_LABELS[name] || name} set to ${formatTuningAuditValue(name, changes[name])}`);
+      entries.push({
+        ts: Number(entry.at) || 0,
+        text: "Tuning: " + details.join(", "),
+      });
+    }
+    entries.sort((a, b) => b.ts - a.ts);
+    history.replaceChildren();
+    if (!entries.length) {
+      const empty = document.createElement("li");
+      empty.className = "meta-subtle";
+      empty.textContent = settings || tuningData ? "No changes yet." : "Settings unavailable. Check the server log.";
+      history.append(empty);
+      return;
+    }
+    for (const entry of entries.slice(0, 20)) {
+      const row = document.createElement("li");
+      row.textContent = entry.text;
+      const time = document.createElement("time");
+      if (entry.ts) {
+        time.dateTime = new Date(entry.ts).toISOString();
+        time.textContent = new Date(entry.ts).toLocaleString();
+      }
+      row.append(time);
+      history.append(row);
+    }
+  }
+
+  function renderTuning() {
+    if (!tuningForm) return;
+    const writable = Boolean(tuningData?.writable);
+    const disabled = !tuningData || !writable || tuningBusy;
+    for (const field of TUNING_FIELDS) {
+      const input = tuningInput(field.name);
+      if (input) input.disabled = disabled;
+    }
+    for (const name of TUNING_BOOLEANS) {
+      const input = tuningInput(name);
+      if (input) input.disabled = disabled;
+    }
+    const save = el("tuningSave");
+    if (save) {
+      save.disabled = !tuningData || !writable || tuningBusy;
+      save.setAttribute("aria-busy", tuningBusy ? "true" : "false");
+      save.textContent = tuningBusy ? "Saving..." : "Save tuning";
+    }
+    const badge = el("tuningBadge");
+    if (badge) {
+      badge.textContent = !tuningData
+        ? (tuningLoadFailed ? "Unavailable" : "Loading")
+        : !tuningData.writable
+          ? "Read-only"
+          : state.demoMode ? "Demo" : "Editable";
+    }
+    el("tuningReadonly")?.classList.toggle("hidden", !(tuningData && !tuningData.writable));
+    const status = el("tuningState");
+    if (status) {
+      status.textContent = !tuningData
+        ? (tuningLoadFailed ? "Could not load tuning settings." : "Loading tuning settings...")
+        : tuningStale
+          ? "Server settings changed elsewhere. Saving will reload the latest values."
+          : tuningDirty
+            ? "Unsaved changes"
+            : !tuningData.writable
+              ? "Read-only on this server."
+              : "";
+    }
+  }
+
+  async function refreshTuning(force = false, forceApply = false) {
+    if (!state.unlocked) return false;
+    if (!force && state.view !== "experiments") return false;
+    if (tuningBusy) return false;
+    if (state.demoMode) {
+      const incoming = normalizeTuning(ensureDemoTuning());
+      applyTuningData(incoming, forceApply);
+      renderTuning();
+      if (state.view === "experiments") renderExperiments();
+      return true;
+    }
+    if (!state.token) return false;
+    if (tuningRequest) {
+      if (!force) return false;
+      tuningRequest.abort();
+      tuningRequest = null;
+    }
+    if (!force && tuningLastRefresh && Date.now() - tuningLastRefresh < TUNING_REFRESH_MS) return false;
+    const session = state.session;
+    const request = new AbortController();
+    tuningRequest = request;
+    tuningLastRefresh = Date.now();
+    const hadLoadError = tuningLoadFailed;
+    try {
+      const response = await adminFetch("/api/admin/tuning", {signal: request.signal});
+      const body = await response.json().catch(() => ({}));
+      if (request.signal.aborted || session !== state.session) return false;
+      if (response.status === 401 || response.status === 503) {
+        showGate(body.error || (response.status === 401
+          ? "Invalid or missing X-Admin-Token."
+          : "Set adminToken in config/mcwebview.json to enable /admin."));
+        return false;
+      }
+      if (!response.ok) throw new Error(body.error || `Could not load tuning settings (HTTP ${response.status}).`);
+      tuningLoadFailed = false;
+      applyTuningData(normalizeTuning(body), forceApply);
+      if (hadLoadError) setTuningFeedback("", false);
+      if (state.view === "experiments") renderExperiments();
+      return true;
+    } catch (error) {
+      if (request.signal.aborted || session !== state.session) return false;
+      tuningLoadFailed = true;
+      const message = error instanceof TypeError
+        ? "Network error while loading tuning settings. Retrying..."
+        : (error?.message || "Could not load tuning settings.");
+      setTuningFeedback(message, true);
+      return false;
+    } finally {
+      if (tuningRequest === request) tuningRequest = null;
+      if (session === state.session) renderTuning();
+    }
+  }
+
+  function resetTuningSession() {
+    tuningRequest?.abort();
+    tuningRequest = null;
+    tuningData = null;
+    demoTuning = null;
+    tuningBusy = false;
+    tuningDirty = false;
+    tuningStale = false;
+    tuningLoadFailed = false;
+    tuningLastRefresh = 0;
+    if (tuningForm) tuningForm.reset();
+    clearTuningErrors();
+    setTuningFeedback("", false);
+    renderTuning();
+  }
+
+  if (tuningForm) {
+    const markTuningEdited = event => {
+      const target = event.target;
+      if (!target || !target.name || !tuningForm.contains(target)) return;
+      tuningDirty = true;
+      clearTuningFieldError(target.name);
+      renderTuning();
+    };
+    tuningForm.addEventListener("input", markTuningEdited);
+    tuningForm.addEventListener("change", markTuningEdited);
+    tuningForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (!state.unlocked || tuningBusy || !tuningData) return;
+      if (!tuningData.writable) {
+        setTuningFeedback("Tuning is read-only on this server.", true);
+        return;
+      }
+      const {values, errors} = readTuningFormValues();
+      if (errors.length) {
+        showTuningErrors(errors);
+        setTuningFeedback("Check the highlighted fields and try again.", true);
+        errors[0].input?.focus();
+        return;
+      }
+      clearTuningErrors();
+      const session = state.session;
+      tuningBusy = true;
+      renderTuning();
+      setTuningFeedback(state.demoMode ? "Saving demo changes..." : "Saving tuning settings...", false);
+      try {
+        if (state.demoMode) {
+          const demo = ensureDemoTuning();
+          const changes = {};
+          for (const field of TUNING_FIELDS) {
+            if (values[field.name] !== demo.values[field.name]) {
+              changes[field.name] = values[field.name];
+              demo.values[field.name] = values[field.name];
+            }
+          }
+          for (const name of TUNING_BOOLEANS) {
+            if (values[name] !== demo.values[name]) {
+              changes[name] = values[name];
+              demo.values[name] = values[name];
+            }
+          }
+          if (Object.keys(changes).length) {
+            demo.audit.unshift({at: Date.now(), changes});
+            demo.audit.length = Math.min(demo.audit.length, 24);
+            demo.revision = Number(demo.revision || 0) + 1;
+          }
+          if (session !== state.session) return;
+          tuningData = normalizeTuning(demo);
+          tuningDirty = false;
+          tuningStale = false;
+          tuningLastRefresh = Date.now();
+          applyTuningToForm(tuningData.values);
+          setTuningFeedback("Saved in Demo Preview. Server unchanged.", false);
+          renderTuning();
+          if (state.view === "experiments") renderExperiments();
+          return;
+        }
+        const response = await adminFetch("/api/admin/tuning", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({values, revision: tuningData.revision}),
+        });
+        const body = await response.json().catch(() => ({}));
+        if (session !== state.session) return;
+        if (response.status === 401 || response.status === 503) {
+          showGate(body.error || (response.status === 401
+            ? "Invalid or missing X-Admin-Token."
+            : "Set adminToken in config/mcwebview.json to enable /admin."));
+          return;
+        }
+        if (response.status === 409) {
+          tuningBusy = false;
+          const refreshed = await refreshTuning(true, true);
+          if (session !== state.session) return;
+          setTuningFeedback(refreshed
+            ? "Settings changed on the server. Latest values loaded; review and save again."
+            : "Settings changed on the server. Could not reload latest values; your edits are still here.", true);
+          renderTuning();
+          return;
+        }
+        if (!response.ok) {
+          throw new Error(body.error || `Could not save tuning settings (HTTP ${response.status}).`);
+        }
+        tuningData = normalizeTuning(body);
+        tuningDirty = false;
+        tuningStale = false;
+        tuningLoadFailed = false;
+        tuningLastRefresh = Date.now();
+        applyTuningToForm(tuningData.values);
+        setTuningFeedback("Tuning settings saved for all admins.", false);
+        renderTuning();
+        if (state.view === "experiments") renderExperiments();
+      } catch (error) {
+        if (session !== state.session) return;
+        const message = error instanceof TypeError
+          ? "Network error while saving tuning settings. Your edits are still here."
+          : (error?.message || "Could not save tuning settings.");
+        setTuningFeedback(message, true);
+        renderTuning();
+      } finally {
+        if (session === state.session) {
+          tuningBusy = false;
+          renderTuning();
+        }
+      }
+    });
+  }
+
   function resetSession() {
     portalAdminRequest?.abort();
     portalAdminRequest = null;
@@ -6110,6 +6534,7 @@
     resetHistory();
     resetCommunitySession();
     resetAccessSession();
+    resetTuningSession();
     state.session++;
     state.experiments = null;
     state.metrics = null;
@@ -6206,7 +6631,12 @@
     refreshPortalAdmin();
     refreshCommunityAdmin();
     renderExperiments();
+    renderTuning();
+    if (state.view === "experiments") refreshTuning();
     const showHistory = state.view === "performance" && state.experiments?.enabled.includes("extendedHistory");
+    const weekly = state.demoMode ? demoTuning?.values?.hourlyRollupsEnabled : state.metrics.hourlyRollupsEnabled;
+    el("weeklyHistory").hidden = !weekly;
+    if (!weekly && minutes === 10080) resetHistory();
     el("historyPanel").classList.toggle("hidden", !showHistory);
     el("liveCards").classList.toggle("hidden", state.view !== "overview" && (state.view !== "performance" || showHistory));
     if (showHistory) renderHistory();
@@ -6269,7 +6699,8 @@
 
   function demoHistory(now) {
     const rows = [];
-    for (let i = minutes - 1; i >= 0; i--) {
+    const step = minutes === 10080 ? 60 : 1;
+    for (let i = minutes - step; i >= 0; i -= step) {
       if (i > minutes * 0.57 && i < minutes * 0.61) continue;
       const t = i / minutes;
       const busy = Math.pow(Math.sin(t * 9 + 0.4), 4);
@@ -6308,7 +6739,7 @@
       for (const key of ["historyStart", "historyEnd", "historyCursor"]) el(key).textContent = "";
     }
     try {
-      const response = await adminFetch("/api/admin/history?range=" + (minutes === 60 ? "1h" : "24h"),
+      const response = await adminFetch("/api/admin/history?range=" + (minutes === 60 ? "1h" : minutes === 10080 ? "7d" : "24h"),
         { signal: request.signal });
       if (!response.ok) throw new Error();
       const data = await response.json();
@@ -6328,15 +6759,15 @@
   function plotHistory(rows, end) {
     const span = minutes * 60000;
     const start = end - span;
-    const maxGap = minutes === 10 ? 20000 : 90000;
-    const time = ts => new Date(ts).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+    const maxGap = minutes === 10 ? 20000 : minutes === 10080 ? 3600000 : 90000;
+    const time = ts => new Date(ts).toLocaleString([], {weekday: minutes === 10080 ? "short" : undefined, hour: "2-digit", minute: "2-digit"});
     const charts = el("historyCharts");
     charts.replaceChildren();
     el("historyStart").textContent = (minutes === 1440 ? "Yesterday " : "") + time(start);
     el("historyEnd").textContent = time(end);
     const warning = state.metrics.historyWriteFailed ? "Write failed · " : "";
     el("historyInfo").textContent = warning + (rows.length
-      ? rows.length.toLocaleString() + " samples · " + (minutes === 10 ? "Live" : "One per minute") + " · Gaps indicate missing data"
+      ? rows.length.toLocaleString() + " samples · " + (minutes === 10 ? "Live" : minutes === 10080 ? "Hourly averages" : "One per minute") + " · Gaps indicate missing data"
       : "Waiting for the first sample…");
     const displays = [];
     function inspect(fraction) {

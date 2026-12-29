@@ -126,12 +126,9 @@ public final class McWebViewMod implements ModInitializer {
         });
 
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
-            opsTracker.incidents.joined();
             ServerPlayerEntity player = handler.getPlayer();
-            if (opsTracker.playerSessions.enabled()) {
-                opsTracker.playerSessions.joined(player.getUuid(), handler, System.currentTimeMillis(),
-                    player.getEntityWorld().getRegistryKey().getValue().toString());
-            }
+            httpServer.ops().recordPlayerJoin(player.getUuid(), handler,
+                player.getEntityWorld().getRegistryKey().getValue().toString());
             avatarManager.observePlayer(player);
             snapshotter.recordLastSeen(player);
             if (config.enableActivityFeed) {
@@ -151,7 +148,7 @@ public final class McWebViewMod implements ModInitializer {
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ServerPlayerEntity player = handler.getPlayer();
-            if (opsTracker.playerSessions.enabled()) opsTracker.playerSessions.disconnected(player.getUuid(), handler);
+            httpServer.ops().recordPlayerDisconnect(player.getUuid(), handler);
             snapshotter.recordLastSeen(player);
             if (config.enableActivityFeed) {
                 activityTracker.recordLeave(player);
@@ -170,10 +167,8 @@ public final class McWebViewMod implements ModInitializer {
         });
 
         ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD.register((player, origin, destination) -> {
-            if (opsTracker.playerSessions.enabled()) {
-                opsTracker.playerSessions.changedDimension(player.getUuid(), player.networkHandler,
-                    System.currentTimeMillis(), destination.getRegistryKey().getValue().toString());
-            }
+            httpServer.ops().recordPlayerChangedDimension(player.getUuid(), player.networkHandler,
+                destination.getRegistryKey().getValue().toString());
         });
 
         ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) -> {

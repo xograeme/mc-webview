@@ -10,6 +10,7 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.ChunkPos;
 import net.minecraft.world.chunk.WorldChunk;
 
+import java.time.Clock;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -41,11 +42,20 @@ public final class ServerOpsTracker {
         int queuedChunks
     ) {}
 
+    private final Clock clock;
     private TerrainTileManager terrain;
     final IncidentCapture incidents = new IncidentCapture();
     final ChunkActivity chunkActivity = new ChunkActivity();
     final ServerAlerts alerts = new ServerAlerts();
     final PlayerSessions playerSessions = new PlayerSessions();
+
+    public ServerOpsTracker() {
+        this(Clock.systemUTC());
+    }
+
+    ServerOpsTracker(Clock clock) {
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+    }
 
     public void setTerrainManager(TerrainTileManager terrain) {
         this.terrain = terrain;
@@ -165,7 +175,7 @@ public final class ServerOpsTracker {
             long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
             long maxMb = rt.maxMemory() / (1024L * 1024L);
             root.add("current", toSampleJson(new MetricSample(
-                System.currentTimeMillis(), 20.0, 0.0, usedMb, maxMb, 0, getTotalLoadedChunkCount(),
+                clock.millis(), 20.0, 0.0, usedMb, maxMb, 0, getTotalLoadedChunkCount(),
                 tileManager == null ? 0 : tileManager.getQueuedChunkCount()
             )));
         }
@@ -223,7 +233,7 @@ public final class ServerOpsTracker {
         int loadedChunks = getTotalLoadedChunkCount();
 
         MetricSample sample = new MetricSample(
-            System.currentTimeMillis(),
+            clock.millis(),
             tps,
             mspt,
             ramUsedMb,
@@ -232,23 +242,29 @@ public final class ServerOpsTracker {
             loadedChunks,
             terrain == null ? 0 : terrain.getQueuedChunkCount()
         );
+        recordSample(sample, terrain == null ? 0 : terrain.getRenderBatchTotal(),
+            terrain == null ? 0 : terrain.getChunksRenderedTotal(), server);
+    }
+
+    void recordSample(MetricSample sample, int renderBatchTotal, long chunksRenderedTotal,
+                              MinecraftServer server) {
         synchronized (samplesLock) {
             if (samples.size() >= MAX_SAMPLES) {
                 samples.removeFirst();
             }
             samples.addLast(sample);
         }
-        incidents.sample(sample, terrain == null ? 0 : terrain.getRenderBatchTotal());
-        boolean working = terrain != null && sample.queuedChunks() > 0 && terrain.getRenderBatchTotal() > 0
+        incidents.sample(sample, renderBatchTotal);
+        boolean working = terrain != null && sample.queuedChunks() > 0 && renderBatchTotal > 0
             && terrain.isProcessingRenderWork();
-        alerts.sample(sample.ts(), tps, ramUsedMb * 100.0 / Math.max(1, ramMaxMb), working,
-            terrain == null ? 0 : terrain.getChunksRenderedTotal());
-        if (playerSessions.enabled()) {
+        alerts.sample(sample.ts(), sample.tps(), sample.ramUsedMb() * 100.0 / Math.max(1, sample.ramMaxMb()), working,
+            chunksRenderedTotal);
+        if (playerSessions.enabled() && server != null) {
             for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
                 var connection = player.networkHandler;
                 if (connection == null) continue;
                 playerSessions.sample(player.getUuid(), connection, connection::isConnectionOpen, sample.ts(),
-                    player.getEntityWorld().getRegistryKey().getValue().toString(), connection.getLatency(), mspt);
+                    player.getEntityWorld().getRegistryKey().getValue().toString(), connection.getLatency(), sample.mspt());
             }
         }
     }

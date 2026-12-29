@@ -174,17 +174,27 @@ Example settings to merge into an existing `config/mcwebview.json`:
 }
 ```
 
+### Server tuning
+
+In **Server Ops → Experiments → Server tuning**, adjust the TPS, heap, render stall, incident and Discord cooldown settings. **Save tuning** applies the changes immediately. Alert and capture rules still require their respective experiments. Another operator saving first will cause a revision conflict. Review the refreshed values before trying again.
+
+The server saves overrides in `config/mcwebview-tuning.json`. Settings that match the configured defaults inherit future config changes. The last 24 edits show the time and changed values only. A damaged file leaves the panel read-only. Back it up and repair it before reloading.
+
+**Prometheus** starts off. Once enabled, scrape `/api/admin/metrics?format=prom` with the same `X-Admin-Token` header as other admin requests. The text response includes TPS, tick duration in seconds, heap sizes in bytes, online count, loaded chunks and queued chunks. It contains no labels or player identifiers.
+
 ### Extended history
 
 Open **/admin → Experiments** and turn on **Extended history**. Under **Performance**, choose **10 min**, **1 hour** or **24 hours**. Hover over a chart to compare TPS, MSPT, heap usage, online players, loaded chunks and queued chunks at the same time. Breaks in the lines show restarts or missing samples.
 
-The experiment starts off. When enabled, the server saves one snapshot per minute in `config/mcwebview-history-v1.bin`, a circular file with 1,440 slots (64,800 bytes). Longer views fill as samples arrive. Disabling the experiment stops writes and hides stored history. Existing records remain on disk until overwritten, and the charts exclude records older than 24 hours. The standard ten-minute view stays available.
+The experiment starts off. When enabled, the server saves one snapshot per minute in `config/mcwebview-history-v1.bin`, a circular file with 1,440 slots (64,800 bytes). Longer views fill as samples arrive. Disabling the experiment stops writes and hides stored history. Existing records remain on disk until overwritten, and the minute charts exclude records older than 24 hours. The standard ten-minute view stays available.
+
+For a longer view, also enable hourly averages in **Server tuning**. The **7 days** chart shows one mean per UTC hour, including the partial current hour, using samples taken while both options are enabled. The server keeps up to 168 hours in `config/mcwebview-hourly.json`.
 
 ### Incident capture
 
 Enable **Incident capture** in **/admin → Experiments** and open **Performance → Lag incidents**. By default, capture starts when sampled MSPT stays above 50 ms for at least 15 seconds. Set `incidentThresholdMs` (10–1000) and `incidentSustainSeconds` (5–120) in `config/mcwebview.json` and run `/webview reload` to change the trigger.
 
-The timeline shows up to 30 seconds of context before the slowdown and ends after about 30 seconds without another high sample. It aligns MSPT and TPS with player join counts, net loaded-chunk changes, render queue depth and sampled render batch size. These measurements help identify coincidences. Incident capture defaults to off, works without Extended history and keeps up to 12 completed reports in memory. Disabling the experiment, reloading the mod or restarting the server clears reports.
+The timeline shows up to 30 seconds of context before the slowdown and ends after about 30 seconds without another high sample. It aligns MSPT and TPS with player join counts, net loaded-chunk changes, render queue depth and sampled render batch size. These measurements help identify coincidences. Incident capture defaults to off, works without Extended history and keeps up to 12 completed reports in memory. The detailed timeline clears on disable, reload or restart. The server saves the 12 most recent incident summaries (start time, last high sample and peak MSPT) in `config/mcwebview-incidents.json` every 15 seconds when changed and on clean shutdown. Re-enabling capture restores those summaries.
 
 ### Chunk activity
 
@@ -254,7 +264,8 @@ Requests to `/api/admin/*` require the configured `X-Admin-Token` header. A blan
 - `GET /api/admin/players` — Returns detailed online player telemetry (coords, health, food, XP, gamemode, ping, mainhand/offhand, armor).
 - `GET /api/admin/player-session?uuid=<player-uuid>` requires the Session timeline experiment. Returns ping and MSPT samples and dimension changes for a tracked live session. Returns `404` when the session is unavailable.
 - `GET /api/admin/diagnostics?sections=metrics,incidents,experiments` requires the Diagnostic export experiment. Returns a JSON report with the selected sections. Incident summaries are omitted if Incident capture is disabled.
-- `GET /api/admin/history?range=1h` or `?range=24h` returns timestamped snapshots with a `gap` flag for breaks in sampling. It returns `403` when disabled. Enable it by posting `{"id":"extendedHistory","enabled":true}` to `/api/admin/experiments`.
+- `GET /api/admin/tuning` returns settings, revision, write availability and recent changes. Authenticated `POST` accepts `{"revision":0,"values":{"alertTpsThreshold":17}}` with the current revision. A stale revision returns `409`.
+- `GET /api/admin/history?range=1h`, `?range=24h` or `?range=7d` returns timestamped snapshots with a `gap` flag for breaks in sampling. It returns `403` when disabled. Enable it by posting `{"id":"extendedHistory","enabled":true}` to `/api/admin/experiments`.
 - `GET /api/admin/incidents` returns the trigger settings and captured timelines. It returns `403` when Incident capture is disabled. Enable it by posting `{"id":"incidentCapture","enabled":true}` to `/api/admin/experiments`.
 - `GET /api/admin/chunk-activity?dim=minecraft:overworld` returns load and unload counts by chunk, the window length and a flag indicating whether the limits affected the results. It returns `403` when the overlay is disabled.
 - `POST /api/admin/render` — Starts a radius scan (`{ action: "start", dimension, x, z, radiusChunks }`), scans all already-generated `region/*.mca` chunks in a dimension (`{ action: "world", dimension }`), resets & re-renders a dimension's cached tiles (`{ action: "reset", dimension }`), or stops (`{ action: "stop" }`) terrain rendering.

@@ -2410,3 +2410,78 @@ body.admin-body {
   .topbar-right { gap: 4px; }
   .topbar-right :is(.topbar-link, .demo-toggle) { padding-inline: 8px; }
 }
+
+/* ==========================================================================
+   Server tuning form
+   ========================================================================== */
+.tuning-card { min-width: 0; }
+.tuning-form { gap: 12px; }
+.tuning-fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tuning-fieldset + .tuning-fieldset {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.tuning-fieldset legend {
+  padding: 0;
+  margin-bottom: 2px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.tuning-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.tuning-grid .form-field { min-width: 0; }
+.tuning-card .form-field input[aria-invalid="true"] {
+  border-color: var(--negative, #fca5a5);
+  box-shadow: 0 0 0 1px rgba(252, 165, 165, 0.35);
+}
+.tuning-field-error {
+  color: var(--negative, #fca5a5);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.tuning-optins { display: grid; gap: 8px; }
+.tuning-optins .form-field.ms-check {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--inset, rgba(6, 10, 17, 0.56));
+}
+.tuning-optins .form-field.ms-check label { font-weight: 600; }
+.tuning-optins .form-field.ms-check small {
+  display: block;
+  margin-top: 2px;
+  margin-left: 24px;
+  color: var(--text-muted);
+  font-weight: 400;
+  line-height: 1.45;
+}
+.tuning-optins .form-field.ms-check input:disabled + span { opacity: 0.65; }
+.tuning-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 2px;
+}
+.tuning-actions .action-btn { margin-top: 0; }
+#tuningState { flex: 1 1 180px; min-width: 0; }
+#tuningReadonly { margin: 0 0 10px; }
+#tuningFeedback { margin-top: 0; }
+#tuningFeedback:empty { display: none; }
+@media (max-width: 640px) {
+  .tuning-grid { grid-template-columns: 1fr; }
+}

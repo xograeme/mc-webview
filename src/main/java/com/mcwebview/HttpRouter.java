@@ -106,7 +106,6 @@ final class HttpRouter {
     private final ServerStateSnapshotter snapshotter;
     private final TerrainTileManager tileManager;
     private final PinStore pinStore;
-    private final ServerOpsTracker opsTracker;
     private final DiscordWebhookBridge discordBridge;
     private final PlayerAvatarManager avatarManager;
     private final CommunityHub community;
@@ -117,16 +116,15 @@ final class HttpRouter {
     private final AdminOpsRoutes adminOpsRoutes;
 
     private volatile WebViewConfig activeConfig;
-    private volatile OpsExperiments experiments;
-    private volatile ExtendedHistory history;
+    private final ServerOpsRuntime ops;
     private volatile MinecraftServer minecraftServer;
-    private volatile boolean serverRunning = true;
+
 
     HttpRouter(WebViewHttpServer.Dependencies deps) {
         this.snapshotter = deps.snapshotter();
         this.tileManager = deps.tileManager();
         this.pinStore = deps.pinStore();
-        this.opsTracker = deps.opsTracker();
+        this.ops = new ServerOpsRuntime(deps);
         this.discordBridge = deps.discordBridge();
         this.avatarManager = deps.avatarManager();
         this.community = deps.community() != null ? deps.community() : new CommunityHub();
@@ -150,20 +148,7 @@ final class HttpRouter {
         }
     }
 
-    void setRuntimeState(OpsExperiments experiments, ExtendedHistory history) {
-        this.experiments = experiments;
-        this.history = history;
-    }
-
-    void setServerRunning(boolean running) {
-        this.serverRunning = running;
-    }
-
-    void closeHistory() {
-        if (history != null) {
-            history.close();
-        }
-    }
+    ServerOpsRuntime ops() { return ops; }
 
     WebViewConfig config() {
         return activeConfig;
@@ -171,14 +156,6 @@ final class HttpRouter {
 
     MinecraftServer minecraftServer() {
         return minecraftServer;
-    }
-
-    OpsExperiments experiments() {
-        return experiments;
-    }
-
-    ExtendedHistory history() {
-        return history;
     }
 
     ServerStateSnapshotter snapshotter() {
@@ -193,9 +170,6 @@ final class HttpRouter {
         return pinStore;
     }
 
-    ServerOpsTracker opsTracker() {
-        return opsTracker;
-    }
 
     DiscordWebhookBridge discordBridge() {
         return discordBridge;
@@ -213,40 +187,7 @@ final class HttpRouter {
         return playerAccessManager;
     }
 
-    synchronized void syncExperiments() {
-        boolean serverUp = this.serverRunning;
-        if (tileManager != null) {
-            var enabled = experiments == null ? java.util.Set.<String>of() : experiments.snapshot().enabled();
-            var mode = !serverUp || !enabled.contains("adaptiveRendering") ? AdaptiveRendering.Mode.OFF
-                : enabled.contains("adaptiveRenderingAutomatic") ? AdaptiveRendering.Mode.AUTOMATIC
-                : AdaptiveRendering.Mode.OBSERVE;
-            tileManager.adaptiveRendering.configure(mode);
-        }
-        if (opsTracker != null) {
-            var flags = !serverUp || experiments == null ? java.util.Set.<String>of() : experiments.snapshot().enabled();
-            opsTracker.playerSessions.configure(flags.contains("sessionTimeline"));
-            var alertFlags = new java.util.HashSet<String>();
-            if (flags.contains("serverAlerts")) {
-                alertFlags.add("serverAlerts");
-                for (String flag : OpsExperiments.ALERT_OPTIONS) if (flags.contains(flag)) alertFlags.add(flag);
-            }
-            WebViewConfig cfg = this.activeConfig;
-            opsTracker.alerts.configure(alertFlags, new ServerAlerts.Settings(cfg.alertTpsThreshold,
-                cfg.alertTpsSeconds, cfg.alertHeapPercent, cfg.alertHeapSeconds,
-                cfg.alertRenderStallSeconds, cfg.alertDiscordCooldownSeconds),
-                discordBridge == null ? null : discordBridge::sendServerAlert);
-            boolean enabled = serverUp && experiments != null
-                && experiments.snapshot().enabled().contains("incidentCapture");
-            opsTracker.incidents.configure(enabled, cfg.incidentThresholdMs, cfg.incidentSustainSeconds);
-            opsTracker.chunkActivity.configure(serverUp && experiments != null
-                && experiments.snapshot().enabled().contains("chunkActivity"));
-        }
-        if (serverUp && experiments != null && experiments.snapshot().enabled().contains("extendedHistory") && history != null) {
-            history.enable(opsTracker);
-        } else if (history != null) {
-            history.close();
-        }
-    }
+
 
     Response handle(Request req) {
         String path = req.path();
@@ -286,6 +227,7 @@ final class HttpRouter {
         if (matchesPath(path, "/api/admin/portal-pairs")) {
             return pinRoutes.handlePortalPairs(req);
         }
+        if (matchesPath(path, "/api/admin/tuning")) return adminOpsRoutes.handleTuning(req);
         if (matchesPath(path, "/api/admin/metrics")) {
             return adminOpsRoutes.handleMetrics(req);
         }

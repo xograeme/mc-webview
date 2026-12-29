@@ -4,7 +4,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Bounded, session-only capture using the existing Ops metrics. */
+/** Bounded capture. Detailed samples stay in memory, only summaries survive restarts. */
 final class IncidentCapture {
     private static final long WINDOW_MS = 30_000;
     private static final int MAX_ROWS = 120;
@@ -24,11 +24,12 @@ final class IncidentCapture {
 
     synchronized void configure(boolean enabled, int threshold, int seconds) {
         if (this.enabled == enabled && this.threshold == threshold && this.seconds == seconds) return;
+        if (enabled && started != 0) finish();
         this.enabled = enabled;
         this.threshold = threshold;
         this.seconds = seconds;
         recent.clear();
-        saved.clear();
+        if (!enabled) saved.clear();
         rows.clear();
         started = firstHigh = lastHigh = 0;
         joins = omitted = 0;
@@ -48,10 +49,7 @@ final class IncidentCapture {
             sample.queuedChunks(), renderBatch);
         joins = 0;
         if (started != 0 && now - lastHigh > WINDOW_MS) {
-            saved.addFirst(report(false));
-            if (saved.size() > MAX_REPORTS) saved.removeLast();
-            rows.clear();
-            started = 0;
+            finish();
         }
         if (sample.mspt() > threshold) {
             if (firstHigh == 0) firstHigh = now;
@@ -76,6 +74,32 @@ final class IncidentCapture {
         recent.addLast(row);
         long cutoff = (firstHigh == 0 ? now : firstHigh) - WINDOW_MS;
         while (recent.size() > 64 || recent.getFirst().ts() < cutoff) recent.removeFirst();
+    }
+
+    private void finish() {
+        saved.addFirst(report(false));
+        if (saved.size() > MAX_REPORTS) saved.removeLast();
+        rows.clear();
+        started = 0;
+    }
+
+    record Summary(long started, long lastHigh, double peak) {}
+
+    synchronized List<Summary> summaries() {
+        var summaries = new ArrayList<Summary>();
+        if (started != 0) summaries.add(new Summary(started, lastHigh, peak));
+        for (var r : saved) {
+            if (summaries.size() == MAX_REPORTS) break;
+            summaries.add(new Summary(r.started, r.lastHigh, r.peak));
+        }
+        return List.copyOf(summaries);
+    }
+
+    synchronized void restore(List<Summary> previous) {
+        if (!saved.isEmpty()) return;
+        for (var s : previous) {
+            saved.addLast(new Report(s.started, s.lastHigh, s.peak, false, 0, List.of()));
+        }
     }
 
     private Report report(boolean active) {
