@@ -1,12 +1,21 @@
 # MC WebView server reference
 
-[README](../README.md) · [Configuration](#configuration) · [Commands](#commands) · [Community](#community) · [Server Ops](#server-ops) · [HTTP API](#http-api)
+[README](../README.md) · [Route packs](#sharing-a-route-pack) · [Embeds](#embedding-a-map) · [Configuration](#configuration) · [Commands](#commands) · [Community](#community) · [Server Ops](#server-ops) · [HTTP API](#http-api)
 
 ## Commands and themes in the browser
 
 Press **Ctrl+K** or **⌘K** on the map or in Server Ops. On a touchscreen, use **Commands & themes** in the map sidebar or **Commands** in the Server Ops header. Type to filter the list, use the arrow keys to move between results, press **Enter** to choose one or **Esc** to dismiss the list.
 
 Choose **Dark**, **Daylight** or **High contrast**. The browser remembers your choices separately for each page when storage is available. The map also offers **Holiday** and **Follow server**. The default, **Follow server**, uses the operator's Holiday Mode setting. A personal theme choice leaves other visitors and your saved **Layers → Snow** preference unchanged.
+
+## Sharing a route pack
+
+1. Open **Route** and add stops with **Find a stop**. For a long Overworld trip, try **Suggest portal hub route** when available. Review the walking distances, dimension changes and gaps in map coverage. **Choose path** inserts the portal stops. Distances are straight-line estimates, so check the terrain before setting out.
+2. Name the journey and select **Save route**. Each browser can keep 24 routes with up to 20 stops each. Demo Preview has a separate library.
+3. Under **Saved routes**, tick the routes to share. Leaving all boxes clear exports the whole library. Use **Copy pack link** or **Export JSON**. If the link is too long, send the JSON file.
+4. On the same server map, open the link or choose **Import pack** and select the file. Review missing stops and name collisions. **Keep both** renames incoming duplicates. **Skip duplicates** keeps the originals. Select **Import routes** to add the routes that fit. Your current draft stays in place.
+
+Packs contain route names and ordered waypoint IDs. If a waypoint has been deleted, importing the pack cannot restore it.
 
 ## Embedding a map
 

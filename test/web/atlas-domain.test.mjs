@@ -949,3 +949,66 @@ test("rankPortalHubPaths finds optimal multi-hop Nether hub routes with offset p
     );
   }
 });
+
+test("a three-route pack keeps both endpoints and two portal hops after a name collision", () => {
+  // The eastern portal links to Nether X=140 despite the usual 8:1 ratio.
+  const pairs = [
+    {
+      pair: { id: "pWest" },
+      ow: { id: "ow-west", dimension: "minecraft:overworld", x: 0, z: 0 },
+      nether: { id: "ne-west", dimension: "minecraft:the_nether", x: 0, z: 0 },
+    },
+    {
+      pair: { id: "pOffset" },
+      ow: { id: "ow-east", dimension: "minecraft:overworld", x: 800, z: 0 },
+      nether: { id: "ne-offset", dimension: "minecraft:the_nether", x: 140, z: 0 },
+    },
+  ];
+  const [path] = AtlasDomain.rankPortalHubPaths(
+    { id: "west-base", dimension: "minecraft:overworld", x: 0, z: 0 },
+    { id: "east-base", dimension: "minecraft:overworld", x: 800, z: 0 },
+    pairs,
+    { maxHops: 3, maxResults: 4, requireShorterThanDirect: true },
+  );
+  assert.ok(path);
+  assert.equal(path.pathId, "pWest->pOffset");
+  assert.equal(path.combinedDist, 140);
+  assert.deepEqual(path.dimSwitches, ["Overworld → The Nether", "The Nether → Overworld"]);
+  assert.deepEqual(path.stopsToInsert, ["ow-west", "ne-west", "ne-offset", "ow-east"]);
+
+  const existing = [{ id: "saved-nether", name: "Nether Shortcut", ids: ["spawn-plaza", "old-portal"], updatedAt: 1234 }];
+  const snapshot = structuredClone(existing);
+  const routes = [
+    { id: "ranked-return", name: "Nether Shortcut", ids: ["west-base", ...path.stopsToInsert, "east-base"], updatedAt: 100 },
+    { id: "market", name: "Market Loop", ids: ["market-gate", "village-well"], updatedAt: 200 },
+    { id: "cave", name: "Cave Survey", ids: ["cave-mouth", "amethyst-hall", "deep-mine"], updatedAt: 300 },
+  ];
+  const exported = AtlasDomain.serializeRoutePack(routes);
+  assert.equal(exported.ok, true);
+  assert.equal(exported.pack.routes.length, 3);
+  const parsed = AtlasDomain.parseRoutePackInput(exported.json, {
+    existingRoutes: existing,
+    pinIds: new Set(routes.flatMap((route) => route.ids)),
+  });
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.collisionCount, 1);
+  assert.equal(parsed.totalMissingStops, 0);
+
+  let seq = 0;
+  const applied = AtlasDomain.applyRoutePackImport(existing, parsed.routes, {
+    conflictMode: "keep-both",
+    now: 9000,
+    makeId: () => `import-${++seq}`,
+  });
+  assert.deepEqual(existing, snapshot);
+  assert.equal(applied.importedCount, 3);
+  assert.equal(applied.routes.length, 4);
+  assert.deepEqual(applied.routes[0], snapshot[0]);
+  assert.deepEqual(applied.routes[1], {
+    id: "import-1",
+    name: "Nether Shortcut 1",
+    ids: ["west-base", "ow-west", "ne-west", "ne-offset", "ow-east", "east-base"],
+    updatedAt: 9000,
+  });
+  assert.deepEqual(applied.routes.slice(2).map((route) => route.ids), [routes[1].ids, routes[2].ids]);
+});

@@ -23,7 +23,7 @@ You'll need Minecraft **1.21.11**, Fabric Loader **0.18.0 or newer**, Fabric API
 ## Explore the map
 
 - **Find players and places.** Follow a player, search across dimensions, or save a landmark with `/pin add town Spawn`.
-- **Plan a journey.** Group waypoints into collections, measure distances and plan routes through confirmed portal pairs. Use **Link** to share the view.
+- **Plan a journey.** Compare routes through confirmed portals, [share a route pack](docs/reference.md#sharing-a-route-pack) or use **Link** to share the current view.
 - **Read the terrain.** Inspect biomes and elevation, turn on contours, or check which parts of the world have been mapped.
 - **Run an event.** Publish announcements, schedule a tour or set up a scavenger hunt. Players can use `/tour list` to find events and `/tour join <event>` to take part.
 

@@ -2,6 +2,7 @@
 // Headless Chrome/Chromium/Edge Demo Preview smoke check (zero external npm dependencies).
 // Usage: node scripts/smoke-demo-preview.mjs [--require-browser] [--optional]
 
+import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -406,6 +407,62 @@ async function checkEmbed(client, sid) {
   }
 }
 
+async function checkRoutePack(client, sid) {
+  const read = expression => evaluateJson(client, sid, expression);
+  const keys = ["mcwebview_route_v1_demo", "mcwebview_route_library_v1_demo"];
+  const readStorage = () => read(`${JSON.stringify(keys)}.map(key => localStorage.getItem(key))`);
+  await waitFor(() => read("document.getElementById('connectionPill')?.classList.contains('demo')"), "Demo ready");
+  const original = await readStorage();
+  try {
+    await read(`(() => {
+      document.getElementById("routePlannerBtn").click();
+      const input = document.getElementById("routeSearch");
+      for (const query of ["Spawn Plaza", "Nether Roof Hub"]) {
+        input.value = query;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        [...document.querySelectorAll("#routeChoices button")].find(el => el.textContent.includes(query)).click();
+      }
+    })()`);
+    const before = await readStorage();
+    assert.deepEqual(JSON.parse(before[0]).ids, ["demo-spawn-town", "demo-nether-portal"]);
+    const routes = [
+      { name: "East Ridge via Nether", ids: [
+        "demo-iron-farm", "demo-ow-portal", "demo-nether-portal",
+        "demo-nether-east-portal", "demo-ow-east-portal", "demo-alex-base",
+      ] },
+      { name: "Hub", ids: ["demo-ow-portal", "demo-nether-portal"] },
+      { name: "Outpost", ids: ["demo-nether-portal", "demo-nether-bastion", "demo-nether-east-portal"] },
+    ];
+    const pack = await read(`McWebViewAtlasDomain.encodeRoutePackShareUrl(location.href,
+      ${JSON.stringify(routes)}, { demoMode: true })`);
+    assert.ok(pack.ok, pack.error);
+    assert.equal(new URL(pack.url).searchParams.get("demo"), "1");
+    await client.send("Page.navigate", { url: pack.url }, sid);
+    await waitFor(() => read(`document.getElementById("routePackPreview")?.offsetWidth > 0
+      && document.querySelectorAll("#routePackPreviewList li").length === 3`), "Three-route preview");
+    assert.equal(await read('document.getElementById("routePackSummary").textContent'), "3 routes in pack");
+    assert.deepEqual(await readStorage(), before, "Preview must leave the draft and library untouched");
+
+    await read('document.getElementById("routePackApplyBtn").click()');
+    await waitFor(() => read('document.getElementById("routeLibraryStatus").textContent.includes("Imported 3 routes")'),
+      "Explicit pack import");
+    const [draft, library] = await readStorage();
+    assert.equal(draft, before[0], "Import must preserve the existing draft");
+    const existing = JSON.parse(before[1])?.routes ?? [];
+    const saved = JSON.parse(library).routes;
+    assert.deepEqual(saved.slice(0, existing.length), existing);
+    assert.deepEqual(saved.slice(existing.length).map(({ name, ids }) => ({ name, ids })), routes);
+    assert.deepEqual(await read('[...document.querySelectorAll("#routeStops .route-stop-name")].map(el => el.textContent)'),
+      ["Spawn Plaza", "Nether Roof Hub"]);
+  } finally {
+    await read(`${JSON.stringify(keys)}.forEach((key, i) => {
+      const value = ${JSON.stringify(original)}[i];
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    })`);
+  }
+}
+
 async function runPageScenario(cdp, { label, url, apiRequests, checkFn, checkViewports = true }) {
   const t0 = Date.now();
   const apiStart = apiRequests.length;
@@ -562,6 +619,13 @@ async function main() {
           "window.McWebViewAtlasDomain + #pinCard showing Spawn Plaza",
         );
       },
+    });
+
+    await runPageScenario(cdp, {
+      label: "Three-route pack preview and explicit import with a saved draft",
+      url: `${origin}/?demo=1&atlas=1`,
+      apiRequests,
+      checkFn: checkRoutePack,
     });
 
     // HTTP Admin Demo Preview + Community route import preview
