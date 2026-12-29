@@ -853,6 +853,7 @@
           reason: toText(item.reason).trim(),
           httpStatus: httpStatus !== null && httpStatus >= 100 && httpStatus <= 599 ? httpStatus : null,
           retryAfterSec: retryAfterSec !== null && retryAfterSec >= 0 ? retryAfterSec : null,
+          resendEligible: item.resendEligible === true,
           attempts: toCount(item.attempts),
           createdAt: toTime(item.createdAt),
           updatedAt: toTime(item.updatedAt),
@@ -2282,6 +2283,20 @@
         warn.className = "notify-delivery-meta";
         warn.textContent = "Unconfirmed outcome — check Discord before assuming delivery succeeded.";
         li.append(warn);
+      }
+
+      if (!state.demoMode && entry.status === "rejected" && entry.resendEligible === true && entry.id) {
+        const actions = document.createElement("div");
+        actions.className = "notify-delivery-meta";
+        const resend = document.createElement("button");
+        resend.type = "button";
+        resend.className = "action-btn";
+        resend.dataset.deliveryResend = entry.id;
+        resend.textContent = "Resend failed notice";
+        resend.disabled = communityBusy;
+        resend.setAttribute("aria-label", "Resend failed notice" + (entry.label ? `: ${entry.label}` : ""));
+        actions.append(resend);
+        li.append(actions);
       }
 
       return li;
@@ -3923,6 +3938,21 @@
     );
   });
 
+  communityDeliveryList.addEventListener("click", async event => {
+    const button = event.target && event.target.closest ? event.target.closest("button[data-delivery-resend]") : null;
+    if (!button || button.disabled || !state.unlocked || communityBusy || state.demoMode) return;
+    const deliveryId = button.dataset.deliveryResend || "";
+    const entry = communityData?.notifications?.delivery?.recent?.find(item => String(item.id) === deliveryId);
+    if (!entry || entry.status !== "rejected" || entry.resendEligible !== true || !entry.id) return;
+    if (!window.confirm(`Resend the failed notice${entry.label ? ` for "${entry.label}"` : ""}?`)) return;
+    button.disabled = true;
+    await performCommunityAction(
+      { action: "resendEventNotice", deliveryId: entry.id },
+      "Failed notice queued for resend.",
+      communityNotifyFeedback
+    );
+  });
+
   communityForm.addEventListener("submit", async event => {
     event.preventDefault();
     if (!state.unlocked || communityBusy) return;
@@ -5360,7 +5390,7 @@
     incidentCapture: "Incident capture", chunkActivity: "Chunk activity overlay",
     adaptiveRendering: "Adaptive rendering", adaptiveRenderingAutomatic: "Automatic throttling",
     sessionTimeline: "Player session timeline", serverAlerts: "Server alerts", alertLowTps: "Low TPS alerts", alertHighHeap: "High heap alerts",
-    alertRenderStalled: "Stalled render alerts", serverAlertDiscord: "Discord alert delivery", serverAlertMute: "Maintenance mute",
+    alertRenderStalled: "Stalled render alerts", serverAlertDiscord: "Webhook alert delivery", serverAlertMute: "Maintenance mute",
   };
   const diagnosticSections = el("diagnosticSections");
   const diagnosticInputs = [...diagnosticSections.querySelectorAll("input")];
@@ -5640,7 +5670,7 @@
     }
     const muted = flags.includes("serverAlertMute");
     const discord = flags.includes("serverAlertDiscord");
-    const configured = state.demoMode || state.metrics?.discordConfigured;
+    const configured = state.demoMode || (state.metrics?.alertConfigured ?? state.metrics?.discordConfigured);
     const data = state.demoMode ? demoAlerts(flags) : state.metrics?.alerts;
     if (data?.settings) {
       const cfg = data.settings;
@@ -5650,10 +5680,10 @@
     } else {
       for (const id of ["alertTpsDetails", "alertHeapDetails", "alertStallDetails"]) el(id).textContent = "";
     }
-    el("alertDeliveryStatus").textContent = !enabled ? "Turn on Server alerts to configure rules and Discord delivery."
-      : muted ? "Maintenance mute is on." : !discord ? "Discord delivery is off."
-      : !configured ? "Configure a Discord webhook to deliver alerts."
-      : `Discord delivery is on · ${data?.settings?.cooldownSeconds ?? "Configured"}s cooldown per rule`;
+    el("alertDeliveryStatus").textContent = !enabled ? "Turn on Server alerts to configure rules and webhook delivery."
+      : muted ? "Maintenance mute is on." : !discord ? "Webhook delivery is off."
+      : !configured ? "Configure an alert webhook to deliver alerts."
+      : `Webhook delivery is on · ${data?.settings?.cooldownSeconds ?? "Configured"}s cooldown per rule`;
     el("alertTestBtn").disabled = !(enabled && discord && configured && !muted) || alertTesting || state.saving;
     el("serverAlertsPanel").classList.toggle("hidden", !enabled);
     if (!enabled || state.view !== "overview") return;
@@ -5670,7 +5700,7 @@
       label.className = event.state === "Alert" ? "alert-firing" : "alert-recovered";
       label.textContent = event.state + " · " + event.title;
       const detail = document.createElement("span");
-      detail.textContent = `${new Date(event.ts).toLocaleTimeString()} · ${event.detail}${event.discordQueued ? " · Discord queued" : ""}`;
+      detail.textContent = `${new Date(event.ts).toLocaleTimeString()} · ${event.detail}${event.discordQueued ? " · Webhook queued" : ""}`;
       row.append(label, detail);
       events.append(row);
     }
@@ -6080,7 +6110,7 @@
     {name: "alertHeapPercent", label: "High heap threshold", min: 10, max: 100},
     {name: "alertHeapSeconds", label: "High heap duration", min: 5, max: 3600},
     {name: "alertRenderStallSeconds", label: "Stalled render duration", min: 15, max: 3600},
-    {name: "alertDiscordCooldownSeconds", label: "Discord alert cooldown", min: 30, max: 3600},
+    {name: "alertDiscordCooldownSeconds", label: "Webhook alert cooldown", min: 30, max: 3600},
     {name: "incidentThresholdMs", label: "Incident MSPT threshold", min: 10, max: 1000},
     {name: "incidentSustainSeconds", label: "Incident sustain duration", min: 5, max: 120},
   ];

@@ -61,7 +61,7 @@ public final class PlayerAvatarManager {
     private static final int MAX_SKIN_BYTES = 512 * 1024;
     private static final int MAX_PROFILE_BYTES = 64 * 1024;
     private static final long NEGATIVE_CACHE_MS = 5L * 60L * 1000L;
-    private static final String USER_AGENT = "MC-WebView/2.4.1";
+    private static final String USER_AGENT = ModUserAgent.value();
     private static final String SESSION_PROFILE_URL = "https://sessionserver.mojang.com/session/minecraft/profile/";
 
     private record AvatarEntry(byte[] png, String skinUrl, String hash) {}
@@ -103,7 +103,7 @@ public final class PlayerAvatarManager {
             try {
                 Files.createDirectories(avatarDir);
             } catch (IOException e) {
-                LOGGER.warn("Could not create avatar cache directory {}: {}", avatarDir, e.getMessage());
+                LOGGER.warn("Could not create avatar cache directory {}: {}", avatarDir, e.getClass().getSimpleName());
             }
         }
         loadUserCache(userCachePath);
@@ -352,7 +352,7 @@ public final class PlayerAvatarManager {
             negativeCacheUntil.remove(taskKey);
             return rendered;
         } catch (Exception e) {
-            LOGGER.debug("Failed fetching avatar for {}: {}", uuid, e.getMessage());
+            LOGGER.debug("Failed fetching avatar for {}: {}", uuid, e.getClass().getSimpleName());
             markNegative(taskKey);
             return null;
         }
@@ -393,7 +393,7 @@ public final class PlayerAvatarManager {
                 }
             }
         } catch (Exception e) {
-            LOGGER.debug("Mojang session profile lookup failed for {}: {}", uuid, e.getMessage());
+            LOGGER.debug("Mojang session profile lookup failed for {}: {}", uuid, e.getClass().getSimpleName());
         }
         return null;
     }
@@ -463,7 +463,7 @@ public final class PlayerAvatarManager {
             }
             return Files.readAllBytes(file);
         } catch (IOException e) {
-            LOGGER.debug("Could not read cached avatar {}: {}", file, e.getMessage());
+            LOGGER.debug("Could not read cached avatar {}: {}", file, e.getClass().getSimpleName());
             return null;
         }
     }
@@ -490,7 +490,7 @@ public final class PlayerAvatarManager {
                 tmp = null;
                 return true;
             } catch (IOException e) {
-                LOGGER.warn("Failed writing cached avatar {}: {}", file, e.getMessage());
+                LOGGER.warn("Failed writing cached avatar {}: {}", file, e.getClass().getSimpleName());
                 return false;
             } finally {
                 if (tmp != null) {
@@ -539,7 +539,7 @@ public final class PlayerAvatarManager {
                 }
             }
         } catch (Exception e) {
-            LOGGER.debug("Could not read usercache.json for avatars: {}", e.getMessage());
+            LOGGER.debug("Could not read usercache.json for avatars: {}", e.getClass().getSimpleName());
         }
     }
 

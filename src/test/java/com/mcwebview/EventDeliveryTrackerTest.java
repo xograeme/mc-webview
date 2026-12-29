@@ -69,6 +69,42 @@ class EventDeliveryTrackerTest {
     }
 
     @Test
+    void manualResendGuardRejectsNonFailuresPendingAndDuplicateClicks() {
+        assertFalse(EventDeliveryTracker.isResendableFailure("queued"));
+        assertFalse(EventDeliveryTracker.isResendableFailure("accepted"));
+        assertFalse(EventDeliveryTracker.isResendableFailure("suppressed"));
+        assertTrue(EventDeliveryTracker.isResendableFailure("rejected"));
+        assertFalse(EventDeliveryTracker.isResendableFailure("unknown"));
+
+        assertEquals("Event notice is not eligible for manual resend",
+            EventDeliveryTracker.resendBlockReason("rejected", false, false, true));
+        assertEquals("Event notice is still pending",
+            EventDeliveryTracker.resendBlockReason("queued", true, false, true));
+        assertEquals("Event notice was already delivered",
+            EventDeliveryTracker.resendBlockReason("accepted", true, false, true));
+        assertEquals("Event notice was suppressed",
+            EventDeliveryTracker.resendBlockReason("suppressed", true, false, true));
+        assertEquals("Event notice has already been resent",
+            EventDeliveryTracker.resendBlockReason("rejected", true, true, true));
+        assertEquals("Event notice is no longer eligible",
+            EventDeliveryTracker.resendBlockReason("rejected", true, false, false));
+        assertNull(EventDeliveryTracker.resendBlockReason("rejected", true, false, true));
+        assertNotNull(EventDeliveryTracker.resendBlockReason("unknown", true, false, true));
+
+        EventDeliveryTracker.ResendLedger ledger = new EventDeliveryTracker.ResendLedger();
+        ledger.register("d-1", "event-1", "publish", 1000L, 2000L, null);
+        assertNotNull(ledger.claim("d-1"));
+        assertNull(ledger.claim("d-1"));
+        ledger.release("d-1");
+        assertNotNull(ledger.claim("d-1"));
+
+        // A failed resend attempt is its own entry and can be claimed once.
+        ledger.register("d-2", "event-1", "publish", 1000L, 2000L, "d-1");
+        assertNotNull(ledger.claim("d-2"));
+        assertNull(ledger.claim("d-2"));
+    }
+
+    @Test
     void redactsAndSanitizesLabelsAndKinds() {
         String syntheticWebhook = "https://discord.com/api/" + "webhooks/123/secret";
         String raw = "\u00a7a\u00a7lTitle\twith\n" + syntheticWebhook + " www.example.org "
@@ -86,6 +122,8 @@ class EventDeliveryTrackerTest {
         assertEquals("Event notice", EventDeliveryTracker.sanitizeLabel(null));
         assertEquals("Event notice", EventDeliveryTracker.sanitizeLabel("https://only-url.example/token"));
         assertEquals("publish", EventDeliveryTracker.sanitizeKind(" PUBLISH "));
+        assertEquals("chat", EventDeliveryTracker.sanitizeKind("chat"));
+        assertEquals("alert", EventDeliveryTracker.sanitizeKind(" ALERT "));
         assertEquals("event", EventDeliveryTracker.sanitizeKind("unknown_kind"));
         assertEquals("event", EventDeliveryTracker.sanitizeKind(null));
 
@@ -102,5 +140,39 @@ class EventDeliveryTrackerTest {
         assertEquals(64, empty.get("queueCapacity").getAsInt());
         assertFalse(empty.get("queueFull").getAsBoolean());
         assertEquals(0, empty.getAsJsonArray("recent").size());
+    }
+
+    @Test
+    void nestsSeparateRedactedChatAndAlertLaneStatus() throws Exception {
+        InMemoryHttpTransport transport = new InMemoryHttpTransport()
+            .enqueue(InMemoryHttpTransport.response(204, ""))
+            .enqueue(InMemoryHttpTransport.response(204, ""));
+        var settled = new java.util.concurrent.CountDownLatch(2);
+        DiscordWebhookBridge bridge = new DiscordWebhookBridge(false, transport, millis -> settled.countDown());
+        WebViewConfig cfg = new WebViewConfig();
+        cfg.discordWebhookUrl = "https://discord.com/api/webhooks/" + "test-fixture";
+        bridge.start(cfg);
+        try {
+            bridge.sendChat("SecretPlayer", "00000000-0000-0000-0000-000000000000", "Secret chat body");
+            assertTrue(bridge.sendServerAlert("Secret alert title", "Secret alert detail", false, () -> true));
+            assertTrue(transport.awaitRequests(2, 2000));
+            assertTrue(settled.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            JsonObject status = bridge.eventDeliveryStatusJson();
+            assertEquals(1, status.getAsJsonObject("chat").getAsJsonObject("counts").get("accepted").getAsInt());
+            assertEquals(1, status.getAsJsonObject("alert").getAsJsonObject("counts").get("accepted").getAsInt());
+            assertEquals(0, status.getAsJsonObject("counts").get("accepted").getAsInt());
+            JsonObject chatEntry = status.getAsJsonObject("chat").getAsJsonArray("recent").get(0).getAsJsonObject();
+            JsonObject alertEntry = status.getAsJsonObject("alert").getAsJsonArray("recent").get(0).getAsJsonObject();
+            assertEquals("Chat notification", chatEntry.get("label").getAsString());
+            assertEquals("Alert notification", alertEntry.get("label").getAsString());
+            String serialized = status.toString();
+            assertFalse(serialized.contains("SecretPlayer"));
+            assertFalse(serialized.contains("Secret chat body"));
+            assertFalse(serialized.contains("Secret alert"));
+            assertFalse(serialized.contains("discord.com"));
+            assertFalse(serialized.contains("test-fixture"));
+        } finally {
+            bridge.stop();
+        }
     }
 }

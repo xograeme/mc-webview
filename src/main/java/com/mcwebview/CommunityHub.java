@@ -229,6 +229,7 @@ public final class CommunityHub {
 
     private final Object lock = new Object();
     private final WaypointCatalog catalog;
+    private final EventDeliveryTracker.ResendLedger noticeResendLedger = new EventDeliveryTracker.ResendLedger();
     private final TourProgressStore tourProgress = new TourProgressStore();
     private volatile State current = emptyState();
     private final JsonFileStore store = new JsonFileStore("mcwebview-community", MAX_FILE_BYTES);
@@ -251,6 +252,7 @@ public final class CommunityHub {
 
     public void start(Path communityFile, Path progressFile) {
         synchronized (lock) {
+            noticeResendLedger.clear();
             this.current = emptyState();
             loadFromDiskLocked(communityFile);
             tourProgress.start(progressFile);
@@ -269,6 +271,7 @@ public final class CommunityHub {
             if (scheduler != null) scheduler.shutdownNow();
             scheduler = null;
             bridge = null;
+            noticeResendLedger.clear();
             tourProgress.stop();
             store.reset();
             this.current = emptyState();
@@ -480,11 +483,9 @@ public final class CommunityHub {
 
         JsonObject notifications = state.notifications().settingsJson();
         DiscordWebhookBridge sender = bridge;
-        notifications.addProperty("configured", sender != null && sender.isConfigured());
+        notifications.addProperty("configured", sender != null && sender.isEventConfigured());
         notifications.addProperty("preview", sampleMessage());
-        notifications.add("delivery", sender != null
-            ? sender.eventDeliveryStatusJson()
-            : EventDeliveryTracker.emptyJson(DiscordWebhookBridge.MAX_QUEUE_CAPACITY));
+        notifications.add("delivery", deliveryStatusJson(sender));
         result.add("notifications", notifications);
 
         List<Announcement> sorted = new ArrayList<>(state.announcements());
@@ -583,6 +584,9 @@ public final class CommunityHub {
                     Notifications settings = Notifications.settings(body, state.notifications().reminded());
                     return commit(new State(state.enabled(), state.holidayMode(), state.announcements(),
                         state.featuredCollectionIds(), state.events(), settings));
+                }
+                case "resendEventNotice": {
+                    return resendEventNotice(requireString(body, "deliveryId"));
                 }
                 case "testNotifications": {
                     if (bridge == null || !bridge.sendEventNotice("test", "Test notification", sampleMessage(), () -> true)) {
@@ -1076,7 +1080,17 @@ public final class CommunityHub {
                 default -> settings.announcements();
             };
         }
+
+        static Notice fromKind(String kind) {
+            if (kind == null) return null;
+            for (Notice notice : values()) {
+                if (notice.name().equalsIgnoreCase(kind)) return notice;
+            }
+            return null;
+        }
     }
+
+
 
     private JsonObject commitEvents(State before, String id, List<MapEvent> events) {
         // New events are always drafts. Only explicit transitions of existing events send notices.
@@ -1105,28 +1119,158 @@ public final class CommunityHub {
     }
 
     private boolean enqueueNotice(MapEvent event, Notice notice) {
-        if (bridge == null || !current.enabled() || !notice.enabled(current.notifications())) return false;
-        String link = bridge.eventLink(event.id());
+        return sendNotice(event, notice, null).queued();
+    }
+
+    private DiscordWebhookBridge.NoticeSendResult sendNotice(MapEvent event, Notice notice, String resendOf) {
+        DiscordWebhookBridge sender = bridge;
+        if (sender == null || !current.enabled() || !notice.enabled(current.notifications())) {
+            return new DiscordWebhookBridge.NoticeSendResult(false, null);
+        }
+        String link = sender.eventLink(event.id());
         String message = notice.label + " · " + event.title() + " · <t:" + event.startsAt() / 1000 + ":F>"
             + (link.isEmpty() ? "" : "\n" + link);
         String kind = notice.name().toLowerCase(Locale.ROOT);
-        return bridge.sendEventNotice(kind, event.title(), message, () -> {
+        var result = sender.queueEventNotice(kind, event.title(), message, () -> {
             synchronized (lock) {
                 MapEvent latest = findEventById(event.id());
                 return current.enabled() && notice.enabled(current.notifications()) && latest != null
                     && latest.publishedAt() > 0 && latest.startsAt() == event.startsAt()
+                    && (resendOf == null || latest.updatedAt() == event.updatedAt())
                     && (latest.cancelledAt() > 0) == (notice == Notice.CANCEL)
                     // The queue worker acquires this lock after checkReminders persists the batch.
                     && (notice != Notice.REMIND || (current.notifications().reminded().contains(event.id())
                         && latest.startsAt() > System.currentTimeMillis()));
             }
         });
+        String entryId = result.entryId();
+        if (entryId != null) {
+            noticeResendLedger.register(entryId, event.id(), kind, event.startsAt(), event.updatedAt(), resendOf);
+        }
+        return result;
+    }
+
+    private JsonObject resendEventNotice(String rawDeliveryId) {
+        String deliveryId = rawDeliveryId == null ? "" : rawDeliveryId.trim();
+        if (deliveryId.isEmpty() || deliveryId.length() > 32
+            || deliveryId.chars().anyMatch(ch -> ch < 0x20 || ch == 0x7f)) {
+            throw new IllegalArgumentException("Invalid event notice delivery id");
+        }
+        DiscordWebhookBridge sender = bridge;
+        if (sender == null) {
+            throw new IllegalArgumentException("Event notifications are not available");
+        }
+        JsonObject delivery = sender.eventDeliveryStatusJson();
+        JsonObject entry = findDeliveryEntry(delivery, deliveryId);
+        if (entry == null) {
+            throw new IllegalArgumentException("Event notice delivery not found");
+        }
+        decorateDelivery(delivery, current, System.currentTimeMillis());
+        JsonObject decorated = entry;
+        String blockedReason = decorated != null && decorated.has("resendBlockedReason")
+            ? decorated.get("resendBlockedReason").getAsString()
+            : "Event notice is not eligible for manual resend";
+        if (decorated == null || !decorated.has("resendEligible")
+            || !decorated.get("resendEligible").getAsBoolean()) {
+            throw new IllegalArgumentException(blockedReason);
+        }
+        EventDeliveryTracker.ResendLedger.Record claimed = noticeResendLedger.claim(deliveryId);
+        if (claimed == null) {
+            throw new IllegalArgumentException("Event notice has already been resent");
+        }
+        Notice notice = Notice.fromKind(claimed.noticeKind);
+        MapEvent event = findEventById(claimed.eventId);
+        if (notice == null || event == null) {
+            noticeResendLedger.release(deliveryId);
+            throw new IllegalArgumentException("Event notice is no longer eligible");
+        }
+        var result = sendNotice(event, notice, deliveryId);
+        if (result.entryId() == null) {
+            noticeResendLedger.release(deliveryId);
+            throw new IllegalArgumentException("Check the Discord webhook configuration or try again later.");
+        }
+        if (!result.queued()) {
+            throw new IllegalArgumentException("Event notice could not be queued. Check the Discord delivery status.");
+        }
+        return adminJson();
+    }
+
+    private JsonObject deliveryStatusJson(DiscordWebhookBridge sender) {
+        synchronized (lock) {
+            JsonObject delivery = sender != null
+                ? sender.eventDeliveryStatusJson()
+                : EventDeliveryTracker.emptyJson(DiscordWebhookBridge.MAX_QUEUE_CAPACITY);
+            decorateDelivery(delivery, current, System.currentTimeMillis());
+            return delivery;
+        }
+    }
+
+    private void decorateDelivery(JsonObject delivery, State state, long now) {
+        JsonArray recent = delivery.getAsJsonArray("recent");
+        if (recent == null) return;
+        Set<String> liveIds = new HashSet<>();
+        for (JsonElement element : recent) {
+            if (element.isJsonObject() && element.getAsJsonObject().has("id")) {
+                liveIds.add(element.getAsJsonObject().get("id").getAsString());
+            }
+        }
+        noticeResendLedger.prune(liveIds);
+        for (JsonElement element : recent) {
+            if (!element.isJsonObject()) continue;
+            JsonObject obj = element.getAsJsonObject();
+            String id = obj.has("id") ? obj.get("id").getAsString() : "";
+            String status = obj.has("status") ? obj.get("status").getAsString() : "";
+            EventDeliveryTracker.ResendLedger.Record record = noticeResendLedger.get(id);
+            boolean currentlyEligible = record != null && noticeCurrentlyEligible(state, record, now);
+            String reason = EventDeliveryTracker.resendBlockReason(
+                status,
+                record != null,
+                record != null && record.claimed,
+                currentlyEligible
+            );
+            obj.addProperty("resendEligible", reason == null);
+            if (reason == null) {
+                obj.remove("resendBlockedReason");
+            } else {
+                obj.addProperty("resendBlockedReason", reason);
+            }
+        }
+    }
+
+    private boolean noticeCurrentlyEligible(State state, EventDeliveryTracker.ResendLedger.Record record, long now) {
+        if (!state.enabled() || bridge == null || !bridge.isEventConfigured()) return false;
+        Notice notice = Notice.fromKind(record.noticeKind);
+        if (notice == null) return false;
+        MapEvent event = findEventIn(state.events(), record.eventId);
+        if (event == null || event.publishedAt() <= 0) return false;
+        if (event.startsAt() != record.startsAt || event.updatedAt() != record.eventUpdatedAt) return false;
+        if (!notice.enabled(state.notifications())) return false;
+        if ((event.cancelledAt() > 0) != (notice == Notice.CANCEL)) return false;
+        return notice != Notice.REMIND
+            || (state.notifications().reminded().contains(event.id()) && event.startsAt() > now);
+    }
+
+    private static MapEvent findEventIn(List<MapEvent> events, String id) {
+        int index = indexOfEvent(events, id);
+        return index < 0 ? null : events.get(index);
+    }
+
+    private static JsonObject findDeliveryEntry(JsonObject delivery, String id) {
+        if (delivery == null) return null;
+        JsonArray recent = delivery.getAsJsonArray("recent");
+        if (recent == null) return null;
+        for (JsonElement element : recent) {
+            if (!element.isJsonObject()) continue;
+            JsonObject entry = element.getAsJsonObject();
+            if (entry.has("id") && id.equals(entry.get("id").getAsString())) return entry;
+        }
+        return null;
     }
 
     void checkReminders(long now) {
         synchronized (lock) {
             Notifications settings = current.notifications();
-            if (!current.enabled() || !settings.reminders() || bridge == null || !bridge.isConfigured()) return;
+            if (!current.enabled() || !settings.reminders() || bridge == null || !bridge.isEventConfigured()) return;
             Set<String> reminded = new HashSet<>(settings.reminded());
             for (MapEvent event : current.events()) {
                 if (event.publishedAt() > 0 && event.cancelledAt() == 0 && event.startsAt() > now

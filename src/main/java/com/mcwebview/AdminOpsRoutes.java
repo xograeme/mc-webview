@@ -268,9 +268,9 @@ final class AdminOpsRoutes {
         int status = router.ops().alertTest();
         return switch (status) {
             case 202 -> router.withPin(router.json(202, "{\"status\":\"queued\"}"));
-            case 403 -> router.withPin(router.jsonError(403, "Enable Discord alert delivery and turn off maintenance mute"));
+            case 403 -> router.withPin(router.jsonError(403, "Enable alert delivery and turn off maintenance mute"));
             case 429 -> router.withPin(router.jsonError(429, "Wait 30 seconds between alert tests"));
-            default -> router.withPin(router.jsonError(503, "Discord webhook unavailable or its queue is full"));
+            default -> router.withPin(router.jsonError(503, "Alert webhook unavailable or its queue is full"));
         };
     }
 

@@ -1,30 +1,29 @@
 package com.mcwebview;
 
+import static com.mcwebview.DiscordPayloadFormatter.basePayload;
+import static com.mcwebview.DiscordPayloadFormatter.buildEmbedPayload;
+import static com.mcwebview.DiscordPayloadFormatter.buildMultipartBody;
+
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.ByteArrayOutputStream;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -39,9 +38,21 @@ public final class DiscordWebhookBridge {
     private static final long MIN_INTERVAL_MS = 1200L;
     private static final long MAX_RETRY_AFTER_MS = 10_000L;
     private static final long AVATAR_FETCH_TIMEOUT_MS = 2000L;
-    private static final String USER_AGENT = "MC-WebView/2.4.1";
+    private static final String USER_AGENT = ModUserAgent.value();
     private static final String AVATAR_FILENAME = "avatar.png";
     private static final String ATTACHMENT_AVATAR_URL = "attachment://" + AVATAR_FILENAME;
+    private static final String CHAT_TRACKER_KIND = "chat";
+    private static final String CHAT_TRACKER_LABEL = "Chat notification";
+    private static final String ALERT_TRACKER_KIND = "alert";
+    private static final String ALERT_TRACKER_LABEL = "Alert notification";
+    private static final String QUEUE_FULL_REASON =
+        "Webhook delivery queue is full (" + MAX_QUEUE_CAPACITY + "/" + MAX_QUEUE_CAPACITY + ")";
+
+    enum Channel {
+        CHAT,
+        EVENT,
+        ALERT
+    }
 
     @FunctionalInterface
     private interface PayloadBuilder {
@@ -57,16 +68,22 @@ public final class DiscordWebhookBridge {
         PayloadBuilder builder,
         java.util.function.BooleanSupplier allowed,
         boolean retryServerErrors,
-        EventDeliveryTracker.Entry deliveryEntry
+        EventDeliveryTracker.Entry deliveryEntry,
+        Channel channel
     ) {
         WebhookJob(WebViewConfig config, String playerUuid, String playerName, boolean attachAvatar,
                    boolean warmPublicHash, PayloadBuilder builder) {
-            this(config, playerUuid, playerName, attachAvatar, warmPublicHash, builder, () -> true, false, null);
+            this(config, playerUuid, playerName, attachAvatar, warmPublicHash, builder, () -> true, false, null, Channel.CHAT);
         }
 
         WebhookJob(WebViewConfig config, String playerUuid, String playerName, boolean attachAvatar,
                    boolean warmPublicHash, PayloadBuilder builder, java.util.function.BooleanSupplier allowed) {
-            this(config, playerUuid, playerName, attachAvatar, warmPublicHash, builder, allowed, false, null);
+            this(config, playerUuid, playerName, attachAvatar, warmPublicHash, builder, allowed, false, null, Channel.CHAT);
+        }
+
+        WebhookJob withDeliveryEntry(EventDeliveryTracker.Entry entry) {
+            return new WebhookJob(config, playerUuid, playerName, attachAvatar, warmPublicHash,
+                builder, allowed, retryServerErrors, entry, channel);
         }
     }
 
@@ -78,11 +95,12 @@ public final class DiscordWebhookBridge {
     );
 
     private final boolean allowLocalTestUrl;
-    private final LinkedBlockingQueue<WebhookJob> queue = new LinkedBlockingQueue<>(MAX_QUEUE_CAPACITY);
+    private final WebhookDispatcher<WebhookJob> queue = new WebhookDispatcher<>(MAX_QUEUE_CAPACITY);
     private final EventDeliveryTracker deliveryTracker = new EventDeliveryTracker();
-    private final HttpClient httpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(5))
-        .build();
+    private final EventDeliveryTracker chatDeliveryTracker = new EventDeliveryTracker();
+    private final EventDeliveryTracker alertDeliveryTracker = new EventDeliveryTracker();
+    private final HttpTransport transport;
+    private final Sleeper sleeper;
 
     private volatile WebViewConfig config;
     private volatile PlayerAvatarManager avatarManager;
@@ -95,7 +113,13 @@ public final class DiscordWebhookBridge {
     }
 
     public DiscordWebhookBridge(boolean allowLocalTestUrl) {
+        this(allowLocalTestUrl, HttpTransport.jdk(), Sleeper.SYSTEM);
+    }
+
+    DiscordWebhookBridge(boolean allowLocalTestUrl, HttpTransport transport, Sleeper sleeper) {
         this.allowLocalTestUrl = allowLocalTestUrl;
+        this.transport = transport != null ? transport : HttpTransport.jdk();
+        this.sleeper = sleeper != null ? sleeper : Sleeper.SYSTEM;
     }
 
     public static boolean isValidWebhookUrl(String url) {
@@ -128,6 +152,7 @@ public final class DiscordWebhookBridge {
 
     public synchronized void start(WebViewConfig config) {
         stop();
+        queue.open();
         this.config = config;
         this.running = true;
         this.workerThread = new Thread(this::runWorkerLoop, "mc-webview-discord");
@@ -145,6 +170,7 @@ public final class DiscordWebhookBridge {
 
     public synchronized void stop() {
         this.running = false;
+        queue.close();
         if (workerThread != null) {
             workerThread.interrupt();
             try {
@@ -154,13 +180,14 @@ public final class DiscordWebhookBridge {
             }
             workerThread = null;
         }
-        WebhookJob drained;
-        while ((drained = queue.poll()) != null) {
+        for (WebhookJob drained : queue.drainAll()) {
             if (drained.deliveryEntry() != null) {
-                deliveryTracker.markUnknown(drained.deliveryEntry(), "Server stopped before delivery completed");
+                trackerFor(drained.channel()).markUnknown(drained.deliveryEntry(), "Server stopped before delivery completed");
             }
         }
         deliveryTracker.markAllQueuedUnknown("Server stopped before delivery completed");
+        chatDeliveryTracker.markAllQueuedUnknown("Server stopped before delivery completed");
+        alertDeliveryTracker.markAllQueuedUnknown("Server stopped before delivery completed");
     }
 
     void setRequestTimeoutForTest(Duration timeout) {
@@ -178,17 +205,57 @@ public final class DiscordWebhookBridge {
     }
 
     JsonObject eventDeliveryStatusJson() {
-        return deliveryTracker.toJson(queue.size(), MAX_QUEUE_CAPACITY);
+        int depth = queue.size();
+        JsonObject root = deliveryTracker.toJson(depth, MAX_QUEUE_CAPACITY);
+        root.add("chat", chatDeliveryTracker.toJson(depth, MAX_QUEUE_CAPACITY));
+        root.add("alert", alertDeliveryTracker.toJson(depth, MAX_QUEUE_CAPACITY));
+        return root;
     }
 
     public boolean isConfigured() {
         WebViewConfig cfg = this.config;
-        return cfg != null && isValidWebhookUrl(cfg.discordWebhookUrl, allowLocalTestUrl);
+        if (cfg == null) {
+            return false;
+        }
+        return resolveWebhookUrl(cfg, Channel.CHAT) != null
+            || resolveWebhookUrl(cfg, Channel.EVENT) != null
+            || (!JsonAlertAdapter.selected(cfg) && resolveWebhookUrl(cfg, Channel.ALERT) != null);
+    }
+
+    public boolean isEventConfigured() {
+        WebViewConfig cfg = this.config;
+        return cfg != null && resolveWebhookUrl(cfg, Channel.EVENT) != null;
+    }
+
+    String resolveWebhookUrl(WebViewConfig cfg, Channel channel) {
+        if (cfg == null || channel == null) {
+            return null;
+        }
+        if (channel == Channel.ALERT && JsonAlertAdapter.selected(cfg)) return JsonAlertAdapter.endpoint(cfg);
+        String override = switch (channel) {
+            case CHAT -> cfg.discordChatWebhookUrl;
+            case EVENT -> cfg.discordEventWebhookUrl;
+            case ALERT -> cfg.discordAlertWebhookUrl;
+        };
+        if (override != null && !override.isBlank()) {
+            String trimmed = override.trim();
+            return isValidWebhookUrl(trimmed, allowLocalTestUrl) ? trimmed : null;
+        }
+        String base = cfg.discordWebhookUrl;
+        if (base == null || base.isBlank()) {
+            return null;
+        }
+        String trimmed = base.trim();
+        return isValidWebhookUrl(trimmed, allowLocalTestUrl) ? trimmed : null;
+    }
+
+    private boolean isChannelConfigured(WebViewConfig cfg, Channel channel) {
+        return resolveWebhookUrl(cfg, channel) != null;
     }
 
     public void sendServerLifecycle(String serverName, boolean started) {
         WebViewConfig cfg = this.config;
-        if (cfg == null || !cfg.discordSendServerLifecycle || !isConfigured()) {
+        if (cfg == null || !cfg.discordSendServerLifecycle || !isChannelConfigured(cfg, Channel.CHAT)) {
             return;
         }
         String title = started ? "Server Online" : "Server Stopping";
@@ -199,7 +266,7 @@ public final class DiscordWebhookBridge {
 
     public void sendChat(String playerName, String uuid, String message) {
         WebViewConfig cfg = this.config;
-        if (cfg == null || !cfg.discordSendChat || !isConfigured()) {
+        if (cfg == null || !cfg.discordSendChat || !isChannelConfigured(cfg, Channel.CHAT)) {
             return;
         }
         if (cleanText(playerName, 48).isEmpty() || cleanText(message, 500).isEmpty()) {
@@ -217,7 +284,7 @@ public final class DiscordWebhookBridge {
 
     public void sendJoinLeave(String playerName, String uuid, boolean joined, int onlineCount, int maxPlayers) {
         WebViewConfig cfg = this.config;
-        if (cfg == null || !cfg.discordSendJoinLeave || !isConfigured()) {
+        if (cfg == null || !cfg.discordSendJoinLeave || !isChannelConfigured(cfg, Channel.CHAT)) {
             return;
         }
         enqueueJob(new WebhookJob(
@@ -232,7 +299,7 @@ public final class DiscordWebhookBridge {
 
     public void sendDeath(String playerName, String uuid, String deathMessage, String dimension, int x, int y, int z) {
         WebViewConfig cfg = this.config;
-        if (cfg == null || !cfg.discordSendDeaths || !isConfigured()) {
+        if (cfg == null || !cfg.discordSendDeaths || !isChannelConfigured(cfg, Channel.CHAT)) {
             return;
         }
         enqueueJob(new WebhookJob(
@@ -251,7 +318,7 @@ public final class DiscordWebhookBridge {
 
     public void sendAdvancement(String playerName, String uuid, String message) {
         WebViewConfig cfg = this.config;
-        if (cfg == null || !cfg.discordSendAdvancements || !isConfigured()) {
+        if (cfg == null || !cfg.discordSendAdvancements || !isChannelConfigured(cfg, Channel.CHAT)) {
             return;
         }
         if (cleanText(message, 256).isEmpty()) {
@@ -273,7 +340,7 @@ public final class DiscordWebhookBridge {
 
     public void sendPinCreated(PinStore.Pin pin, String creatorUuid) {
         WebViewConfig cfg = this.config;
-        if (cfg == null || !cfg.discordSendPins || pin == null || !isConfigured()) {
+        if (cfg == null || !cfg.discordSendPins || pin == null || !isChannelConfigured(cfg, Channel.CHAT)) {
             return;
         }
         enqueueJob(new WebhookJob(
@@ -287,21 +354,24 @@ public final class DiscordWebhookBridge {
     }
 
     public boolean sendTestMessage(String serverName) {
-        if (!isConfigured()) {
+        WebViewConfig cfg = this.config;
+        if (cfg == null || !isChannelConfigured(cfg, Channel.CHAT)) {
             return false;
         }
-        WebViewConfig cfg = this.config;
-        String desc = "Discord webhook connected for **" + cleanText(serverName, 80) + "**.";
+        String desc = "Webhook connected for **" + cleanText(serverName, 80) + "**.";
         String validUrl = cfg != null ? sanitizePublicBaseUrl(cfg.publicUrl, false) : null;
         String payload = buildEmbedPayload("MC WebView Test", desc, 0x38BDF8, null, validUrl);
         return enqueueJob(new WebhookJob(cfg, null, null, false, false, (c, u, h, a) -> payload));
     }
 
     boolean sendServerAlert(String title, String detail, boolean recovered, java.util.function.BooleanSupplier allowed) {
-        if (!running || !isConfigured() || !allowed.getAsBoolean()) return false;
-        String payload = buildEmbedPayload("MC WebView · " + (recovered ? "Recovered · " : "") + title,
-            detail, recovered ? 0x22C55E : 0xF59E0B, null, null);
-        return queue.offer(new WebhookJob(config, null, null, false, false, (c, u, h, a) -> payload, allowed));
+        WebViewConfig cfg = this.config;
+        if (!running || cfg == null || !isChannelConfigured(cfg, Channel.ALERT) || !allowed.getAsBoolean()) return false;
+        String heading = "MC WebView · " + (recovered ? "Recovered · " : "") + title;
+        return enqueueJob(new WebhookJob(cfg, null, null, false, false,
+            (c, u, h, a) -> JsonAlertAdapter.selected(c) ? JsonAlertAdapter.payload(c, heading, detail)
+                : buildEmbedPayload(heading, detail, recovered ? 0x22C55E : 0xF59E0B, null, null),
+            allowed, false, null, Channel.ALERT));
     }
 
     boolean sendEventNotice(String message, java.util.function.BooleanSupplier allowed) {
@@ -309,24 +379,31 @@ public final class DiscordWebhookBridge {
     }
 
     boolean sendEventNotice(String kind, String label, String message, java.util.function.BooleanSupplier allowed) {
-        if (!running || !isConfigured() || message == null || message.isBlank() || message.length() > 2000) return false;
+        return queueEventNotice(kind, label, message, allowed).queued();
+    }
+
+    record NoticeSendResult(boolean queued, String entryId) {}
+
+    NoticeSendResult queueEventNotice(String kind, String label, String message, java.util.function.BooleanSupplier allowed) {
+        WebViewConfig cfg = this.config;
+        if (!running || cfg == null || !isChannelConfigured(cfg, Channel.EVENT)
+            || message == null || message.isBlank() || message.length() > 2000) return new NoticeSendResult(false, null);
         JsonObject root = basePayload();
         root.addProperty("content", cleanText(message, 2000));
         String payload = GSON.toJson(root);
         // Record queued before offering so the worker never observes a job without a delivery entry.
         EventDeliveryTracker.Entry entry = deliveryTracker.recordQueued(kind, label);
         // Check eligibility on dispatch and retry, after the caller commits reminder history.
-        WebhookJob job = new WebhookJob(config, null, null, false, false, (c, u, h, a) -> payload, allowed, true, entry);
-        if (!queue.offer(job)) {
-            deliveryTracker.markRejectedQueueFull(entry,
-                "Discord delivery queue is full (" + MAX_QUEUE_CAPACITY + "/" + MAX_QUEUE_CAPACITY + ")");
-            return false;
+        WebhookJob job = new WebhookJob(cfg, null, null, false, false, (c, u, h, a) -> payload, allowed, true, entry, Channel.EVENT);
+        if (!offerJob(WebhookDispatcher.Lane.EVENT, job)) {
+            deliveryTracker.markRejectedQueueFull(entry, QUEUE_FULL_REASON);
+            return new NoticeSendResult(false, entry.id);
         }
         if (!running && queue.remove(job)) {
             deliveryTracker.markUnknown(entry, "Server stopped before delivery completed");
-            return false;
+            return new NoticeSendResult(false, entry.id);
         }
-        return true;
+        return new NoticeSendResult(true, entry.id);
     }
 
     static String buildChatPayload(WebViewConfig cfg, String playerName, String uuid, String message, String skinHash) {
@@ -464,99 +541,60 @@ public final class DiscordWebhookBridge {
         return buildEmbedPayload("New Waypoint Pin", desc.toString(), color, embedAvatar, deepLink, "Created by " + cleanCreator, authorName, embedAvatar, publicAvatar);
     }
 
-    static String buildEmbedPayload(String title, String description, int color, String thumbnailUrl, String url) {
-        return buildEmbedPayload(title, description, color, thumbnailUrl, url, null, null, null, null);
-    }
-
-    static String buildEmbedPayload(String title, String description, int color, String thumbnailUrl, String url, String footerText) {
-        return buildEmbedPayload(title, description, color, thumbnailUrl, url, footerText, null, null, null);
-    }
-
-    static String buildEmbedPayload(
-        String title,
-        String description,
-        int color,
-        String thumbnailUrl,
-        String url,
-        String footerText,
-        String authorName,
-        String authorIconUrl
-    ) {
-        return buildEmbedPayload(title, description, color, thumbnailUrl, url, footerText, authorName, authorIconUrl, null);
-    }
-
-    static String buildEmbedPayload(
-        String title,
-        String description,
-        int color,
-        String thumbnailUrl,
-        String url,
-        String footerText,
-        String authorName,
-        String authorIconUrl,
-        String topAvatarUrl
-    ) {
-        JsonObject root = basePayload();
-        if (topAvatarUrl != null && !topAvatarUrl.isBlank()) {
-            root.addProperty("avatar_url", topAvatarUrl);
-        }
-        JsonObject embed = new JsonObject();
-        if (authorName != null && !authorName.isBlank()) {
-            JsonObject author = new JsonObject();
-            author.addProperty("name", authorName);
-            if (authorIconUrl != null && !authorIconUrl.isBlank()) {
-                author.addProperty("icon_url", authorIconUrl);
-            }
-            embed.add("author", author);
-        }
-        if (title != null && !title.isBlank()) {
-            embed.addProperty("title", title);
-        }
-        if (description != null && !description.isBlank()) {
-            embed.addProperty("description", description);
-        }
-        if (url != null && !url.isBlank()) {
-            embed.addProperty("url", url);
-        }
-        embed.addProperty("color", color);
-        embed.addProperty("timestamp", Instant.now().toString());
-        if (thumbnailUrl != null && !thumbnailUrl.isBlank()) {
-            JsonObject thumb = new JsonObject();
-            thumb.addProperty("url", thumbnailUrl);
-            embed.add("thumbnail", thumb);
-        }
-        if (footerText != null && !footerText.isBlank()) {
-            JsonObject footer = new JsonObject();
-            footer.addProperty("text", footerText);
-            embed.add("footer", footer);
-        }
-        JsonArray embeds = new JsonArray();
-        embeds.add(embed);
-        root.add("embeds", embeds);
-        return GSON.toJson(root);
-    }
-
-    private static JsonObject basePayload() {
-        JsonObject root = new JsonObject();
-        JsonObject allowedMentions = new JsonObject();
-        allowedMentions.add("parse", new JsonArray());
-        root.add("allowed_mentions", allowedMentions);
-        return root;
-    }
-
     private boolean enqueueJob(WebhookJob job) {
-        if (!running || !isConfigured()) {
+        WebViewConfig cfg = this.config;
+        if (!running || cfg == null || !isChannelConfigured(cfg, job.channel())) {
             return false;
         }
-        if (!queue.offer(job)) {
-            WebhookJob evicted = queue.poll();
-            if (evicted != null && evicted.deliveryEntry() != null) {
-                deliveryTracker.markRejected(evicted.deliveryEntry(), null, null,
-                    "Evicted from full Discord delivery queue");
-            }
-            return queue.offer(job);
+        WebhookJob tracked = attachLaneEntry(job);
+        WebhookDispatcher.Lane lane = job.channel() == Channel.ALERT ? WebhookDispatcher.Lane.ALERT : WebhookDispatcher.Lane.CHAT;
+        if (!offerJob(lane, tracked)) {
+            markRejectedQueueFull(tracked);
+            return false;
+        }
+        if (!running && queue.remove(tracked)) {
+            trackerFor(tracked.channel()).markUnknown(tracked.deliveryEntry(), "Server stopped before delivery completed");
+            return false;
         }
         return true;
+    }
+
+    private EventDeliveryTracker trackerFor(Channel channel) {
+        if (channel == Channel.CHAT) {
+            return chatDeliveryTracker;
+        }
+        if (channel == Channel.ALERT) {
+            return alertDeliveryTracker;
+        }
+        return deliveryTracker;
+    }
+
+    private WebhookJob attachLaneEntry(WebhookJob job) {
+        if (job.deliveryEntry() != null) {
+            return job;
+        }
+        boolean alert = job.channel() == Channel.ALERT;
+        EventDeliveryTracker.Entry entry = trackerFor(job.channel()).recordQueued(
+            alert ? ALERT_TRACKER_KIND : CHAT_TRACKER_KIND,
+            alert ? ALERT_TRACKER_LABEL : CHAT_TRACKER_LABEL
+        );
+        return job.withDeliveryEntry(entry);
+    }
+
+    private void markRejectedQueueFull(WebhookJob job) {
+        if (job.deliveryEntry() != null) {
+            trackerFor(job.channel()).markRejectedQueueFull(job.deliveryEntry(), QUEUE_FULL_REASON);
+        }
+    }
+
+    private boolean offerJob(WebhookDispatcher.Lane lane, WebhookJob job) {
+        WebhookDispatcher.OfferResult<WebhookJob> result = queue.offer(lane, job);
+        WebhookJob evicted = result.evicted();
+        if (evicted != null && evicted.deliveryEntry() != null) {
+            trackerFor(evicted.channel()).markRejectedQueueFull(evicted.deliveryEntry(),
+                "Evicted from full Webhook delivery queue");
+        }
+        return result.accepted();
     }
 
     private void runWorkerLoop() {
@@ -567,31 +605,33 @@ public final class DiscordWebhookBridge {
                     continue;
                 }
                 dispatchJob(job);
-                Thread.sleep(MIN_INTERVAL_MS);
+                sleeper.sleep(MIN_INTERVAL_MS);
             } catch (InterruptedException e) {
                 if (!running) {
                     break;
                 }
                 Thread.currentThread().interrupt();
             } catch (Exception e) {
-                LOGGER.warn("Unexpected error in Discord webhook worker: {}", e.getMessage());
+                LOGGER.warn("Unexpected error in Webhook worker ({})", e.getClass().getSimpleName());
             }
         }
     }
 
     private void dispatchJob(WebhookJob job) throws InterruptedException {
         EventDeliveryTracker.Entry entry = job.deliveryEntry();
+        EventDeliveryTracker tracker = trackerFor(job.channel());
         if (!job.allowed().getAsBoolean()) {
             if (entry != null) {
-                deliveryTracker.markSuppressed(entry, "Cancelled, rescheduled, or opted out before send");
+                tracker.markSuppressed(entry, "Cancelled, rescheduled, or opted out before send");
             }
             return;
         }
         WebViewConfig activeCfg = this.config;
-        WebViewConfig payloadCfg = job.config() != null ? job.config() : activeCfg;
-        if (activeCfg == null || !isValidWebhookUrl(activeCfg.discordWebhookUrl, allowLocalTestUrl)) {
+        WebViewConfig payloadCfg = job.channel() == Channel.ALERT || job.config() == null ? activeCfg : job.config();
+        String webhookUrl = resolveWebhookUrl(activeCfg, job.channel());
+        if (webhookUrl == null) {
             if (entry != null) {
-                deliveryTracker.markRejected(entry, null, null, "Discord webhook is not configured");
+                tracker.markRejected(entry, null, null, "Webhook is not configured");
             }
             return;
         }
@@ -613,7 +653,7 @@ public final class DiscordWebhookBridge {
         }
         if (Thread.currentThread().isInterrupted()) {
             if (entry != null) {
-                deliveryTracker.markUnknown(entry, "Server stopped before delivery completed");
+                tracker.markUnknown(entry, "Server stopped before delivery completed");
             }
             throw new InterruptedException();
         }
@@ -622,17 +662,25 @@ public final class DiscordWebhookBridge {
         String payload = job.builder().build(payloadCfg, resolvedUuid, skinHash, avatarPng != null);
         if (payload == null || payload.isBlank()) {
             if (entry != null) {
-                deliveryTracker.markRejected(entry, null, null, "Empty notification payload");
+                tracker.markRejected(entry, null, null, "Empty notification payload");
             }
             return;
         }
-        postToDiscord(activeCfg.discordWebhookUrl.trim(), payload, avatarPng, job.allowed(), job.retryServerErrors(), entry);
+        postToDiscord(webhookUrl, payload, avatarPng, job.allowed(), job.retryServerErrors(), entry, tracker);
+    }
+
+    void postToDiscord(String webhookUrl, String payload, byte[] avatarPng,
+                       java.util.function.BooleanSupplier allowed,
+                       boolean retryServerErrors,
+                       EventDeliveryTracker.Entry entry) throws InterruptedException {
+        postToDiscord(webhookUrl, payload, avatarPng, allowed, retryServerErrors, entry, deliveryTracker);
     }
 
     private void postToDiscord(String webhookUrl, String payload, byte[] avatarPng,
-                               java.util.function.BooleanSupplier allowed,
-                               boolean retryServerErrors,
-                               EventDeliveryTracker.Entry entry) throws InterruptedException {
+                       java.util.function.BooleanSupplier allowed,
+                       boolean retryServerErrors,
+                       EventDeliveryTracker.Entry entry,
+                       EventDeliveryTracker tracker) throws InterruptedException {
         try {
             String contentType;
             byte[] body;
@@ -645,28 +693,26 @@ public final class DiscordWebhookBridge {
                 body = payload.getBytes(StandardCharsets.UTF_8);
             }
 
-            HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(webhookUrl))
-                .timeout(requestTimeout)
-                .header("Content-Type", contentType)
-                .header("User-Agent", USER_AGENT)
-                .POST(HttpRequest.BodyPublishers.ofByteArray(body))
-                .build();
+            URI uri = URI.create(webhookUrl);
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Content-Type", contentType);
+            headers.put("User-Agent", USER_AGENT);
+            HttpTransport.Request req = new HttpTransport.Request("POST", uri, headers, body, requestTimeout);
 
             if (!allowed.getAsBoolean()) {
                 if (entry != null) {
-                    deliveryTracker.markSuppressed(entry, "Cancelled, rescheduled, or opted out before send");
+                    tracker.markSuppressed(entry, "Cancelled, rescheduled, or opted out before send");
                 }
                 return;
             }
             if (entry != null) {
-                deliveryTracker.markAttempt(entry);
+                tracker.markAttempt(entry);
             }
-            HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpTransport.Response res = transport.send(req);
             int status = res.statusCode();
             if (status >= 200 && status < 300) {
                 if (entry != null) {
-                    deliveryTracker.markAccepted(entry, status);
+                    tracker.markAccepted(entry, status);
                 }
                 return;
             }
@@ -674,113 +720,96 @@ public final class DiscordWebhookBridge {
                 long delayMs = parseRetryAfterMs(res);
                 int retrySec = toRetryAfterSec(delayMs);
                 if (delayMs > MAX_RETRY_AFTER_MS) {
-                    LOGGER.warn("Discord webhook rate limited (retry after {}s exceeds {}s cap)",
+                    LOGGER.warn("Webhook rate limited (retry after {}s exceeds {}s cap)",
                         retrySec, MAX_RETRY_AFTER_MS / 1000L);
                     if (entry != null) {
-                        deliveryTracker.markRejected(entry, 429, retrySec,
-                            "Rate limited by Discord (retry after " + retrySec + "s exceeds 10s cap)");
+                        tracker.markRejected(entry, 429, retrySec,
+                            "Rate limited by receiver (retry after " + retrySec + "s exceeds 10s cap)");
                     }
                     return;
                 }
-                Thread.sleep(Math.max(500L, delayMs));
+                sleeper.sleep(Math.max(500L, delayMs));
                 if (!allowed.getAsBoolean()) {
                     if (entry != null) {
-                        deliveryTracker.markSuppressed(entry, "Cancelled, rescheduled, or opted out during retry wait");
+                        tracker.markSuppressed(entry, "Cancelled, rescheduled, or opted out during retry wait");
                     }
                     return;
                 }
                 if (entry != null) {
-                    deliveryTracker.markAttempt(entry);
+                    tracker.markAttempt(entry);
                 }
-                HttpResponse<String> retryRes = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                HttpTransport.Response retryRes = transport.send(req);
                 int retryStatus = retryRes.statusCode();
                 if (retryStatus >= 200 && retryStatus < 300) {
                     if (entry != null) {
-                        deliveryTracker.markAccepted(entry, retryStatus);
+                        tracker.markAccepted(entry, retryStatus);
                     }
                     return;
                 }
-                LOGGER.warn("Discord webhook returned HTTP {} on retry", retryStatus);
+                LOGGER.warn("Webhook returned HTTP {} on retry", retryStatus);
                 if (entry != null) {
                     if (retryStatus == 429) {
                         int retrySec2 = toRetryAfterSec(parseRetryAfterMs(retryRes));
-                        deliveryTracker.markRejected(entry, 429, retrySec2, "Rate limited by Discord on retry");
+                        tracker.markRejected(entry, 429, retrySec2, "Rate limited by receiver on retry");
                     } else {
-                        deliveryTracker.markRejected(entry, retryStatus, null,
-                            "Discord rejected delivery (HTTP " + retryStatus + ")");
+                        tracker.markRejected(entry, retryStatus, null,
+                            "Receiver rejected delivery (HTTP " + retryStatus + ")");
                     }
                 }
                 return;
             }
             if (retryServerErrors && status >= 500 && status < 600) {
-                Thread.sleep(MIN_INTERVAL_MS);
+                sleeper.sleep(MIN_INTERVAL_MS);
                 if (!allowed.getAsBoolean()) {
                     if (entry != null) {
-                        deliveryTracker.markSuppressed(entry, "Cancelled, rescheduled, or opted out during retry wait");
+                        tracker.markSuppressed(entry, "Cancelled, rescheduled, or opted out during retry wait");
                     }
                     return;
                 }
                 if (entry != null) {
-                    deliveryTracker.markAttempt(entry);
+                    tracker.markAttempt(entry);
                 }
-                HttpResponse<String> retryRes = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                HttpTransport.Response retryRes = transport.send(req);
                 int retryStatus = retryRes.statusCode();
                 if (retryStatus >= 200 && retryStatus < 300) {
                     if (entry != null) {
-                        deliveryTracker.markAccepted(entry, retryStatus);
+                        tracker.markAccepted(entry, retryStatus);
                     }
                     return;
                 }
-                LOGGER.warn("Discord webhook returned HTTP {} on retry", retryStatus);
+                LOGGER.warn("Webhook returned HTTP {} on retry", retryStatus);
                 if (entry != null) {
                     if (retryStatus >= 500 && retryStatus < 600) {
-                        deliveryTracker.markRejected(entry, retryStatus, null,
-                            "Discord server error (HTTP " + retryStatus + ")");
+                        tracker.markRejected(entry, retryStatus, null,
+                            "Receiver server error (HTTP " + retryStatus + ")");
                     } else {
-                        deliveryTracker.markRejected(entry, retryStatus, null,
-                            "Discord rejected delivery (HTTP " + retryStatus + ")");
+                        tracker.markRejected(entry, retryStatus, null,
+                            "Receiver rejected delivery (HTTP " + retryStatus + ")");
                     }
                 }
                 return;
             }
-            LOGGER.warn("Discord webhook returned HTTP {}", status);
+            LOGGER.warn("Webhook returned HTTP {}", status);
             if (entry != null) {
-                deliveryTracker.markRejected(entry, status, null,
-                    "Discord rejected delivery (HTTP " + status + ")");
+                tracker.markRejected(entry, status, null,
+                    "Receiver rejected delivery (HTTP " + status + ")");
             }
         } catch (InterruptedException e) {
             if (entry != null) {
-                deliveryTracker.markUnknown(entry, "Server stopped before delivery completed");
+                tracker.markUnknown(entry, "Server stopped before delivery completed");
             }
             throw e;
         } catch (HttpTimeoutException e) {
-            LOGGER.warn("Timed out sending Discord webhook");
+            LOGGER.warn("Timed out sending webhook");
             if (entry != null) {
-                deliveryTracker.markUnknown(entry, "Request timed out; delivery outcome unknown");
+                tracker.markUnknown(entry, "Request timed out; delivery outcome unknown");
             }
         } catch (Exception e) {
-            LOGGER.warn("Failed sending Discord webhook ({})", e.getClass().getSimpleName());
+            LOGGER.warn("Failed sending webhook ({})", e.getClass().getSimpleName());
             if (entry != null) {
-                deliveryTracker.markUnknown(entry, "Network error; delivery outcome unknown");
+                tracker.markUnknown(entry, "Network error; delivery outcome unknown");
             }
         }
-    }
-
-    static byte[] buildMultipartBody(String boundary, String payloadJson, String filename, byte[] pngBytes) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(payloadJson.length() + pngBytes.length + 256);
-        String part1Header = "--" + boundary + "\r\n"
-            + "Content-Disposition: form-data; name=\"payload_json\"\r\n"
-            + "Content-Type: application/json; charset=UTF-8\r\n\r\n";
-        String part2Header = "\r\n--" + boundary + "\r\n"
-            + "Content-Disposition: form-data; name=\"files[0]\"; filename=\"" + filename + "\"\r\n"
-            + "Content-Type: image/png\r\n\r\n";
-        String closing = "\r\n--" + boundary + "--\r\n";
-        out.writeBytes(part1Header.getBytes(StandardCharsets.UTF_8));
-        out.writeBytes(payloadJson.getBytes(StandardCharsets.UTF_8));
-        out.writeBytes(part2Header.getBytes(StandardCharsets.UTF_8));
-        out.writeBytes(pngBytes);
-        out.writeBytes(closing.getBytes(StandardCharsets.UTF_8));
-        return out.toByteArray();
     }
 
     private static boolean isPngBytes(byte[] bytes) {
@@ -796,12 +825,12 @@ public final class DiscordWebhookBridge {
         return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, (long) Math.ceil(delayMs / 1000.0)));
     }
 
-    private static long parseRetryAfterMs(HttpResponse<String> res) {
-        Long headerMs = parseSecondsToMs(res.headers().firstValue("Retry-After").orElse(null));
+    private static long parseRetryAfterMs(HttpTransport.Response res) {
+        Long headerMs = parseSecondsToMs(res.header("Retry-After"));
         if (headerMs != null) {
             return headerMs;
         }
-        String body = res.body();
+        String body = res.bodyText();
         if (body != null && !body.isBlank()) {
             try {
                 JsonElement parsed = JsonParser.parseString(body);

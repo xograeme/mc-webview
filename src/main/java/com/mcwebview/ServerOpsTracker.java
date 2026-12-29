@@ -199,7 +199,14 @@ public final class ServerOpsTracker {
         render.addProperty("renderDone", tileManager != null ? tileManager.getRenderBatchDone() : 0);
         render.addProperty("renderedTotal", tileManager != null ? tileManager.getChunksRenderedTotal() : 0);
         root.add("render", render);
-        root.addProperty("discordConfigured", config != null && DiscordWebhookBridge.isValidWebhookUrl(config.discordWebhookUrl));
+        root.addProperty("discordConfigured", config != null && DiscordWebhookBridge.isValidWebhookUrl(
+            config.discordChatWebhookUrl == null || config.discordChatWebhookUrl.isBlank()
+                ? config.discordWebhookUrl : config.discordChatWebhookUrl));
+        root.addProperty("alertConfigured", JsonAlertAdapter.selected(config)
+            ? JsonAlertAdapter.endpoint(config) != null
+            : config != null && DiscordWebhookBridge.isValidWebhookUrl(
+                config.discordAlertWebhookUrl == null || config.discordAlertWebhookUrl.isBlank()
+                    ? config.discordWebhookUrl : config.discordAlertWebhookUrl));
 
         root.add("loadedChunks", getLoadedChunksJson(optionalDim));
         return root;

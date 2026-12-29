@@ -96,7 +96,53 @@ public final class EventDeliveryStatusCheck {
         void handle(com.sun.net.httpserver.HttpExchange exchange) throws Exception;
     }
 
+    private static void verifyChannelRouting() throws Exception {
+        HttpServer[] servers = new HttpServer[3];
+        String[] urls = new String[3];
+        String[] markers = {"chat-only", "notice-only", "alert-only"};
+        var bodies = new java.util.concurrent.ConcurrentHashMap<Integer, String>();
+        var received = new CountDownLatch(3);
+        var requests = new AtomicInteger();
+        var sender = new DiscordWebhookBridge(true, HttpTransport.jdk(), millis -> {});
+        try {
+            for (int i = 0; i < servers.length; i++) {
+                int index = i;
+                HttpServer receiver = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+                servers[i] = receiver;
+                receiver.createContext("/private-route", exchange -> {
+                    try (exchange) {
+                        requests.incrementAndGet();
+                        bodies.put(index, new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                        exchange.sendResponseHeaders(204, -1);
+                        received.countDown();
+                    }
+                });
+                receiver.start();
+                urls[i] = "http://127.0.0.1:" + receiver.getAddress().getPort() + "/private-route";
+            }
+            WebViewConfig config = new WebViewConfig();
+            config.discordChatWebhookUrl = urls[0];
+            config.discordEventWebhookUrl = urls[1];
+            config.discordAlertWebhookUrl = urls[2];
+            sender.start(config);
+            sender.sendChat("TestPlayer", null, markers[0]);
+            check(sender.sendEventNotice(markers[1], () -> true), "Notice was not queued");
+            check(sender.sendServerAlert("Alert", markers[2], false, () -> true), "Alert was not queued");
+            check(received.await(8, TimeUnit.SECONDS), "Three loopback deliveries did not complete");
+            check(requests.get() == 3 && bodies.size() == 3, "Expected one request per receiver");
+            for (int i = 0; i < markers.length; i++) {
+                check(bodies.get(i).contains(markers[i]), "Incorrect channel destination");
+                check(!sender.eventDeliveryStatusJson().toString().contains(markers[i]), "Message in status");
+            }
+            check(!sender.eventDeliveryStatusJson().toString().contains("private-route"), "Route in status");
+        } finally {
+            sender.stop();
+            for (HttpServer server : servers) if (server != null) server.stop(0);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        verifyChannelRouting();
         AtomicReference<Handler> handlerRef = new AtomicReference<>(exchange -> {
             exchange.getRequestBody().readAllBytes();
             exchange.sendResponseHeaders(204, -1);
@@ -398,6 +444,46 @@ public final class EventDeliveryStatusCheck {
             JsonObject sup6c = waitForSettledKind(bridge, "remind", prevRemindId, 5000);
             check("suppressed".equals(sup6c.get("status").getAsString()),
                 "Expected suppressed reminder after opt-out: " + sup6c);
+
+            // A rejected notice may be retried once while the exact event is still eligible.
+            action(hub, "setNotifications", "\"announcements\":true,\"reminders\":false,\"cancellations\":false");
+            for (boolean cancel : new boolean[]{false, true}) {
+                String title = cancel ? "Cancelled retry" : "Manual retry";
+                String fields = "\"title\":\"" + title + "\",\"targetType\":\"area\",\"areaPinId\":\"park\",\"startsAt\":"
+                    + (soon + 7200000L);
+                var drafts = action(hub, "saveEvent", fields).getAsJsonArray("events");
+                String eventId = null;
+                for (var element : drafts) {
+                    var draft = element.getAsJsonObject();
+                    if (draft.get("title").getAsString().equals(title)) eventId = draft.get("id").getAsString();
+                }
+                check(eventId != null, "Expected a new draft");
+                var sends = new java.util.concurrent.atomic.AtomicInteger();
+                handlerRef.set(exchange -> {
+                    exchange.getRequestBody().readAllBytes();
+                    exchange.sendResponseHeaders(sends.incrementAndGet() == 1 ? 400 : 204, -1);
+                });
+                String target = "\"id\":\"" + eventId + "\"";
+                action(hub, "publishEvent", target);
+                var failure = waitForSettled(bridge, title, 6000);
+                check("rejected".equals(failure.get("status").getAsString()), "Expected a rejected notice");
+                String failedId = failure.get("id").getAsString();
+                String retry = "\"deliveryId\":\"" + failedId + "\"";
+                if (cancel) {
+                    action(hub, "cancelEvent", target);
+                } else {
+                    action(hub, "resendEventNotice", retry);
+                    var success = waitForSettled(bridge, title, 6000);
+                    check(!failedId.equals(success.get("id").getAsString()), "Expected a new attempt");
+                    check("accepted".equals(success.get("status").getAsString()), "Expected successful manual resend");
+                }
+                try {
+                    action(hub, "resendEventNotice", retry);
+                    throw new AssertionError("Duplicate or cancelled resend accepted");
+                } catch (IllegalArgumentException expected) {
+                    check(sends.get() == (cancel ? 1 : 2), "Unexpected dispatch count for " + title + ": " + sends.get());
+                }
+            }
 
             // Test 7: Redaction & zero-leak check
             handlerRef.set(exchange -> {

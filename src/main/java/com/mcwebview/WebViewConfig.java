@@ -49,6 +49,11 @@ public final class WebViewConfig {
 
     // Discord Webhook integration
     public String discordWebhookUrl = "";
+    public String discordChatWebhookUrl = "";
+    public String discordEventWebhookUrl = "";
+    public String discordAlertWebhookUrl = "";
+    public String alertJsonUrl = "";
+    public String alertJsonTopic = "";
     public String publicUrl = "";
     public boolean discordSendChat = true;
     public boolean discordSendJoinLeave = true;
@@ -71,7 +76,7 @@ public final class WebViewConfig {
                     config = parsed;
                 }
             } catch (Exception e) {
-                LOGGER.error("Failed to read config at {}, using defaults", configPath, e);
+                LOGGER.error("Failed to read config at {}, using defaults ({})", configPath, e.getClass().getSimpleName());
             }
         }
         config.sanitize();
@@ -121,6 +126,11 @@ public final class WebViewConfig {
             maxPins = 5000;
         }
         discordWebhookUrl = discordWebhookUrl == null ? "" : discordWebhookUrl.trim();
+        discordChatWebhookUrl = discordChatWebhookUrl == null ? "" : discordChatWebhookUrl.trim();
+        discordEventWebhookUrl = discordEventWebhookUrl == null ? "" : discordEventWebhookUrl.trim();
+        discordAlertWebhookUrl = discordAlertWebhookUrl == null ? "" : discordAlertWebhookUrl.trim();
+        alertJsonUrl = alertJsonUrl == null ? "" : alertJsonUrl.trim();
+        alertJsonTopic = alertJsonTopic == null ? "" : alertJsonTopic.trim();
         discordBotToken = discordBotToken == null ? "" : discordBotToken.trim();
         discordChannelId = discordChannelId == null ? "" : discordChannelId.trim();
         if (publicUrl == null) {
@@ -143,7 +153,7 @@ public final class WebViewConfig {
                 GSON.toJson(this, writer);
             }
         } catch (IOException e) {
-            LOGGER.error("Failed to write config at {}", configPath, e);
+            LOGGER.error("Failed to write config at {} ({})", configPath, e.getClass().getSimpleName());
         }
     }
 }

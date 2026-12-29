@@ -20,7 +20,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.4.1</span>
+          <span class="version-badge">v2.4.2</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -754,9 +754,9 @@
                   <small id="tuningErrorAlertRenderStallSeconds" class="tuning-field-error hidden" data-tuning-error="alertRenderStallSeconds"></small>
                 </div>
                 <div class="form-field">
-                  <label for="tuningAlertDiscordCooldownSeconds">Discord alert cooldown (seconds)</label>
+                  <label for="tuningAlertDiscordCooldownSeconds">Webhook alert cooldown (seconds)</label>
                   <input id="tuningAlertDiscordCooldownSeconds" name="alertDiscordCooldownSeconds" type="number" min="30" max="3600" step="1" inputmode="numeric" required aria-describedby="tuningAlertDiscordCooldownSecondsHint tuningErrorAlertDiscordCooldownSeconds">
-                  <small id="tuningAlertDiscordCooldownSecondsHint" class="meta-subtle">30-3600 seconds between Discord alerts per rule.</small>
+                  <small id="tuningAlertDiscordCooldownSecondsHint" class="meta-subtle">30-3600 seconds between webhook alerts per rule.</small>
                   <small id="tuningErrorAlertDiscordCooldownSeconds" class="tuning-field-error hidden" data-tuning-error="alertDiscordCooldownSeconds"></small>
                 </div>
               </div>
@@ -835,12 +835,12 @@
             <label>Low TPS <input type="checkbox" id="alertLowTps" disabled><small id="alertTpsDetails"></small></label>
             <label>High heap usage <input type="checkbox" id="alertHighHeap" disabled><small id="alertHeapDetails"></small></label>
             <label>Stalled render <input type="checkbox" id="alertRenderStalled" disabled><small id="alertStallDetails"></small></label>
-            <label>Discord notifications <input type="checkbox" id="serverAlertDiscord" disabled></label>
-            <label>Maintenance mute <input type="checkbox" id="serverAlertMute" disabled><small>Keep recording alerts and pause Discord delivery.</small></label>
+            <label>Webhook notifications <input type="checkbox" id="serverAlertDiscord" disabled></label>
+            <label>Maintenance mute <input type="checkbox" id="serverAlertMute" disabled><small>Keep recording alerts and pause webhook delivery.</small></label>
           </div>
           <p id="alertDeliveryStatus"></p>
           <details class="alert-preview">
-            <summary>Preview Discord test alert</summary>
+            <summary>Preview test alert</summary>
             <p><strong>MC WebView · Test alert</strong><br>This is a test of MC WebView Server Alerts.</p>
           </details>
           <button id="alertTestBtn" class="action-btn" type="button" disabled>Send Test Alert</button>

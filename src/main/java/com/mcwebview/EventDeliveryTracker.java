@@ -7,12 +7,14 @@ import com.google.gson.JsonObject;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** Bounded, redacted in-memory delivery status tracker for Discord event notices. */
+/** Bounded, redacted in-memory delivery status tracker for one webhook lane. */
 final class EventDeliveryTracker {
     static final int MAX_RECENT = 24;
     static final int MAX_LABEL_LENGTH = 80;
@@ -21,7 +23,7 @@ final class EventDeliveryTracker {
     private static final Pattern URL_PATTERN = Pattern.compile("(?i)(?:https?://|www\\.)\\S+");
     private static final Pattern CONTROL_CHARS = Pattern.compile("[\\p{Cntrl}]+");
     private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
-    private static final Set<String> VALID_KINDS = Set.of("publish", "reschedule", "cancel", "remind", "test");
+    private static final Set<String> VALID_KINDS = Set.of("publish", "reschedule", "cancel", "remind", "test", "chat", "alert");
 
     enum Status {
         QUEUED("queued"),
@@ -109,7 +111,7 @@ final class EventDeliveryTracker {
         entry.status = Status.ACCEPTED;
         entry.httpStatus = httpStatus;
         entry.retryAfterSec = null;
-        entry.reason = "Accepted by Discord";
+        entry.reason = "alert".equals(entry.kind) ? "Accepted by receiver" : "Accepted by Discord";
         entry.updatedAt = System.currentTimeMillis();
     }
 
@@ -231,6 +233,95 @@ final class EventDeliveryTracker {
         obj.addProperty("createdAt", entry.createdAt);
         obj.addProperty("updatedAt", entry.updatedAt);
         return obj;
+    }
+
+    static boolean isResendableFailure(String wireStatus) {
+        return Status.REJECTED.wire.equals(wireStatus);
+    }
+
+    static String resendBlockReason(String wireStatus, boolean recorded, boolean alreadyClaimed,
+                                    boolean currentlyEligible) {
+        if (!recorded) {
+            return "Event notice is not eligible for manual resend";
+        }
+        if (Status.QUEUED.wire.equals(wireStatus)) {
+            return "Event notice is still pending";
+        }
+        if (Status.ACCEPTED.wire.equals(wireStatus)) {
+            return "Event notice was already delivered";
+        }
+        if (Status.SUPPRESSED.wire.equals(wireStatus)) {
+            return "Event notice was suppressed";
+        }
+        if (!isResendableFailure(wireStatus)) {
+            return "Event notice is not eligible for manual resend";
+        }
+        if (alreadyClaimed) {
+            return "Event notice has already been resent";
+        }
+        if (!currentlyEligible) {
+            return "Event notice is no longer eligible";
+        }
+        return null;
+    }
+
+    /** Tracks event notice metadata and one-shot manual resend claims by delivery entry id. */
+    static final class ResendLedger {
+        static final class Record {
+            final String eventId;
+            final String noticeKind;
+            final long startsAt;
+            final long eventUpdatedAt;
+            final String resendOf;
+            boolean claimed;
+
+            private Record(String eventId, String noticeKind, long startsAt, long eventUpdatedAt, String resendOf) {
+                this.eventId = eventId;
+                this.noticeKind = noticeKind;
+                this.startsAt = startsAt;
+                this.eventUpdatedAt = eventUpdatedAt;
+                this.resendOf = resendOf;
+            }
+        }
+
+        private final Map<String, Record> records = new HashMap<>();
+
+        synchronized Record register(String entryId, String eventId, String noticeKind, long startsAt,
+                                     long eventUpdatedAt, String resendOf) {
+            if (entryId == null || entryId.isBlank() || eventId == null || noticeKind == null) return null;
+            Record record = new Record(eventId, noticeKind, startsAt, eventUpdatedAt, resendOf);
+            records.put(entryId, record);
+            return record;
+        }
+
+        synchronized Record get(String entryId) {
+            return entryId == null ? null : records.get(entryId);
+        }
+
+        synchronized boolean isClaimed(String entryId) {
+            Record record = get(entryId);
+            return record != null && record.claimed;
+        }
+
+        synchronized Record claim(String entryId) {
+            Record record = get(entryId);
+            if (record == null || record.claimed) return null;
+            record.claimed = true;
+            return record;
+        }
+
+        synchronized void release(String entryId) {
+            Record record = get(entryId);
+            if (record != null) record.claimed = false;
+        }
+
+        synchronized void prune(Set<String> liveEntryIds) {
+            records.keySet().retainAll(liveEntryIds);
+        }
+
+        synchronized void clear() {
+            records.clear();
+        }
     }
 
     static String sanitizeKind(String raw) {

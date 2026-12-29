@@ -66,6 +66,14 @@ See [Incident capture](#incident-capture) and [Server alerts](#server-alerts) fo
 
 ## Discord
 
+To split deliveries across Discord channels, set `discordChatWebhookUrl` for chat and activity, `discordEventWebhookUrl` for event notices, or `discordAlertWebhookUrl` for Server Ops alerts. Each blank value uses `discordWebhookUrl`. An invalid override disables that destination. The shared queue holds 64 messages. It serves alerts first, then notices and then chat. A full queue can evict only an older chat message.
+
+For an alternative alert destination, set `alertJsonUrl` in the server configuration to a trusted HTTPS endpoint. The server posts `title` and `message` as JSON. Use a Gotify message endpoint or set `alertJsonTopic` to include a `topic` for an ntfy server. Keep the endpoint private. A nonblank value replaces Discord for alerts only, and a malformed destination blocks alert delivery. The same cooldown, mute and test controls apply.
+
+The authenticated Community response retains up to 24 recent outcomes per lane in memory. Under `notifications.delivery`, event notices remain in `recent`. The `chat` and `alert` objects have separate counts and recent entries with fixed labels. Queue depth and capacity refer to the shared queue. Chat and alert entries omit message content, player names and destinations.
+
+In **Server Ops → Community**, choose **Resend failed notice** and confirm to retry a rejected notice. Each rejected attempt can be retried once while the event and notification preferences still allow it. The option is unavailable after restart, when the entry expires, or when a timeout left delivery uncertain.
+
 Set `discordWebhookUrl` to send server activity to Discord. Review the `discordSend` switches before enabling the webhook. Use `/webview discord test` to send a sample. For messages in the other direction, configure `discordBotToken` and `discordChannelId` and enable **Message Content Intent** for the bot.
 
 ### Event notifications
@@ -109,7 +117,7 @@ Requires OP permission level `2` (Gamemaster) or higher:
 
 - `/webview status` — Shows the HTTP server address, terrain status, rendered region count, queued chunks, saved pin count, and Discord webhook status.
 - `/webview reload` — Reloads `config/mcwebview.json` (including Discord webhook settings) and restarts the HTTP server without restarting Minecraft.
-- `/webview discord test` — Sends a test embed to your configured `discordWebhookUrl`.
+- `/webview discord test` — Sends a test embed to the Discord chat destination.
 - `/webview render [radiusChunks]` — Gently renders already-generated chunks within `radiusChunks` (`1`–`128`, default `16`) around the executor/spawn without generating new unexplored terrain.
 - `/webview render world` — Scans `region/*.mca` headers in the current dimension and queues all already-generated chunks for C2ME-safe rendering.
 - `/webview render reset` — Deletes cached tiles for the current dimension and queues a fresh world scan.
@@ -159,7 +167,7 @@ To roll back, stop the server and replace the JAR with the previous build. If yo
 
 Open `/admin` for Overview, Performance, Players, Rendering, Portal pairs, Community and Experiments. In **Demo Preview**, choose **Investigate a slowdown** to follow a low-TPS alert through the incident timeline and the reduced render budget. **Show recovery** advances the same scenario until TPS and rendering return to normal. The walkthrough uses simulated data.
 
-All Server Ops experiments remain opt-in. Upgrading preserves the switches already saved by the server. A new installation leaves automation and Discord alert delivery off. To investigate lag without changing server behaviour, first enable **Incident capture**, **Server alerts → Low TPS**, and **Adaptive rendering**. The Rendering panel will show what the throttle would do. Enable **Automatic throttling** or **Discord notifications** individually when you want to apply them.
+All Server Ops experiments remain opt-in. Upgrading preserves the switches already saved by the server. A new installation leaves automation and Webhook alert delivery off. To investigate lag without changing server behaviour, first enable **Incident capture**, **Server alerts → Low TPS**, and **Adaptive rendering**. The Rendering panel will show what the throttle would do. Enable **Automatic throttling** or **Webhook notifications** individually when you want to apply them.
 
 Example settings to merge into an existing `config/mcwebview.json`:
 
@@ -218,7 +226,7 @@ Enable **Server alerts** in **/admin → Experiments** and choose the rules you 
 | High heap usage | At least 90% of the JVM heap for 60 seconds | `alertHeapPercent`, `alertHeapSeconds` |
 | Stalled render | An active render batch produces no output for 120 seconds | `alertRenderStallSeconds` |
 
-Run `/webview reload` after changing thresholds. Operator pauses and a zero adaptive budget are excluded from stall detection. Alerts and Discord delivery are off by default. With a configured webhook, turn on **Discord notifications** separately and use **Preview Discord test alert** and **Send Test Alert** to verify delivery. Discord queues one alert and at most one recovery per incident, with a per-rule cooldown that defaults to 300 seconds (`alertDiscordCooldownSeconds`). **Maintenance mute** keeps the local event log active and suppresses Discord alerts and tests. Missed messages are not sent later.
+Run `/webview reload` after changing thresholds. Operator pauses and a zero adaptive budget are excluded from stall detection. Alerts and webhook delivery are off by default. With a configured webhook, turn on **Webhook notifications** separately and use **Preview test alert** and **Send Test Alert** to verify delivery. The server queues one alert and at most one recovery per incident, with a per-rule cooldown that defaults to 300 seconds (`alertDiscordCooldownSeconds`). **Maintenance mute** keeps the local event log active and suppresses outbound alerts and tests. Missed messages are not sent later.
 
 ### Player session timeline
 
@@ -270,5 +278,5 @@ Requests to `/api/admin/*` require the configured `X-Admin-Token` header. A blan
 - `GET /api/admin/chunk-activity?dim=minecraft:overworld` returns load and unload counts by chunk, the window length and a flag indicating whether the limits affected the results. It returns `403` when the overlay is disabled.
 - `POST /api/admin/render` — Starts a radius scan (`{ action: "start", dimension, x, z, radiusChunks }`), scans all already-generated `region/*.mca` chunks in a dimension (`{ action: "world", dimension }`), resets & re-renders a dimension's cached tiles (`{ action: "reset", dimension }`), or stops (`{ action: "stop" }`) terrain rendering.
 - `GET /api/admin/experiments` and `POST /api/admin/experiments` manage experimental features. Send `{"id":"tickBudget","enabled":true}` to enable the summary, or `{"id":"all","enabled":false}` to disable all experiments. Experiments default to off. The server saves enabled settings and the last 20 changes in `config/mcwebview-experiments.json`. Other admin tabs pick up changes on their next poll. Demo switches affect only the current page. If the file cannot be read, experiments stay unavailable until the file is repaired and the mod reloaded.
-- `POST /api/admin/discord/test` — Queues a test embed to the configured `discordWebhookUrl`.
-- `POST /api/admin/alerts/test` requires Discord alert delivery to be enabled and maintenance mute to be off. Queues a test alert at most once every 30 seconds.
+- `POST /api/admin/discord/test` — Queues a test embed to the Discord chat destination.
+- `POST /api/admin/alerts/test` requires Webhook alert delivery to be enabled and maintenance mute to be off. Queues a test alert at most once every 30 seconds.
