@@ -97,6 +97,12 @@ final class JsonFileStore {
         byte[] encoded = content.getBytes(StandardCharsets.UTF_8);
         Path temp = null;
         try {
+            if (encoded.length > limitBytes) {
+                throw new IOException("Storage write exceeds " + limitBytes + " bytes");
+            }
+            if (Files.exists(file, LinkOption.NOFOLLOW_LINKS) && !Files.isWritable(file)) {
+                throw new IOException("Storage file is read-only");
+            }
             Path parent = file.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);

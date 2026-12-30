@@ -4,8 +4,8 @@ package com.mcwebview;
  * Shared outbound User-Agent derived from Fabric mod metadata, with a safe fallback when Fabric is absent (tests).
  */
 final class ModUserAgent {
-    static final String FALLBACK = "MC-WebView/dev";
-    private static final String RESOLVED = resolve();
+    private static final String VERSION = resolveVersion();
+    private static final String RESOLVED = "MC-WebView/" + VERSION;
 
     private ModUserAgent() {}
 
@@ -13,7 +13,11 @@ final class ModUserAgent {
         return RESOLVED;
     }
 
-    private static String resolve() {
+    static String version() {
+        return VERSION;
+    }
+
+    private static String resolveVersion() {
         String version = null;
         try {
             var container = net.fabricmc.loader.api.FabricLoader.getInstance()
@@ -26,8 +30,8 @@ final class ModUserAgent {
             // Fabric loader is not initialized in plain JVM tests.
         }
         if (version == null || version.isBlank()) {
-            return FALLBACK;
+            return "dev";
         }
-        return "MC-WebView/" + version.trim();
+        return version.trim();
     }
 }

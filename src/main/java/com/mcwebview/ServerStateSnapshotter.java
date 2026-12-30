@@ -3,22 +3,14 @@ package com.mcwebview;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
 
-import java.io.IOException;
-import java.io.Reader;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -27,7 +19,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
@@ -35,7 +26,7 @@ public final class ServerStateSnapshotter {
     private static final Gson GSON = new GsonBuilder().create();
     private static final Pattern FORMATTING_CODES = Pattern.compile("§[0-9a-fk-orA-FK-OR]");
     static final int TRAIL_MAX_POINTS = 45;
-    private static final int MAX_OFFLINE_PLAYERS = 50;
+    static final int MAX_OFFLINE_PLAYERS = 50;
     private static final double TRAIL_MIN_STEP_SQ = 2.5 * 2.5;
     private static final double TRAIL_JUMP_DIST_SQ = 120.0 * 120.0;
 
@@ -47,8 +38,7 @@ public final class ServerStateSnapshotter {
     }
 
     private final Map<String, PlayerTrail> trailsByUuid = new HashMap<>();
-    private final Map<String, OfflinePlayer> lastSeenByUuid = new ConcurrentHashMap<>();
-    private volatile Path lastSeenFile;
+    private final LastSeenStore lastSeenStore = new LastSeenStore();
 
     private final AtomicReference<byte[]> latestJsonBytes = new AtomicReference<>(
         "{\"onlineCount\":0,\"maxPlayers\":0,\"serverName\":\"Minecraft Server\",\"version\":\"\",\"tps\":20.0,\"mspt\":0.0,\"worldTime\":0,\"weather\":\"clear\",\"spawn\":{\"x\":0,\"y\":64,\"z\":0},\"dimensions\":[\"minecraft:overworld\",\"minecraft:the_nether\",\"minecraft:the_end\"],\"players\":[],\"offlinePlayers\":[],\"voiceChatAvailable\":false,\"terrainEnabled\":true,\"tiles\":{},\"tileStats\":{\"regions\":0,\"queuedChunks\":0,\"renderTotal\":0,\"renderDone\":0},\"pins\":[],\"portalPairs\":[],\"pinsEnabled\":true,\"activityEnabled\":true,\"activity\":[],\"leaderboards\":{\"playtime\":[],\"distance\":[],\"deaths\":[]},\"updatedAt\":0}".getBytes(StandardCharsets.UTF_8)
@@ -243,9 +233,7 @@ public final class ServerStateSnapshotter {
 
     /** Lightweight snapshot of recently seen players, newest first. */
     public List<OfflinePlayer> getRecentPlayers() {
-        List<OfflinePlayer> recent = new ArrayList<>(lastSeenByUuid.values());
-        recent.sort(Comparator.comparingLong(OfflinePlayer::lastSeen).reversed());
-        return List.copyOf(recent);
+        return lastSeenStore.getRecentPlayers();
     }
 
     void recordTrailPoint(String uuid, String dimension, double x, double z) {
@@ -307,36 +295,7 @@ public final class ServerStateSnapshotter {
     }
 
     public void loadLastSeen(Path file) {
-        this.lastSeenFile = file;
-        lastSeenByUuid.clear();
-        if (file == null || !Files.exists(file)) {
-            return;
-        }
-        try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-            JsonElement parsed = JsonParser.parseReader(reader);
-            if (parsed == null || !parsed.isJsonArray()) {
-                return;
-            }
-            for (JsonElement el : parsed.getAsJsonArray()) {
-                if (!el.isJsonObject()) {
-                    continue;
-                }
-                JsonObject obj = el.getAsJsonObject();
-                String uuid = obj.has("uuid") ? obj.get("uuid").getAsString() : "";
-                String name = obj.has("name") ? obj.get("name").getAsString() : "";
-                String dim = obj.has("dimension") ? obj.get("dimension").getAsString() : "minecraft:overworld";
-                if (uuid.isBlank() || name.isBlank()) {
-                    continue;
-                }
-                double x = obj.has("x") ? obj.get("x").getAsDouble() : 0.0;
-                double y = obj.has("y") ? obj.get("y").getAsDouble() : 64.0;
-                double z = obj.has("z") ? obj.get("z").getAsDouble() : 0.0;
-                long ts = obj.has("lastSeen") ? obj.get("lastSeen").getAsLong() : 0L;
-                lastSeenByUuid.put(uuid, new OfflinePlayer(uuid, name, dim, round1(x), round1(y), round1(z), ts));
-            }
-        } catch (Exception ignored) {
-            // Keep empty map on unreadable last-seen file
-        }
+        lastSeenStore.load(file);
     }
 
     public void recordLastSeen(ServerPlayerEntity player) {
@@ -359,63 +318,22 @@ public final class ServerStateSnapshotter {
             return;
         }
         String dim = (dimension == null || dimension.isBlank()) ? "minecraft:overworld" : dimension;
-        lastSeenByUuid.put(uuid, new OfflinePlayer(uuid, name, dim, round1(x), round1(y), round1(z), timestamp));
-        saveLastSeenToDisk();
+        lastSeenStore.record(new OfflinePlayer(uuid, name, dim, round1(x), round1(y), round1(z), timestamp));
     }
 
-    private synchronized void saveLastSeenToDisk() {
-        Path file = this.lastSeenFile;
-        if (file == null) {
-            return;
-        }
-        try {
-            Path parent = file.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-            JsonArray arr = new JsonArray();
-            List<OfflinePlayer> sorted = new ArrayList<>(lastSeenByUuid.values());
-            sorted.sort(Comparator.comparingLong(OfflinePlayer::lastSeen).reversed());
-            int count = 0;
-            for (OfflinePlayer op : sorted) {
-                if (count++ >= MAX_OFFLINE_PLAYERS) {
-                    break;
-                }
-                JsonObject obj = new JsonObject();
-                obj.addProperty("uuid", op.uuid());
-                obj.addProperty("name", op.name());
-                obj.addProperty("dimension", op.dimension());
-                obj.addProperty("x", op.x());
-                obj.addProperty("y", op.y());
-                obj.addProperty("z", op.z());
-                obj.addProperty("lastSeen", op.lastSeen());
-                arr.add(obj);
-            }
-            Path tmp = file.resolveSibling(file.getFileName().toString() + ".tmp");
-            try (Writer writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
-                GSON.toJson(arr, writer);
-            }
-            try {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException ignored) {
-            // Best-effort persistence
-        }
+    JsonObject lastSeenStorageHealth() {
+        return lastSeenStore.health();
+    }
+
+    void stopLastSeen() {
+        lastSeenStore.stop();
     }
 
     JsonArray buildOfflinePlayersJson(Set<String> onlineUuids, PlayerAvatarManager avatarManager) {
         JsonArray arr = new JsonArray();
-        List<OfflinePlayer> list = new ArrayList<>();
-        for (OfflinePlayer op : lastSeenByUuid.values()) {
-            if (onlineUuids == null || !onlineUuids.contains(op.uuid())) {
-                list.add(op);
-            }
-        }
-        list.sort(Comparator.comparingLong(OfflinePlayer::lastSeen).reversed());
         int count = 0;
-        for (OfflinePlayer op : list) {
+        for (OfflinePlayer op : lastSeenStore.getRecentPlayers()) {
+            if (onlineUuids != null && onlineUuids.contains(op.uuid())) continue;
             if (count++ >= MAX_OFFLINE_PLAYERS) {
                 break;
             }

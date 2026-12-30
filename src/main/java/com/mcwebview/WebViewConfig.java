@@ -6,15 +6,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.io.Reader;
-import java.io.Writer;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 
 public final class WebViewConfig {
     private static final Logger LOGGER = LoggerFactory.getLogger(McWebViewMod.MOD_ID);
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final long CONFIG_LIMIT = 1024L * 1024L;
 
     public String host = "0.0.0.0";
     public int port = 8080;
@@ -68,20 +65,26 @@ public final class WebViewConfig {
     public boolean discordRelayToMinecraft = true;
 
     public static WebViewConfig load(Path configPath) {
-        WebViewConfig config = new WebViewConfig();
-        if (Files.exists(configPath)) {
-            try (Reader reader = Files.newBufferedReader(configPath, StandardCharsets.UTF_8)) {
-                WebViewConfig parsed = GSON.fromJson(reader, WebViewConfig.class);
-                if (parsed != null) {
-                    config = parsed;
-                }
-            } catch (Exception e) {
-                LOGGER.error("Failed to read config at {}, using defaults ({})", configPath, e.getClass().getSimpleName());
+        var store = new JsonFileStore("mcwebview-config", CONFIG_LIMIT);
+        try {
+            String text = store.readUtf8(configPath);
+            if (text == null) {
+                var defaults = new WebViewConfig();
+                store.markLoaded();
+                store.saveUtf8(GSON.toJson(defaults));
+                return defaults;
             }
+            WebViewConfig config = GSON.fromJson(text, WebViewConfig.class);
+            if (config == null) throw new IOException("Expected a configuration object");
+            config.sanitize();
+            return config;
+        } catch (IOException | RuntimeException ex) {
+            LOGGER.error("Cannot load mcwebview.json. Using loopback-only defaults until repaired ({})",
+                ex.getClass().getSimpleName());
+            var fallback = new WebViewConfig();
+            fallback.host = "127.0.0.1";
+            return fallback;
         }
-        config.sanitize();
-        config.save(configPath);
-        return config;
     }
 
     public void sanitize() {
@@ -145,15 +148,15 @@ public final class WebViewConfig {
 
     public void save(Path configPath) {
         try {
-            Path parent = configPath.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
+            var store = new JsonFileStore("mcwebview-config", CONFIG_LIMIT);
+            String text = store.readUtf8(configPath);
+            if (text != null && GSON.fromJson(text, WebViewConfig.class) == null) {
+                throw new IOException("Expected a configuration object");
             }
-            try (Writer writer = Files.newBufferedWriter(configPath, StandardCharsets.UTF_8)) {
-                GSON.toJson(this, writer);
-            }
-        } catch (IOException e) {
-            LOGGER.error("Failed to write config at {} ({})", configPath, e.getClass().getSimpleName());
+            store.markLoaded();
+            store.saveUtf8(GSON.toJson(this));
+        } catch (IOException | RuntimeException e) {
+            LOGGER.error("Failed to write mcwebview.json ({})", e.getClass().getSimpleName());
         }
     }
 }

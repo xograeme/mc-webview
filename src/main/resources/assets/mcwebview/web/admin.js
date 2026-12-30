@@ -139,6 +139,7 @@
   }
 
   function showGate(errorMsg) {
+    resetServerChecks();
     state.unlocked = false;
     gateEl.classList.remove("hidden");
     dashboardEl.classList.add("hidden");
@@ -755,22 +756,24 @@
     return null;
   }
 
-  function normalizeStorageHealth(raw) {
-    if (!raw || typeof raw !== "object") return null;
-    const toNullableCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
-    const toLimit = (value, fallback) => toNullableCount(value) || fallback;
-    const normalizeFile = (file, fallbackLimit) => ({
+  const toNullableCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  function normalizeStorageFile(file, fallbackLimit = 0) {
+    return {
       state: STORAGE_STATES.has(file?.state) ? file.state : "unavailable",
       bytes: toNullableCount(file?.bytes),
-      limitBytes: toLimit(file?.limitBytes, fallbackLimit),
+      limitBytes: toNullableCount(file?.limitBytes) || fallbackLimit,
       writable: typeof file?.writable === "boolean" ? file.writable : null,
-    });
+    };
+  }
+
+  function normalizeStorageHealth(raw) {
+    if (!raw || typeof raw !== "object") return null;
     return {
       eventCount: toNullableCount(raw.eventCount),
-      eventLimit: toLimit(raw.eventLimit, COMMUNITY_EVENT_MAX),
+      eventLimit: toNullableCount(raw.eventLimit) || COMMUNITY_EVENT_MAX,
       orphanedGroups: toNullableCount(raw.orphanedGroups),
-      community: normalizeFile(raw.community, STORAGE_LIMIT_DEFAULTS.community),
-      progress: normalizeFile(raw.progress, STORAGE_LIMIT_DEFAULTS.progress),
+      community: normalizeStorageFile(raw.community, STORAGE_LIMIT_DEFAULTS.community),
+      progress: normalizeStorageFile(raw.progress, STORAGE_LIMIT_DEFAULTS.progress),
     };
   }
 
@@ -6541,7 +6544,230 @@
     });
   }
 
+  const serverChecksBadge = el("serverChecksBadge");
+  const serverChecksRunBtn = el("serverChecksRunBtn");
+  const serverChecksBackupBtn = el("serverChecksBackupBtn");
+  const serverChecksStatus = el("serverChecksStatus");
+  const serverChecksBody = el("serverChecksBody");
+  const checksIntro = serverChecksStatus.textContent;
+  const checkFiles = {
+    pins: "Pins", collections: "Collections", portals: "Portal pairs", community: "Community",
+    progress: "Tour progress", experiments: "Experiments", lastSeen: "Last seen", activity: "Activity feed",
+  };
+  const managementHints = new Map([
+    ["disabled", "Optional management discovery is off."],
+    ["invalid_configuration", "Check the server’s management environment variables. Use a local wss URL with an explicit port."],
+    ["unreachable", "Check that the management server is enabled and listening on the configured port."],
+    ["unauthorized", "Authentication failed. Check that the management secrets match."],
+    ["tls_error", "TLS verification failed. Check the certificate name, expiry and Java trust store."],
+    ["unsupported", "No compatible management schema was returned. Check the server version and port."],
+    ["timeout", "Management discovery timed out. Check server load and try again."],
+  ]);
+  let serverChecksRequest = null;
+  let backupInFlight = false;
+
+  function resetServerChecks() {
+    serverChecksRequest?.abort();
+    serverChecksRequest = null;
+    backupInFlight = false;
+    serverChecksBackupBtn.disabled = false;
+    serverChecksBody.replaceChildren();
+    serverChecksBody.classList.add("hidden");
+    setStorageBadge(serverChecksBadge, "Not run");
+    serverChecksRunBtn.disabled = false;
+    serverChecksRunBtn.textContent = "Run checks";
+    serverChecksStatus.textContent = checksIntro;
+  }
+
+  function demoServerChecks() {
+    const limits = [8192, 4096, 512, 1024, 2048, 256, 4096, 1024];
+    const storage = {};
+    Object.keys(checkFiles).forEach((key, index) => {
+      storage[key] = { state: "ready", bytes: 1800 * (index + 1), limitBytes: limits[index] * 1024, writable: true };
+    });
+    storage.portals = { state: "missing", bytes: 0, limitBytes: 524288, writable: true };
+    return {
+      javaVersion: 25, minecraftVersion: "1.21.11", modVersion: "Demo", storage,
+      management: { state: "ready", methods: ["minecraft:players", "minecraft:server/status"],
+        notifications: ["minecraft:notification/players/joined"] },
+    };
+  }
+
+  function makeDoctorElement(tag, className, text) {
+    const node = document.createElement(tag);
+    node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function renderServerChecks(report) {
+    const { management, storage, javaVersion, minecraftVersion, modVersion } = report;
+    if (!management || !storage || !javaVersion || !minecraftVersion || !modVersion) throw new Error();
+    const body = document.createDocumentFragment();
+    let issues = 0;
+    if (management.state === "ready") {
+      const details = makeDoctorElement("details", "server-checks-schema");
+      const { methods, notifications } = management;
+      details.append(makeDoctorElement("summary", "",
+        `Management connected · ${methods.length} methods · ${notifications.length} notifications`));
+      for (const [label, names] of [["Methods", methods], ["Notifications", notifications]]) {
+        if (!names.length) continue;
+        const list = makeDoctorElement("ul", "");
+        list.setAttribute("aria-label", label);
+        list.tabIndex = 0;
+        for (const name of names) list.append(makeDoctorElement("li", "", name));
+        details.append(makeDoctorElement("h3", "storage-file-title", label), list);
+      }
+      body.append(details);
+    } else {
+      if (management.state !== "disabled") issues++;
+      body.append(makeDoctorElement("p", "storage-note", managementHints.get(management.state) || "Management status unavailable."));
+    }
+    const rows = makeDoctorElement("div", "server-checks-files");
+    for (const [key, label] of Object.entries(checkFiles)) {
+      if (key === "activity" && !storage.activity) continue;
+      const file = normalizeStorageFile(storage[key]);
+      const tone = storageStateTone(file);
+      const row = makeDoctorElement("div", "server-checks-row");
+      row.dataset.store = key;
+      const badge = makeDoctorElement("span", "");
+      const readOnly = !file.writable && ["ready", "missing"].includes(file.state);
+      setStorageBadge(badge, readOnly ? "Read-only" : STORAGE_STATE_LABELS[file.state], tone);
+      const usage = file.bytes === null || !file.limitBytes ? "Usage unknown"
+        : `${formatStorageBytes(file.bytes)} bytes of ${formatStorageMiB(file.limitBytes)}`;
+      row.append(makeDoctorElement("strong", "", label), makeDoctorElement("span", "storage-usage", usage), badge);
+      if (tone !== "ok") {
+        issues++;
+        const hint = {
+          unreadable: "Back up the file and check its JSON and read permissions before restarting.",
+          oversized: "Back up the file and restore a smaller valid copy before restarting.",
+          write_failed: "Check disk space and write permissions before retrying.",
+          unavailable: "Check the server log for a storage startup error.",
+        }[file.state] || (readOnly ? "Check write permissions on the file and its folder."
+          : "Close to the file limit. Back up the file and review its contents.");
+        row.append(makeDoctorElement("small", "", hint));
+      }
+      rows.append(row);
+    }
+    body.append(rows);
+    serverChecksBody.replaceChildren(body);
+    serverChecksBody.classList.remove("hidden");
+    setStorageBadge(serverChecksBadge, issues ? "Needs attention" : "All clear", issues ? "warn" : "ok");
+    serverChecksStatus.textContent = `${state.demoMode ? "Simulated · " : ""}Minecraft ${minecraftVersion} · Java ${javaVersion} · MC WebView ${modVersion}`;
+  }
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  serverChecksBackupBtn.addEventListener("click", async () => {
+    if (!state.unlocked || backupInFlight) return;
+    const session = state.session;
+    backupInFlight = true;
+    serverChecksBackupBtn.disabled = true;
+    try {
+      if (state.demoMode) {
+        const manifest = {
+          formatVersion: 1,
+          simulated: true,
+          redacted: true,
+          excluded: ["config/mcwebview.json", "adminToken", "webhooks", "botTokens", "hostPaths"],
+          files: [
+            { name: "manifest.json", status: "included" },
+            { name: "mcwebview-pins.json", status: "included" },
+            { name: "mcwebview-collections.json", status: "included" },
+            { name: "mcwebview-portal-pairs.json", status: "missing" },
+            { name: "mcwebview-community.json", status: "included" },
+            { name: "mcwebview-tour-progress.json", status: "included" },
+            { name: "mcwebview-experiments.json", status: "included" },
+            { name: "mcwebview-lastseen.json", status: "included" },
+            { name: "mcwebview-activity.jsonl", status: "included" },
+          ],
+        };
+        downloadBlob(new Blob([JSON.stringify(manifest, null, 2) + "\n"], { type: "application/json" }),
+          "mc-webview-atlas-backup-demo.json");
+        if (session !== state.session) return;
+        serverChecksStatus.textContent = "Simulated backup downloaded — Demo Preview makes no server requests.";
+        return;
+      }
+      const response = await adminFetch("/api/admin/backup");
+      if (session !== state.session) return;
+      if (response.status === 401 || response.status === 503) {
+        const body = await response.json().catch(() => ({}));
+        if (session !== state.session) return;
+        showGate(body.error || (response.status === 401
+          ? "Invalid or missing X-Admin-Token."
+          : "Set adminToken in config/mcwebview.json to enable /admin."));
+        return;
+      }
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || `Could not download backup (HTTP ${response.status}).`);
+      }
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const match = disposition.match(/filename="([^"]+)"/i);
+      const filename = match && /^[A-Za-z0-9._-]+$/.test(match[1]) ? match[1] : "mc-webview-atlas-backup.zip";
+      const blob = await response.blob();
+      if (session !== state.session) return;
+      downloadBlob(blob, filename);
+      serverChecksStatus.textContent = "Redacted backup archive downloaded (config tokens and webhooks excluded).";
+    } catch (error) {
+      if (session !== state.session) return;
+      serverChecksStatus.textContent = error?.message || "Could not download the backup. Try again.";
+    } finally {
+      if (session === state.session) {
+        backupInFlight = false;
+        serverChecksBackupBtn.disabled = false;
+      }
+    }
+  });
+
+  serverChecksRunBtn.addEventListener("click", async () => {
+    if (!state.unlocked || serverChecksRequest) return;
+    resetServerChecks();
+    const session = state.session;
+    const controller = new AbortController();
+    serverChecksRequest = controller;
+    const timer = setTimeout(() => controller.abort(), 8000);
+    serverChecksRunBtn.disabled = true;
+    serverChecksStatus.textContent = "Checking server…";
+    setStorageBadge(serverChecksBadge, "Running");
+    try {
+      let report;
+      if (state.demoMode) report = demoServerChecks();
+      else {
+        const response = await adminFetch("/api/admin/doctor", { signal: controller.signal });
+        if (session !== state.session || serverChecksRequest !== controller) return;
+        if (response.status === 401 || response.status === 503) return showGate("Unlock Server Ops to run checks.");
+        if (!response.ok) throw new Error();
+        report = await response.json();
+      }
+      if (session !== state.session || serverChecksRequest !== controller) return;
+      renderServerChecks(report);
+      serverChecksRunBtn.textContent = "Run again";
+    } catch {
+      if (session !== state.session || serverChecksRequest !== controller) return;
+      setStorageBadge(serverChecksBadge, "Failed", "bad");
+      serverChecksStatus.textContent = controller.signal.aborted ? "Checks timed out. Try again." : "Could not read server checks. Try again.";
+      serverChecksRunBtn.textContent = "Retry";
+    } finally {
+      clearTimeout(timer);
+      if (serverChecksRequest === controller) {
+        serverChecksRequest = null;
+        serverChecksRunBtn.disabled = false;
+      }
+    }
+  });
+
   function resetSession() {
+    resetServerChecks();
     portalAdminRequest?.abort();
     portalAdminRequest = null;
     portalAdminSignature = "";

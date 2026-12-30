@@ -7,18 +7,90 @@ import net.minecraft.registry.RegistryKeys;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.Identifier;
+import net.minecraft.util.WorldSavePath;
 
 import java.io.IOException;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 import com.mcwebview.HttpRouter.Request;
 import com.mcwebview.HttpRouter.Response;
 
 final class AdminOpsRoutes {
     private final HttpRouter router;
+    private final AtomicBoolean checking = new AtomicBoolean();
+    private final AtomicBoolean backupRunning = new AtomicBoolean();
+    private final Supplier<ManagementDiscovery.Result> discovery;
 
-    AdminOpsRoutes(HttpRouter router) {
+    AdminOpsRoutes(HttpRouter router, Supplier<ManagementDiscovery.Result> discovery) {
         this.router = router;
+        this.discovery = discovery;
+    }
+
+    Response handleDoctor(Request req) {
+        if ("OPTIONS".equals(req.method())) return router.withPin(router.noContent());
+        Response denied = router.requireAdmin(req);
+        if (denied != null) return denied;
+        if (!"GET".equals(req.method())) return router.withPin(router.jsonError(405, "Method Not Allowed"));
+        if (!checking.compareAndSet(false, true)) {
+            return router.withPin(router.jsonError(429, "A server check is already running"));
+        }
+        try {
+            var server = router.minecraftServer();
+            var report = new JsonObject();
+            report.addProperty("javaVersion", Runtime.version().feature());
+            report.addProperty("minecraftVersion", server == null ? "unknown" : server.getVersion());
+            report.addProperty("modVersion", ModUserAgent.version());
+            JsonObject storage = router.pinStore() == null ? new JsonObject() : router.pinStore().storageHealth();
+            router.community().storageHealth().entrySet().forEach(e -> storage.add(e.getKey(), e.getValue()));
+            storage.add("experiments", router.ops().experimentStorageHealth());
+            if (router.snapshotter() != null) storage.add("lastSeen", router.snapshotter().lastSeenStorageHealth());
+            if (router.activityTracker() != null) storage.add("activity", router.activityTracker().storageHealth());
+            report.add("storage", storage);
+            report.add("management", HttpRouter.GSON.toJsonTree(discovery.get()));
+            return router.withPin(router.json(200, HttpRouter.GSON.toJson(report)));
+        } finally {
+            checking.set(false);
+        }
+    }
+
+    Response handleBackup(Request req) {
+        if ("OPTIONS".equals(req.method())) return router.withPin(router.noContent());
+        Response denied = router.requireAdmin(req);
+        if (denied != null) return denied;
+        if (!"GET".equals(req.method())) return router.withPin(router.jsonError(405, "Method Not Allowed"));
+        Path worldRoot = null;
+        var server = router.minecraftServer();
+        if (server != null) worldRoot = server.getSavePath(WorldSavePath.ROOT);
+        if (worldRoot == null && router.pinStore() != null) worldRoot = router.pinStore().storageDirectory();
+        if (worldRoot == null) {
+            return router.withPin(router.jsonError(503, "World storage is not ready"));
+        }
+        if (!backupRunning.compareAndSet(false, true)) {
+            return router.withPin(router.jsonError(429, "A backup is already running"));
+        }
+        try {
+            WorldAtlasBackup.Bundle bundle = WorldAtlasBackup.create(
+                worldRoot,
+                router.ops().experimentFile(),
+                ModUserAgent.version(),
+                System.currentTimeMillis()
+            );
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Content-Type", "application/zip");
+            headers.put("Content-Disposition", "attachment; filename=\"" + bundle.filename() + "\"");
+            headers.put("Cache-Control", "no-store");
+            headers.put("X-Content-Type-Options", "nosniff");
+            return router.withPin(new Response(200, headers, bundle.zipBytes()));
+        } catch (IOException ex) {
+            return router.withPin(router.jsonError(500, "Could not build backup archive"));
+        } finally {
+            backupRunning.set(false);
+        }
     }
 
     Response handleTuning(Request req) {

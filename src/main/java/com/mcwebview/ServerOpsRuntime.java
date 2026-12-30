@@ -19,7 +19,9 @@ final class ServerOpsRuntime implements AutoCloseable {
     private final AlertSink alerts;
     private final RenderBudgetSink budget;
     private volatile OpsExperiments experiments;
+    private JsonObject experimentFailure = OpsExperiments.newStore().healthJson();
     private volatile ExtendedHistory history;
+    private volatile Path experimentFile;
     private WebViewConfig activeConfig = new WebViewConfig();
     private boolean serverRunning;
 
@@ -39,11 +41,14 @@ final class ServerOpsRuntime implements AutoCloseable {
 
     synchronized void start(WebViewConfig config, Path file) {
         activeConfig = config;
+        experimentFile = file;
         loadTuning(file, config);
         history = new ExtendedHistory(file.resolveSibling("mcwebview-history-v1.bin"));
+        var experimentStore = OpsExperiments.newStore();
         try {
-            experiments = new OpsExperiments(file);
+            experiments = new OpsExperiments(file, experimentStore);
         } catch (IOException ex) {
+            experimentFailure = experimentStore.healthJson();
             LoggerFactory.getLogger(ServerOpsRuntime.class).warn("Experiment settings unavailable until reload");
             experiments = null;
         }
@@ -57,6 +62,12 @@ final class ServerOpsRuntime implements AutoCloseable {
         tuning = null;
         history = null;
         experiments = null;
+        experimentFile = null;
+        experimentFailure = OpsExperiments.newStore().healthJson();
+    }
+
+    synchronized JsonObject experimentStorageHealth() {
+        return experiments == null ? experimentFailure.deepCopy() : experiments.storageHealth();
     }
 
     void recordPlayerJoin(UUID uuid, Object connection, String dimension) {
@@ -128,6 +139,7 @@ final class ServerOpsRuntime implements AutoCloseable {
 
     ExtendedHistory history() { return history; }
     OpsExperiments experiments() { return experiments; }
+    Path experimentFile() { return experimentFile; }
 
     synchronized JsonObject metrics(String dim) {
         JsonObject payload = opsTracker != null

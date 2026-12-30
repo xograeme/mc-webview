@@ -368,6 +368,15 @@ public final class CommunityHub {
         return summary;
     }
 
+    JsonObject storageHealth() {
+        JsonObject result = new JsonObject();
+        synchronized (lock) {
+            result.add("community", store.healthJson());
+        }
+        result.add("progress", tourProgress.storageHealth());
+        return result;
+    }
+
     private static boolean isExpiredAnnouncement(Announcement a, long now) {
         return a.publishedAt() > 0 && a.expiresAt() > 0 && a.expiresAt() <= now;
     }
@@ -1035,6 +1044,42 @@ public final class CommunityHub {
         return tourProgress.status(eventId, playerUuid);
     }
 
+    /**
+     * Single spoiler-free checklist projection for one player and one event.
+     * Reads the volatile community snapshot, then tour progress and pin data
+     * without nesting locks across the stores.
+     */
+    public TourChecklist.Projection playerChecklist(String eventId, String playerUuid) {
+        MapEvent event = findEventById(eventId);
+        if (event == null) {
+            return null;
+        }
+        TourProgressStore.PlayerProgress progress = tourProgress.progressFor(event.id(), playerUuid);
+        Map<String, PinInfo> pinIndex = indexPins(catalog.pins());
+        return TourChecklist.build(event, progress, pinIndex);
+    }
+
+    /** Projections for active events where the player is enrolled, in active-event order. */
+    public List<TourChecklist.Projection> activeChecklistsForPlayer(String playerUuid) {
+        if (playerUuid == null || playerUuid.isBlank()) {
+            return List.of();
+        }
+        List<MapEvent> active = getActiveEvents();
+        if (active.isEmpty()) {
+            return List.of();
+        }
+        Map<String, PinInfo> pinIndex = indexPins(catalog.pins());
+        List<TourChecklist.Projection> result = new ArrayList<>();
+        for (MapEvent event : active) {
+            TourProgressStore.PlayerProgress progress = tourProgress.progressFor(event.id(), playerUuid);
+            if (progress == null) {
+                continue;
+            }
+            result.add(TourChecklist.build(event, progress, pinIndex));
+        }
+        return List.copyOf(result);
+    }
+
     public boolean setRecapConsent(String eventId, String playerUuid, boolean consent) {
         return tourProgress.setRecapConsent(eventId, playerUuid, consent);
     }
@@ -1548,8 +1593,7 @@ public final class CommunityHub {
         JsonObject obj = eventFields(event);
         obj.addProperty("status", statusOf(event, now));
         List<String> routeIds = event.routePinIds() == null ? List.of() : event.routePinIds();
-        List<String> eventClues = event.clues() == null ? List.of() : event.clues();
-        String firstClue = firstClue(eventClues);
+        String firstClue = TourChecklist.firstClue(event);
 
         // Spoiler-free public payload: hide all checkpoint IDs and future clues.
         obj.add("routePinIds", new JsonArray());
@@ -1558,24 +1602,14 @@ public final class CommunityHub {
         obj.addProperty("stageCount", routeIds.size());
         obj.addProperty("firstClue", firstClue);
         JsonArray publicClues = new JsonArray();
-        if (!event.sequentialClues()) {
-            for (String clue : eventClues) {
-                publicClues.add(clue == null ? "" : clue);
-            }
+        for (String clue : TourChecklist.publicVisibleClues(event)) {
+            publicClues.add(clue);
         }
         obj.add("clues", publicClues);
         obj.add("destination", huntDestination(event, pinIndex));
         obj.addProperty("enrolledCount", counts[0]);
         obj.addProperty("completedCount", counts[1]);
         return obj;
-    }
-
-    private static String firstClue(List<String> clues) {
-        if (clues == null || clues.isEmpty()) {
-            return "";
-        }
-        String clue = clues.get(0);
-        return clue == null ? "" : clue;
     }
 
     private static JsonObject huntDestination(MapEvent event, Map<String, PinInfo> pinIndex) {
@@ -1588,13 +1622,12 @@ public final class CommunityHub {
                 missingStops++;
             }
         }
-        List<String> eventClues = event.clues() == null ? List.of() : event.clues();
         JsonObject dest = new JsonObject();
         dest.addProperty("type", "hunt");
         dest.addProperty("available", missingStops < stopCount);
         dest.addProperty("stageCount", stopCount);
         dest.addProperty("sequentialClues", event.sequentialClues());
-        dest.addProperty("firstClue", firstClue(eventClues));
+        dest.addProperty("firstClue", TourChecklist.firstClue(event));
         return dest;
     }
 

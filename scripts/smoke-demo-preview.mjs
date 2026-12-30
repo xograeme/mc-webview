@@ -682,6 +682,29 @@ async function main() {
     });
 
     await runPageScenario(cdp, {
+      label: "On-demand server checks and management capabilities",
+      url: origin + "/admin?demo=1",
+      apiRequests,
+      checkFn: async (client, sid) => {
+        const read = expression => evaluateJson(client, sid, expression);
+        await waitFor(() => read('document.getElementById("serverChecksRunBtn")?.offsetWidth > 0'), "Server checks ready");
+        if (await read('document.querySelector("#serverChecksBody [data-store]") !== null')) throw new Error("Checks ran before click");
+        for (let n = 0; n < 2; n++) {
+          await read('document.getElementById("serverChecksRunBtn").click()');
+          await waitFor(() => read('document.querySelectorAll("#serverChecksBody [data-store]").length === 8'), "Eight store statuses");
+          await read('document.querySelector("#serverChecksBody summary").click()');
+          await waitFor(() => read('document.querySelector("#serverChecksBody li")?.offsetWidth > 0'), "Management methods visible");
+          if (!await read('document.getElementById("serverChecksStatus").textContent.includes("Simulated")')) throw new Error("Missing demo label");
+        }
+        await waitFor(() => read('document.getElementById("serverChecksBackupBtn")?.offsetWidth > 0 && !document.getElementById("serverChecksBackupBtn").disabled'), "Backup button ready");
+        await read('document.getElementById("serverChecksBackupBtn").click()');
+        await waitFor(() => read('document.getElementById("serverChecksStatus").textContent.includes("Simulated backup downloaded")'), "Backup status updated");
+        if (!await read('document.getElementById("serverChecksStatus").textContent.includes("no server requests")')) throw new Error("Missing backup no-request copy");
+        await waitFor(() => read('!document.getElementById("serverChecksBackupBtn").disabled'), "Backup button re-enabled");
+      },
+    });
+
+    await runPageScenario(cdp, {
       label: "Server Ops tuning validation and local audit",
       url: origin + "/admin?demo=1",
       apiRequests,

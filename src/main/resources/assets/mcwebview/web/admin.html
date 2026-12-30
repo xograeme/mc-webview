@@ -20,7 +20,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.4.2</span>
+          <span class="version-badge">v2.4.3</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -170,6 +170,20 @@
       </section>
 
       <section data-views="overview">
+        <article id="serverChecksCard" class="ops-card server-checks-card" aria-labelledby="serverChecksHeading">
+          <div class="ops-card-head server-checks-head">
+            <div class="server-checks-title-group">
+              <h2 id="serverChecksHeading" class="ops-card-title">Server checks</h2>
+              <span id="serverChecksBadge" class="version-badge server-checks-badge">Not run</span>
+            </div>
+            <div class="server-checks-actions">
+              <button id="serverChecksRunBtn" class="action-btn primary server-checks-run" type="button">Run checks</button>
+              <button id="serverChecksBackupBtn" class="action-btn server-checks-backup" type="button">Download backup</button>
+            </div>
+          </div>
+          <p id="serverChecksStatus" class="storage-summary" role="status" aria-live="polite">Check server versions, management connectivity and eight data files, then download a redacted backup.</p>
+          <div id="serverChecksBody" class="server-checks-body hidden"></div>
+        </article>
         <article id="diagnosticPanel" class="ops-card hidden">
           <div class="ops-card-head"><h2 class="ops-card-title">Diagnostic export</h2></div>
           <p>Choose sections, review the JSON, then save a copy to your device.</p>

@@ -118,9 +118,14 @@ final class HttpRouter {
     private volatile WebViewConfig activeConfig;
     private final ServerOpsRuntime ops;
     private volatile MinecraftServer minecraftServer;
+    private volatile ActivityTracker activityTracker;
 
 
     HttpRouter(WebViewHttpServer.Dependencies deps) {
+        this(deps, ManagementDiscovery::run);
+    }
+
+    HttpRouter(WebViewHttpServer.Dependencies deps, java.util.function.Supplier<ManagementDiscovery.Result> discovery) {
         this.snapshotter = deps.snapshotter();
         this.tileManager = deps.tileManager();
         this.pinStore = deps.pinStore();
@@ -134,7 +139,7 @@ final class HttpRouter {
         loadStaticAssets();
         this.communityRoutes = new CommunityRoutes(this);
         this.pinRoutes = new PinRoutes(this);
-        this.adminOpsRoutes = new AdminOpsRoutes(this);
+        this.adminOpsRoutes = new AdminOpsRoutes(this, discovery);
     }
 
     void setConfig(WebViewConfig config) {
@@ -149,6 +154,14 @@ final class HttpRouter {
     }
 
     ServerOpsRuntime ops() { return ops; }
+
+    void setActivityTracker(ActivityTracker tracker) {
+        this.activityTracker = tracker;
+    }
+
+    ActivityTracker activityTracker() {
+        return activityTracker;
+    }
 
     WebViewConfig config() {
         return activeConfig;
@@ -227,6 +240,8 @@ final class HttpRouter {
         if (matchesPath(path, "/api/admin/portal-pairs")) {
             return pinRoutes.handlePortalPairs(req);
         }
+        if (matchesPath(path, "/api/admin/doctor")) return adminOpsRoutes.handleDoctor(req);
+        if (matchesPath(path, "/api/admin/backup")) return adminOpsRoutes.handleBackup(req);
         if (matchesPath(path, "/api/admin/tuning")) return adminOpsRoutes.handleTuning(req);
         if (matchesPath(path, "/api/admin/metrics")) {
             return adminOpsRoutes.handleMetrics(req);

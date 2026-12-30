@@ -128,6 +128,22 @@ public final class PinStore {
         }
     }
 
+    JsonObject storageHealth() {
+        JsonObject result = new JsonObject();
+        synchronized (lock) {
+            result.add("pins", store.healthJson());
+        }
+        result.add("collections", collections.storageHealth());
+        result.add("portals", portalPairs.storageHealth());
+        return result;
+    }
+
+    Path storageDirectory() {
+        synchronized (lock) {
+            return store.file() == null ? null : store.file().getParent();
+        }
+    }
+
     public int size() {
         synchronized (lock) {
             return pinsById.size();

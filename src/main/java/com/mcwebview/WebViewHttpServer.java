@@ -59,6 +59,10 @@ public final class WebViewHttpServer {
 
     ServerOpsRuntime ops() { return router.ops(); }
 
+    void setActivityTracker(ActivityTracker tracker) {
+        router.setActivityTracker(tracker);
+    }
+
     public void setMinecraftServer(MinecraftServer minecraftServer) {
         router.setMinecraftServer(minecraftServer);
     }

@@ -35,7 +35,7 @@ Use `theme=dark`, `theme=daylight`, `theme=high-contrast`, `theme=holiday` or `t
 
 ## Configuration
 
-The server creates `config/mcwebview.json` on first launch. Edit the settings you need and run `/webview reload` as an operator. Keep tokens and webhook URLs out of shared configuration examples.
+The server creates `config/mcwebview.json` on first launch. Edit the settings you need and run `/webview reload` as an operator. Keep tokens and webhook URLs out of shared configuration examples. Reloading leaves the existing file untouched, including its formatting and any unknown keys. If the file is unreadable, invalid or larger than 1 MiB, the dashboard falls back to loopback with admin access disabled. Repair the file and reload.
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
@@ -234,6 +234,36 @@ Enable **Player session timeline** in **/admin → Experiments**, then choose an
 
 The experiment is off by default. It holds up to 120 samples from the last ten minutes and 32 dimension changes per tracked connection, with a cap of 512 live sessions. A join observed during tracking shows the connection time. Players already online when tracking starts show the first observation time. Disconnecting, disabling the experiment or reloading clears the relevant records. The public map does not receive session data.
 
+### Server checks
+
+Open **Server Ops → Overview → Server checks** and select **Run checks**. The report shows the running Minecraft, Java and MC WebView versions, plus the latest status recorded when each data file was opened or saved. Checks run on demand. Demo Preview uses local examples.
+
+| File | Location | Limit |
+| --- | --- | --- |
+| `mcwebview-pins.json` | World | 8 MiB |
+| `mcwebview-collections.json` | World | 4 MiB |
+| `mcwebview-portal-pairs.json` | World | 512 KiB |
+| `mcwebview-community.json` | World | 1 MiB |
+| `mcwebview-tour-progress.json` | World | 2 MiB |
+| `mcwebview-experiments.json` | Config | 256 KiB |
+| `mcwebview-lastseen.json` | World | 4 MiB |
+| `mcwebview-activity.jsonl` | World | 1 MiB |
+
+Select **Download backup** in **Server checks** to save a redacted World Atlas ZIP (`manifest.json` plus the allowlisted world and experiment data files; `config/mcwebview.json`, tokens, webhooks and host paths are excluded). **Not created** is normal before the first save. For an unreadable or oversized file, stop the server, preserve the original and restore a known-good copy. For a read-only file or failed save, check permissions on both the file and its parent folder, then check free space. Restart after repairs and run the checks again. The last-seen writer groups updates for up to half a second and flushes the 50 most recent records on clean shutdown.
+
+#### Optional management discovery
+
+The map and Server Ops work with discovery off. On a dedicated server already running the [Minecraft Server Management Protocol](https://feedback.minecraft.net/hc/en-us/articles/39966147272589-Minecraft-Java-Edition-1-21-9-The-Copper-Age), you can inspect the available methods and notification types. Keep management bound to loopback, enable TLS and use a certificate trusted by the server JVM for the configured host.
+
+Set these two environment variables for the server process and restart it.
+
+| Variable | Value |
+| --- | --- |
+| `MCWEBVIEW_MANAGEMENT_URL` | A `wss` URL with an explicit port, such as `wss://localhost:25585`. Use the actual management port. Only `localhost`, `127.0.0.1` and `[::1]` are accepted. |
+| `MCWEBVIEW_MANAGEMENT_SECRET` | The matching 40-character alphanumeric management secret, supplied privately to the process. Keep it out of links, the browser, project files and shared logs. |
+
+Each check opens a short-lived connection and sends only `rpc.discover`. Expand **Management connected** to inspect the returned names. No console commands or subscriptions are sent. If authentication fails, verify that the secrets match. For TLS errors, check the certificate name, expiry and JVM trust store. Leave the URL unset to disable discovery.
+
 ### Diagnostic export
 
 Enable **Diagnostic export** under **/admin → Experiments**, then open **Overview**. Choose server metrics, incident summaries, or experiment states and select **Preview report**. **Download JSON** saves the exact preview to your device. Incident summaries are available when Incident capture is enabled. Server metrics use the existing ten-minute sample window.
@@ -264,6 +294,10 @@ Requests to `/api/admin/*` require the configured `X-Admin-Token` header. A blan
 - `GET /api/admin/tour-progress?eventId=<id>` returns participant checklists for an event.
 
 ### Administration endpoints
+
+- `GET /api/admin/doctor` requires admin authentication. Returns runtime versions, redacted storage metadata and optional management discovery results. An overlapping check returns HTTP 429. The response excludes file contents, host paths, management URLs and credentials.
+- `GET /api/admin/backup` requires admin authentication. Returns a redacted World Atlas ZIP archive (`application/zip`, `Cache-Control: no-store`) containing `manifest.json` and the allowlisted world/experiment files, strictly excluding `config/mcwebview.json`, tokens, webhooks and host paths.
+- In-game tour commands also include `/tour hint [event]` (spoiler-free next stop or active hunt clue) and `/tour compass [on|actionbar|bossbar|off]` (live ActionBar or optional BossBar guidance).
 
 - `GET /api/admin/access` lists player access settings. Use `POST` to manage the whitelist and bans.
 - `GET /api/admin/portal-pairs` lists pairs and eligible portal waypoints. `POST` pairs `{overworldId, netherId}`, and `DELETE ?id=<id>` removes the pair.

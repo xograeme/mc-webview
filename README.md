@@ -45,6 +45,7 @@ Set a private `adminToken` in `config/mcwebview.json`, run `/webview reload` and
 
 | Task | Where to go |
 | --- | --- |
+| [Check server versions, storage and management connectivity](docs/reference.md#server-checks) | **Overview → Server checks** |
 | Investigate lag or inspect loaded chunks | **Performance** |
 | Inspect players and manage server access | **Players** |
 | Start, pause or reset a terrain render | **Rendering** |

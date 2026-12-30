@@ -187,6 +187,10 @@ final class TourProgressStore {
         }
     }
 
+    public PlayerProgress progressFor(String eventId, String playerUuid) {
+        return status(eventId, playerUuid);
+    }
+
     public boolean setRecapConsent(String eventId, String playerUuid, boolean consent) {
         String cleanEventId = validateEventId(eventId);
         String cleanUuid = validatePlayerUuid(playerUuid);
@@ -328,7 +332,7 @@ final class TourProgressStore {
                         continue;
                     }
                     boolean playerChanged = false;
-                    if (isSequentialHunt(event)) {
+                    if (TourChecklist.isSequentialHunt(event)) {
                         int nextIndex = nextUncheckedStageIndex(record, stops);
                         if (nextIndex < 0) {
                             continue;
@@ -355,11 +359,16 @@ final class TourProgressStore {
                             record.completedAt = now;
                             msgs.add("Tour completed: " + event.title());
                         } else {
-                            int nextActive = nextUncheckedStageIndex(record, stops);
-                            if (nextActive >= 0) {
-                                String clue = clueAt(event, nextActive);
-                                if (!clue.isEmpty()) {
-                                    msgs.add("Stage " + (nextActive + 1) + " clue: " + clue);
+                            TourChecklist.Projection projection = TourChecklist.build(
+                                event,
+                                snapshot(event.id(), record),
+                                pinIndex
+                            );
+                            TourChecklist.Stage active = projection.activeStage();
+                            if (active != null) {
+                                String clue = active.clue();
+                                if (clue != null && !clue.isEmpty()) {
+                                    msgs.add("Stage " + active.number() + " clue: " + clue);
                                 }
                             }
                         }
@@ -482,6 +491,12 @@ final class TourProgressStore {
         Map<String, PlayerRecord> safe = group == null ? Map.of() : group;
         Map<String, Map<String, PlayerRecord>> oneEntryMap = Map.of(eventId, safe);
         return GSON.toJson(toStorageJson(oneEntryMap)).getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    JsonObject storageHealth() {
+        synchronized (lock) {
+            return store.healthJson();
+        }
     }
 
     void addStorageHealth(JsonObject summary, List<CommunityHub.MapEvent> knownEvents) {
@@ -833,10 +848,6 @@ final class TourProgressStore {
         return !stops.isEmpty() && countValidCheckIns(record, stops) == stops.size();
     }
 
-    private static boolean isSequentialHunt(CommunityHub.MapEvent event) {
-        return event != null && event.huntMode() && event.sequentialClues();
-    }
-
     private static int nextUncheckedStageIndex(PlayerRecord record, List<Stop> stops) {
         for (int i = 0; i < stops.size(); i++) {
             if (!record.checkIns.containsKey(stops.get(i).pin().id())) {
@@ -844,14 +855,6 @@ final class TourProgressStore {
             }
         }
         return -1;
-    }
-
-    private static String clueAt(CommunityHub.MapEvent event, int index) {
-        if (event == null || event.clues() == null || index < 0 || index >= event.clues().size()) {
-            return "";
-        }
-        String clue = event.clues().get(index);
-        return clue == null ? "" : clue;
     }
 
     private static int countValidCheckIns(PlayerRecord record, List<Stop> stops) {

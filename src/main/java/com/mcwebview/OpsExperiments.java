@@ -1,6 +1,7 @@
 package com.mcwebview;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -21,10 +22,19 @@ final class OpsExperiments {
     record Change(long ts, String id, boolean enabled) {}
     record Snapshot(Set<String> enabled, List<Change> changes, long revision) {}
 
-    private final JsonFileStore store = new JsonFileStore("mcwebview-experiments", MAX_FILE_BYTES);
+    private final JsonFileStore store;
     private volatile Snapshot current = new Snapshot(Set.of(), List.of(), 0);
 
     OpsExperiments(Path file) throws IOException {
+        this(file, newStore());
+    }
+
+    static JsonFileStore newStore() {
+        return new JsonFileStore("mcwebview-experiments", MAX_FILE_BYTES);
+    }
+
+    OpsExperiments(Path file, JsonFileStore store) throws IOException {
+        this.store = store;
         String text = store.readUtf8(file);
         if (text != null) {
             try {
@@ -42,6 +52,10 @@ final class OpsExperiments {
 
     Snapshot snapshot() {
         return current;
+    }
+
+    synchronized JsonObject storageHealth() {
+        return store.healthJson();
     }
 
     static List<String> registeredIds() {
