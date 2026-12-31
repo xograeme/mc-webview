@@ -72,6 +72,7 @@ final class PinRoutes {
                             : null;
                         router.discordBridge().sendPinCreated(created, creatorUuid);
                     }
+                    notifyStreams();
                     return router.withPin(router.json(201, HttpRouter.GSON.toJson(PinStore.toJsonObject(created))));
                 } catch (PinStore.PinLimitReachedException e) {
                     return router.withPin(router.jsonError(409, e.getMessage()));
@@ -109,6 +110,7 @@ final class PinRoutes {
                     PinStore.Pin updated = pinStore.updatePin(
                         id, name, category, dimension, x, y, z, note, color, locked, radius, admin
                     );
+                    notifyStreams();
                     return router.withPin(router.json(200, HttpRouter.GSON.toJson(PinStore.toJsonObject(updated))));
                 } catch (PinStore.PinNotFoundException e) {
                     return router.withPin(router.jsonError(404, e.getMessage()));
@@ -133,6 +135,7 @@ final class PinRoutes {
                     JsonObject result = new JsonObject();
                     result.addProperty("deleted", true);
                     result.addProperty("id", deleted.id());
+                    notifyStreams();
                     return router.withPin(router.json(200, HttpRouter.GSON.toJson(result)));
                 } catch (PinStore.PinNotFoundException e) {
                     return router.withPin(router.jsonError(404, e.getMessage()));
@@ -175,6 +178,7 @@ final class PinRoutes {
         try {
             if ("DELETE".equals(method)) {
                 if (pinStore.collections.delete(id)) {
+                    notifyStreams();
                     return router.withPin(router.json(200, "{\"deleted\":true}"));
                 }
                 return router.withPin(router.jsonError(404, "Collection not found"));
@@ -204,6 +208,7 @@ final class PinRoutes {
             if (saved == null) {
                 return router.withPin(router.jsonError(404, "Collection not found"));
             }
+            notifyStreams();
             return router.withPin(router.json("POST".equals(method) ? 201 : 200, HttpRouter.GSON.toJson(saved)));
         } catch (IllegalArgumentException ex) {
             return router.withPin(router.jsonError(400, ex.getMessage()));
@@ -249,6 +254,7 @@ final class PinRoutes {
                         HttpRouter.getOptionalString(body, "overworldId"),
                         HttpRouter.getOptionalString(body, "netherId")
                     );
+                    notifyStreams();
                     return router.withPin(router.json(201, HttpRouter.GSON.toJson(pair)));
                 }
                 case "DELETE": {
@@ -259,6 +265,7 @@ final class PinRoutes {
                     if (!pinStore.portalPairs.remove(id)) {
                         return router.withPin(router.jsonError(404, "Portal pair not found"));
                     }
+                    notifyStreams();
                     return router.withPin(router.json(200, "{\"deleted\":true}"));
                 }
                 default:
@@ -269,5 +276,10 @@ final class PinRoutes {
         } catch (java.io.IOException ex) {
             return router.withPin(router.jsonError(500, "Could not write portal pairs"));
         }
+    }
+
+    private void notifyStreams() {
+        router.sseHub().notifyPublicChanged();
+        router.sseHub().notifyAdminChanged();
     }
 }

@@ -35,6 +35,12 @@ const STATIC_ROUTES = new Map([
   ["/admin.js", { file: "admin.js", type: "application/javascript; charset=utf-8" }],
   ["/shared/atlas-domain.js", { file: "shared/atlas-domain.js", type: "application/javascript; charset=utf-8" }],
   ["/web/shared/atlas-domain.js", { file: "shared/atlas-domain.js", type: "application/javascript; charset=utf-8" }],
+  ["/shared/data-source.js", { file: "shared/data-source.js", type: "application/javascript; charset=utf-8" }],
+  ["/web/shared/data-source.js", { file: "shared/data-source.js", type: "application/javascript; charset=utf-8" }],
+  ["/shared/demo-adapter.js", { file: "shared/demo-adapter.js", type: "application/javascript; charset=utf-8" }],
+  ["/web/shared/demo-adapter.js", { file: "shared/demo-adapter.js", type: "application/javascript; charset=utf-8" }],
+  ["/shared/demo-admin-adapter.js", { file: "shared/demo-admin-adapter.js", type: "application/javascript; charset=utf-8" }],
+  ["/web/shared/demo-admin-adapter.js", { file: "shared/demo-admin-adapter.js", type: "application/javascript; charset=utf-8" }],
 ]);
 
 function findExecutableOnPath(names) {

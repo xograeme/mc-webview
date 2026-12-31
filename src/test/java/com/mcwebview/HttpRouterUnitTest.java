@@ -94,7 +94,8 @@ class HttpRouterUnitTest {
             "/api/admin/portal-pairs",
             "/api/admin/tour-progress",
             "/api/admin/metrics",
-            "/api/admin/access"
+            "/api/admin/access",
+            "/api/admin/stream"
         )) {
             HttpRouter.Response missing = router.handle(req("GET", path, Map.of(), null));
             assertTrue(missing.status() == 401 || missing.status() == 403,
@@ -230,6 +231,37 @@ class HttpRouterUnitTest {
         assertNull(headNotMod.headers().get("Content-Type"));
 
         assertEquals(405, router.handle(req("POST", "/web/shared/atlas-domain.js", Map.of(), null)).status());
+    }
+
+    @Test
+    void allowlistsSharedDataSourceAndDemoAdapterRoutes() {
+        for (String path : List.of(
+            "/shared/data-source.js",
+            "/web/shared/data-source.js",
+            "/shared/demo-adapter.js",
+            "/web/shared/demo-adapter.js",
+            "/shared/demo-admin-adapter.js",
+            "/web/shared/demo-admin-adapter.js"
+        )) {
+            HttpRouter.Response res = router.handle(req("GET", path, Map.of(), null));
+            assertNotEquals(404, res.status(), "Expected allowlisted static route: " + path);
+            assertTrue(res.status() == 200 || res.status() == 500,
+                "Unexpected status " + res.status() + " for " + path);
+            if (res.status() == 500) {
+                assertTrue(text(res).contains("assets missing"),
+                    "Missing asset should be reported as asset-missing, got: " + text(res));
+            }
+        }
+        for (String path : List.of(
+            "/shared/../data-source.js",
+            "/web/shared/../demo-adapter.js",
+            "/shared/demo-adapter.js/../app.js",
+            "/web/shared/demo-admin-adapter.js/..",
+            "/shared/../../fabric.mod.json"
+        )) {
+            assertEquals(404, router.handle(req("GET", path, Map.of(), null)).status(),
+                "Expected 404 for traversal path: " + path);
+        }
     }
 
     @Test

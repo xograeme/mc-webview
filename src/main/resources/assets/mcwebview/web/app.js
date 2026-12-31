@@ -22,7 +22,13 @@
   } = AtlasDomain;
 
   const WebCore = globalThis.McWebViewCore;
+  const DataSource = globalThis.McWebViewDataSource;
   const embedded = new URLSearchParams(location.search).get("embed") === "1";
+  const initialDemoRequested = new URLSearchParams(window.location.search).get("demo") === "1"
+    || window.location.protocol === "file:";
+  let dataSource = DataSource.createLiveMapAdapter();
+  let statusSubscription = null;
+  let mapPalette = null;
   const {
     escapeHtml,
     makeFallbackAvatar,
@@ -359,7 +365,6 @@
     lastSeenActivityId: 0,
     tileSize: 512,
     tileCache: new Map(),
-    demoTileCache: new Map(),
     coverage: { key: "", areaSignature: "", timer: null, request: null, overlay: null },
     community: {
       open: false,
@@ -374,7 +379,6 @@
       pendingEventId: null,
       walkthroughStep: -1,
     },
-    demoMode: new URLSearchParams(window.location.search).get("demo") === "1" || window.location.protocol === "file:",
     theme: "auto",
     holidayMode: false,
     connectionState: "connecting", // live | demo | offline | connecting
@@ -393,7 +397,6 @@
     viewH: 1,
     lastScaleWidth: -1,
     lastScaleLabel: "",
-    pollInFlight: false,
     cursor: { x: 0, z: 0 },
     hoveredUuid: null,
     hoveredPinId: null,
@@ -422,7 +425,7 @@
   let snowUserOverride = false;
 
   function canEditPins() {
-    return !embedded && (state.demoMode || Boolean(state.pinsEnabled));
+    return !embedded && (Boolean(dataSource.capabilities.pinsAlwaysEnabled) || Boolean(state.pinsEnabled));
   }
 
   function loadSavedAuthor() {
@@ -442,7 +445,14 @@
   }
 
   function buildAvatarUrl(uuid, name, rev) {
-    return WebCore.buildAvatarUrl({ uuid, name, rev, demo: state.demoMode });
+    if (typeof dataSource.buildAvatarUrl === "function") {
+      return dataSource.buildAvatarUrl({ uuid, name, rev });
+    }
+    return WebCore.buildAvatarUrl({ uuid, name, rev, demo: false });
+  }
+
+  function canLoadRemoteAvatars() {
+    return typeof dataSource.buildAvatarUrl !== "function";
   }
 
   function refreshAvatarSurfaces() {
@@ -487,7 +497,7 @@
 
     let entry = state.avatarCache.get(key);
     if (entry) {
-      if (!state.demoMode && effectiveRev && effectiveRev !== entry.rev && effectiveRev !== entry.loadingRev && (hasUuid || cleanName)) {
+      if (canLoadRemoteAvatars() && effectiveRev && effectiveRev !== entry.rev && effectiveRev !== entry.loadingRev && (hasUuid || cleanName)) {
         loadAvatarIntoEntry(entry, buildAvatarUrl(hasUuid ? cleanUuid : "", cleanName, effectiveRev), effectiveRev);
       }
       return entry;
@@ -507,7 +517,7 @@
     };
     state.avatarCache.set(key, entry);
 
-    if (!state.demoMode && (hasUuid || cleanName)) {
+    if (canLoadRemoteAvatars() && (hasUuid || cleanName)) {
       loadAvatarIntoEntry(entry, buildAvatarUrl(hasUuid ? cleanUuid : "", cleanName, effectiveRev), effectiveRev);
     } else {
       entry.loaded = true;
@@ -515,276 +525,66 @@
     return entry;
   }
 
-  // Demo Data Generator (for previewing without a live server)
-  const demoActors = [
-    { name: "Alex", uuid: "00000000-0000-0000-0000-000000000001", dim: "minecraft:overworld", cx: 40, cz: -30, rx: 140, rz: 110, speed: 0.22, phase: 0.2, y: 71, health: 20, ping: 24, gamemode: "survival", voice: { connected: true, speaking: true, muted: false, group: "Spawn Squad" } },
-    { name: "Steve", uuid: "00000000-0000-0000-0000-000000000002", dim: "minecraft:overworld", cx: -180, cz: 120, rx: 95, rz: 160, speed: -0.18, phase: 1.7, y: 64, health: 17.5, ping: 41, gamemode: "survival", voice: { connected: true, speaking: false, muted: false, group: "Spawn Squad" } },
-    { name: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003", dim: "minecraft:overworld", cx: 210, cz: 185, rx: 65, rz: 50, speed: 0.31, phase: 3.1, y: 92, health: 20, ping: 18, gamemode: "creative", voice: { connected: true, speaking: false, muted: true, group: "Builders" } },
-    { name: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", dim: "minecraft:the_nether", cx: -35, cz: 60, rx: 85, rz: 70, speed: 0.28, phase: 0.9, y: 118, health: 14, ping: 63, gamemode: "survival", voice: { connected: true, speaking: true, muted: false, group: "" } },
-    { name: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", dim: "minecraft:the_end", cx: 0, cz: 0, rx: 120, rz: 120, speed: 0.25, phase: 2.4, y: 62, health: 19, ping: 32, gamemode: "survival", voice: null },
-  ];
-
-  const demoPins = [
-    {
-      id: "demo-spawn-town",
-      name: "Spawn Plaza",
-      category: "town",
-      dimension: "minecraft:overworld",
-      x: 0,
-      y: 65,
-      z: 0,
-      note: "Community trading hall, anvil station, and starter supplies.",
-      radius: 192,
-      color: "#38bdf8",
-      createdBy: "Admin",
-      createdAt: Date.now() - 86400000 * 5,
-      updatedAt: Date.now() - 86400000 * 2,
-      locked: true,
-    },
-    {
-      id: "demo-ow-portal",
-      name: "Overworld Hub Portal",
-      category: "portal",
-      dimension: "minecraft:overworld",
-      x: 96,
-      y: 66,
-      z: -64,
-      note: "Main portal linked 1:8 directly to the Nether Roof Hub.",
-      color: "#c084fc",
-      createdBy: "Alex",
-      createdAt: Date.now() - 86400000 * 4,
-      updatedAt: Date.now() - 86400000 * 4,
-      locked: false,
-    },
-    {
-      id: "demo-nether-portal",
-      name: "Nether Roof Hub",
-      category: "portal",
-      dimension: "minecraft:the_nether",
-      x: 12,
-      y: 118,
-      z: -8,
-      note: "Ice boat highways N/S/E/W. Paired with Overworld Hub Portal.",
-      color: "#c084fc",
-      createdBy: "NetherRunner",
-      createdAt: Date.now() - 86400000 * 4,
-      updatedAt: Date.now() - 86400000 * 3,
-      locked: false,
-    },
-    {
-      id: "demo-ow-east-portal",
-      name: "East Ridge Portal",
-      category: "portal",
-      dimension: "minecraft:overworld",
-      x: 240,
-      y: 68,
-      z: -180,
-      note: "Offset ridge portal linked to Crimson Outpost Portal in the Nether.",
-      color: "#c084fc",
-      createdBy: "KaiBuilder",
-      createdAt: Date.now() - 86400000 * 3,
-      updatedAt: Date.now() - 86400000 * 3,
-      locked: false,
-    },
-    {
-      id: "demo-nether-east-portal",
-      name: "Crimson Outpost Portal",
-      category: "portal",
-      dimension: "minecraft:the_nether",
-      x: 95,
-      y: 64,
-      z: -120,
-      note: "Crimson outpost crossing, intentionally offset from 1:8.",
-      color: "#c084fc",
-      createdBy: "NetherRunner",
-      createdAt: Date.now() - 86400000 * 3,
-      updatedAt: Date.now() - 86400000 * 2,
-      locked: false,
-    },
-    {
-      id: "demo-nether-bastion",
-      name: "Basalt Bridge Outpost",
-      category: "poi",
-      dimension: "minecraft:the_nether",
-      x: 92,
-      y: 118,
-      z: -74,
-      note: "Packed-ice highway terminus beyond the Nether Roof Hub.",
-      color: "#f97316",
-      createdBy: "NetherRunner",
-      createdAt: Date.now() - 86400000 * 3,
-      updatedAt: Date.now() - 86400000 * 2,
-      locked: false,
-    },
-    {
-      id: "demo-iron-farm",
-      name: "Iron & Villager Farm",
-      category: "farm",
-      dimension: "minecraft:overworld",
-      x: -184,
-      y: 72,
-      z: 128,
-      note: "400+ ingots/hr. Please close the trapdoor behind you!",
-      color: "#eab308",
-      createdBy: "Steve",
-      createdAt: Date.now() - 86400000 * 2,
-      updatedAt: Date.now() - 86400000 * 2,
-      locked: false,
-    },
-    {
-      id: "demo-alex-base",
-      name: "Cliffside Base",
-      category: "base",
-      dimension: "minecraft:overworld",
-      x: 145,
-      y: 84,
-      z: -110,
-      note: "Auto-sorter storage room and level-30 enchanting library.",
-      color: "#22c55e",
-      createdBy: "Alex",
-      createdAt: Date.now() - 86400000,
-      updatedAt: Date.now() - 86400000,
-      locked: false,
-    },
-    {
-      id: "demo-end-xp",
-      name: "Enderman XP Platform",
-      category: "poi",
-      dimension: "minecraft:the_end",
-      x: 0,
-      y: 62,
-      z: 120,
-      note: "Level 0 to 30 in 45 seconds. Bring a Sweeping Edge sword.",
-      color: "#f97316",
-      createdBy: "EnderScout",
-      createdAt: Date.now() - 43200000,
-      updatedAt: Date.now() - 43200000,
-      locked: false,
-    },
-  ];
-
-  function generateDemoSnapshot() {
-    const t = performance.now() / 1000;
-    const players = demoActors.map((a) => {
-      const ang = t * a.speed + a.phase;
-      const x = a.cx + Math.cos(ang) * a.rx;
-      const z = a.cz + Math.sin(ang * 1.3) * a.rz;
-      const dx = -Math.sin(ang) * a.rx * a.speed;
-      const dz = Math.cos(ang * 1.3) * a.rz * a.speed * 1.3;
-      // Convert velocity vector (dx, dz) to Minecraft yaw
-      const yaw = (Math.atan2(-dx, dz) * 180) / Math.PI;
-      return {
-        name: a.name,
-        uuid: a.uuid,
-        x: Math.round(x * 10) / 10,
-        y: a.y,
-        z: Math.round(z * 10) / 10,
-        yaw: Math.round(yaw * 10) / 10,
-        dimension: a.dim,
-        health: a.health,
-        maxHealth: 20,
-        gamemode: a.gamemode,
-        ping: a.ping,
-        ...(a.voice ? { voice: { ...a.voice } } : {}),
-      };
-    });
-
-    return {
-      serverName: "Survival SMP (Demo Preview)",
-      version: "1.21.11",
-      voiceChatAvailable: true,
-      onlineCount: players.length,
-      totalOnlineCount: players.length,
-      maxPlayers: 20,
-      tps: 20.0,
-      mspt: 14.2,
-      worldTime: Math.floor((11200 + t * 80) % 24000) + 24000 * 14,
-      weather: "clear",
-      spawn: { x: 0, y: 64, z: 0 },
-      dimensions: ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"],
-      players,
-      pins: demoPins.map((p) => ({ ...p })),
-      portalPairs: [
-        {id: "demo-hub-link", overworldId: "demo-ow-portal", netherId: "demo-nether-portal"},
-        {id: "demo-east-link", overworldId: "demo-ow-east-portal", netherId: "demo-nether-east-portal"},
-      ],
-      pinsEnabled: true,
-      activityEnabled: true,
-      activity: [
-        { id: 6, type: "death", player: "Steve", uuid: "00000000-0000-0000-0000-000000000002", message: "Steve fell from a high place", dimension: "minecraft:overworld", x: -48, y: 74, z: 96, timestamp: Date.now() - 240000 },
-        { id: 5, type: "chat", player: "Alex", uuid: "00000000-0000-0000-0000-000000000001", message: "Just finished the ice highway to the End portal!", timestamp: Date.now() - 18000 },
-        { id: 4, type: "advancement", player: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", message: "EnderScout has made the advancement [Free the End]", timestamp: Date.now() - 95000 },
-        { id: 3, type: "death", player: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", message: "NetherRunner tried to swim in lava", dimension: "minecraft:the_nether", x: -35, y: 31, z: 60, timestamp: Date.now() - 210000 },
-        { id: 2, type: "join", player: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003", message: "joined the server", timestamp: Date.now() - 420000 },
-        { id: 1, type: "chat", player: "Steve", uuid: "00000000-0000-0000-0000-000000000002", message: "Iron farm is stocked if anyone needs blocks", timestamp: Date.now() - 780000 },
-      ],
-      leaderboards: {
-        playtime: [
-          { name: "Alex", uuid: "00000000-0000-0000-0000-000000000001", value: 152100, online: true },
-          { name: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003", value: 118800, online: true },
-          { name: "Steve", uuid: "00000000-0000-0000-0000-000000000002", value: 84600, online: true },
-          { name: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", value: 49200, online: true },
-          { name: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", value: 27400, online: true },
-        ],
-        distance: [
-          { name: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", value: 184200, online: true },
-          { name: "Alex", uuid: "00000000-0000-0000-0000-000000000001", value: 142900, online: true },
-          { name: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", value: 96400, online: true },
-          { name: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003", value: 64100, online: true },
-          { name: "Steve", uuid: "00000000-0000-0000-0000-000000000002", value: 38500, online: true },
-        ],
-        deaths: [
-          { name: "NetherRunner", uuid: "00000000-0000-0000-0000-000000000004", value: 19, online: true },
-          { name: "Steve", uuid: "00000000-0000-0000-0000-000000000002", value: 11, online: true },
-          { name: "EnderScout", uuid: "00000000-0000-0000-0000-000000000005", value: 7, online: true },
-          { name: "Alex", uuid: "00000000-0000-0000-0000-000000000001", value: 3, online: true },
-          { name: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003", value: 1, online: true },
-        ],
-      },
-      terrainEnabled: true,
-      tiles: {
-        "minecraft:overworld": { "-1,-1": 1, "0,-1": 1, "-1,0": 1, "0,0": 1 },
-        "minecraft:the_nether": { "-1,-1": 1, "0,-1": 1, "-1,0": 1, "0,0": 1 },
-        "minecraft:the_end": { "-1,-1": 1, "0,-1": 1, "-1,0": 1, "0,0": 1 },
-      },
-      tileStats: { regions: 12, queuedChunks: 0, tileSize: 512 },
-      updatedAt: Date.now(),
-    };
+  function stopStatusSubscription() {
+    if (statusSubscription) {
+      try {
+        statusSubscription.stop();
+      } catch {
+        // Ignore subscription stop failures during teardown.
+      }
+      statusSubscription = null;
+    }
+    if (dataSource && typeof dataSource.abortAll === "function") {
+      try {
+        dataSource.abortAll();
+      } catch {
+        // Ignore abort failures during teardown.
+      }
+    }
   }
 
-  // Polling / Data Ingestion
-  async function pollStatus() {
-    if (document.hidden && state.data) {
-      return;
-    }
-    if (state.demoMode) {
-      ingestSnapshot(generateDemoSnapshot(), "demo");
-      return;
-    }
-    if (state.pollInFlight) {
-      return;
-    }
-
-    state.pollInFlight = true;
-    try {
-      const res = await fetch("/api/status", { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      if (state.demoMode) return;
-      state.consecutiveFailures = 0;
-      ingestSnapshot(json, "live");
-      maybeRefreshCommunity();
-    } catch (_err) {
-      if (state.demoMode) return;
-      state.consecutiveFailures++;
-      invalidateCommunityData({ resetThrottle: true });
-      if ((!state.data && state.consecutiveFailures >= 2) || state.consecutiveFailures >= 3) {
-        setConnectionState("offline");
-        syncModeBanner();
+  function startStatusSubscription() {
+    if (statusSubscription) {
+      try {
+        statusSubscription.stop();
+      } catch {
+        // Ignore subscription stop failures.
       }
-    } finally {
-      state.pollInFlight = false;
+      statusSubscription = null;
     }
+    const subscriptionDataSource = dataSource;
+    const demoTransport = Boolean(subscriptionDataSource.isDemo);
+    const subscription = subscriptionDataSource.subscribeStatus({
+      pollIntervalMs: POLL_INTERVAL_MS,
+      onData: (snapshot) => {
+        if (dataSource !== subscriptionDataSource || !snapshot) return;
+        state.consecutiveFailures = 0;
+        if (demoTransport) {
+          ingestSnapshot(snapshot, "demo");
+          return;
+        }
+        ingestSnapshot(snapshot, "live");
+        maybeRefreshCommunity();
+      },
+      onError: () => {
+        if (dataSource !== subscriptionDataSource || demoTransport) return;
+        state.consecutiveFailures++;
+        invalidateCommunityData({ resetThrottle: true });
+        if ((!state.data && state.consecutiveFailures >= 2) || state.consecutiveFailures >= 3) {
+          setConnectionState("offline");
+          syncModeBanner();
+        }
+      },
+    });
+    statusSubscription = subscription;
+    subscription.start();
+  }
+
+  function requestStatusRefresh() {
+    if (statusSubscription && typeof statusSubscription.triggerPoll === "function") {
+      return statusSubscription.triggerPoll();
+    }
+    return Promise.resolve();
   }
 
   function ingestSnapshot(snapshot, mode) {
@@ -792,12 +592,12 @@
     state.pins = Array.isArray(snapshot.pins) ? snapshot.pins : [];
     state.portalPairs = Array.isArray(snapshot.portalPairs) ? snapshot.portalPairs : [];
     state.offlinePlayers = Array.isArray(snapshot.offlinePlayers) ? snapshot.offlinePlayers : [];
-    state.pinsEnabled = state.demoMode ? true : Boolean(snapshot.pinsEnabled);
-    state.activityEnabled = state.demoMode ? true : snapshot.activityEnabled !== false;
+    state.pinsEnabled = Boolean(dataSource.capabilities.pinsAlwaysEnabled) || Boolean(snapshot.pinsEnabled);
+    state.activityEnabled = Boolean(dataSource.capabilities.activityAlwaysEnabled) || snapshot.activityEnabled !== false;
     state.activity = Array.isArray(snapshot.activity) ? snapshot.activity : [];
     state.leaderboards = snapshot.leaderboards || { playtime: [], distance: [], deaths: [] };
-    tabFeedBtn.classList.toggle("hidden", !state.activityEnabled && !state.demoMode);
-    if (!state.activityEnabled && !state.demoMode && state.sidebarTab === "feed") {
+    tabFeedBtn.classList.toggle("hidden", !state.activityEnabled);
+    if (!state.activityEnabled && state.sidebarTab === "feed") {
       setSidebarTab("players");
     }
     const latestEventId = state.activity.length > 0 ? (state.activity[0].id || 0) : 0;
@@ -811,7 +611,7 @@
       state.tileSize = snapshot.tileStats.tileSize;
     }
     setConnectionState(mode);
-    if (mode === "demo" && state.demoMode) {
+    if (mode === "demo") {
       applyDemoCommunity();
     } else {
       renderCommunity();
@@ -824,7 +624,7 @@
     }
     updatePinEditControls();
     syncDemoTourBar();
-    if (pendingDemoTour && state.demoMode) {
+    if (pendingDemoTour && dataSource.capabilities.showTourBar) {
       pendingDemoTour = false;
       startDemoPortalTour();
     }
@@ -996,7 +796,7 @@
   function syncHolidayMode() {
     const data = state.community.data;
     const liveHoliday = Boolean(
-      !state.demoMode &&
+      !dataSource.isDemo &&
       data &&
       data.mode === "live" &&
       data.holidayMode === true
@@ -1053,19 +853,14 @@
     }
     const showLoading = !state.data && mode === "connecting";
     mapLoadingOverlayEl.classList.toggle("hidden", !showLoading);
-    const hideDemoBtn = mode === "live" && !state.demoMode;
+    const showDemoChrome = Boolean(dataSource.capabilities.showDemoBanner);
+    const hideDemoBtn = mode === "live" && !showDemoChrome;
     demoToggleBtn.classList.toggle("hidden", hideDemoBtn);
-    demoToggleBtn.classList.toggle("active", state.demoMode);
+    demoToggleBtn.classList.toggle("active", showDemoChrome);
   }
 
-  function setDemoMode(enabled) {
-    state.demoMode = enabled;
+  function resetModeViewState() {
     invalidateCommunityData({ resetThrottle: true });
-    if (!enabled) {
-      pendingDemoTour = false;
-      exitDemoPortalTour();
-      demoCollections = createDemoCollections();
-    }
     coverageAreaSelect.value = "";
     pendingAtlasTarget = null;
     resetCoverageData();
@@ -1078,7 +873,36 @@
     clearSelection();
     state.consecutiveFailures = 0;
     syncDemoTourBar();
-    pollStatus();
+  }
+
+  async function enterDemoMode() {
+    if (dataSource.isDemo) return;
+    stopStatusSubscription();
+    let demoModule;
+    try {
+      demoModule = await DataSource.loadDemoAdapter("map");
+    } catch {
+      showBanner("Demo Preview could not load. Check that shared/demo-adapter.js is available.");
+      if (!dataSource.isDemo) startStatusSubscription();
+      return;
+    }
+    if (dataSource.isDemo) return;
+    dataSource = demoModule.createMapDemoAdapter();
+    resetModeViewState();
+    startStatusSubscription();
+    refreshCollections();
+  }
+
+  function enterLiveMode() {
+    if (!dataSource.isDemo) return;
+    stopStatusSubscription();
+    pendingDemoTour = false;
+    dataSource = DataSource.createLiveMapAdapter();
+    exitDemoPortalTour();
+    resetModeViewState();
+    startStatusSubscription();
+    maybeRefreshCommunity({ allowConnecting: true });
+    refreshCollections();
   }
 
   function updateNoticesOffset() {
@@ -1535,11 +1359,11 @@
         );
       }
       bannerNoticeEl.classList.add("measure-banner");
-    } else if (state.demoMode) {
-      showBanner("Demo Preview — simulated players & waypoints shown.", "Connect to Live", () => setDemoMode(false));
+    } else if (dataSource.capabilities.showDemoBanner) {
+      showBanner("Demo Preview — simulated players & waypoints shown.", "Connect to Live", () => enterLiveMode());
     } else if (state.connectionState === "offline") {
       if (!state.data) {
-        showBanner("Cannot reach /api/status on this host.", "Try Demo Mode", () => setDemoMode(true));
+        showBanner("Cannot reach /api/status on this host.", "Try Demo Mode", () => enterDemoMode());
       } else {
         showBanner("Connection lost — retrying automatically…");
       }
@@ -1760,12 +1584,14 @@
     const url = new URL(buildMapUrl(anchor?.dimension ?? state.activeDimension, anchor?.x ?? state.camera.x,
       anchor?.z ?? state.camera.z, state.camera.zoom));
     url.searchParams.set("collection", group.id);
-    if (state.demoMode) url.searchParams.set("demo", "1");
+    if (dataSource.isDemo) url.searchParams.set("demo", "1");
     return url.href;
   }
 
   function openCollectionView(collectionId) {
-    if (state.demoMode && !collections.length) collections = demoCollections;
+    if (dataSource.isDemo && !collections.length && typeof dataSource.getCollections === "function") {
+      collections = dataSource.getCollections();
+    }
     const group = collections.find((item) => item.id === collectionId);
     if (!group) {
       pendingCollections = [];
@@ -2047,14 +1873,6 @@
   const collectionError = document.getElementById("collectionError");
   const collectionNew = document.getElementById("collectionNew");
   const collectionBadge = document.getElementById("collectionFilterBadge");
-  const DEFAULT_DEMO_COLLECTIONS = [
-    { id: "demo-hub-tour", name: "Hub tour", pinIds: ["demo-spawn-town", "demo-ow-portal"] },
-    { id: "demo-portal-tour", name: "Cross-Portal Landmark Tour", pinIds: ["demo-spawn-town", "demo-ow-portal", "demo-nether-portal", "demo-nether-bastion"] },
-  ];
-  function createDemoCollections() {
-    return DEFAULT_DEMO_COLLECTIONS.map((group) => ({ ...group, pinIds: [...group.pinIds] }));
-  }
-  let demoCollections = createDemoCollections();
   let collections = [];
   let selectedCollections = new Set();
   let visibleCollectionPins = null;
@@ -2116,24 +1934,18 @@
   }
 
   async function refreshCollections() {
-    if (state.demoMode) {
-      if (!collectionRefreshAt || pendingCollections.length) {
-        collectionRefreshAt = Date.now();
-        acceptCollections(demoCollections);
-      }
-      return;
-    }
     if (collectionRequest || Date.now() < collectionRefreshAt) return;
-    if (!pendingCollections.length && state.sidebarTab !== "pins" && !selectedCollections.size
+    if (!dataSource.isDemo && !pendingCollections.length && state.sidebarTab !== "pins" && !selectedCollections.size
       && atlasSearchPanel.classList.contains("hidden")) return;
     const request = new AbortController();
+    const requestDataSource = dataSource;
     collectionRequest = request;
     collectionRefreshAt = Date.now() + 5000;
     try {
-      const response = await fetch("/api/collections", {cache: "no-store", signal: request.signal});
+      const response = await dataSource.fetchCollections(request.signal);
       if (!response.ok) throw new Error();
       const groups = await response.json();
-      if (!request.signal.aborted) acceptCollections(groups);
+      if (!request.signal.aborted && requestDataSource === dataSource) acceptCollections(groups);
     } catch {
       if (!request.signal.aborted) {
         collectionStatus.textContent = "Could not load collections. Try again shortly.";
@@ -2205,7 +2017,7 @@
         const url = new URL(buildMapUrl(anchor?.dimension ?? state.activeDimension, anchor?.x ?? state.camera.x,
           anchor?.z ?? state.camera.z, state.camera.zoom));
         url.searchParams.set("collection", group.id);
-        if (state.demoMode) url.searchParams.set("demo", "1");
+        if (dataSource.isDemo) url.searchParams.set("demo", "1");
         copyTextWithFeedback(url.href, "Copy collection link:", () => {
           collectionStatus.textContent = `Link copied for ${group.name}.`;
         });
@@ -2300,28 +2112,23 @@
     }
     const pins = new Set(state.pins.map(pin => pin.id));
     const record = { name, pinIds: [...editor.members].filter(id => pins.has(id)) };
-    const demo = state.demoMode;
+    const requestDataSource = dataSource;
     collectionSave.disabled = collectionDelete.disabled = true;
     showCollectionError("");
     try {
       let saved;
-      if (demo) {
-        if (!editor.id && demoCollections.length >= 48) throw new Error("Collection limit reached.");
-        if (!deleting) saved = {...record, id: editor.id || `demo-${Date.now().toString(36)}`};
+      let response;
+      if (deleting && !dataSource.isDemo) {
+        response = await fetch("/api/collections?id=" + encodeURIComponent(editor.id), { method: "DELETE" });
       } else {
-        const response = await fetch(editor.id ? "/api/collections?id=" + encodeURIComponent(editor.id) : "/api/collections", {
-          method: deleting ? "DELETE" : editor.id ? "PUT" : "POST",
-          headers: {"Content-Type": "application/json"},
-          body: deleting ? undefined : JSON.stringify(record),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.error || "Could not save collection.");
-        if (!deleting) saved = data;
+        response = await dataSource.saveCollection({ id: editor.id || null, payload: record, deleting });
       }
-      if (demo !== state.demoMode) return;
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Could not save collection.");
+      if (!deleting) saved = data;
+      if (requestDataSource !== dataSource) return;
       const next = collections.filter(group => group.id !== editor.id);
       if (saved) next.push(saved);
-      if (demo) demoCollections.splice(0, demoCollections.length, ...next);
       collectionRequest?.abort();
       collectionRequest = null;
       collectionRefreshAt = Date.now() + 1000;
@@ -2361,136 +2168,18 @@
   });
 
   // Optional public Community panel (announcements, events and featured collections)
-  const DEMO_TOUR_STOPS = ["demo-spawn-town", "demo-ow-portal", "demo-nether-portal", "demo-nether-bastion"];
-  const DEMO_COMMUNITY_DATA = {
-    enabled: true,
-    announcements: [
-      {
-        id: "demo-community-welcome",
-        title: "Welcome to the community hub",
-        body: "Check the featured collections below for highlighted places on the map.",
-        publishedAt: Date.now() - 2 * 60 * 60 * 1000,
-        expiresAt: 0,
-      },
-      {
-        id: "demo-community-event",
-        title: "Weekend build meetup",
-        body: "Meet at Spawn Plaza on Saturday. Bring blocks and a spare pickaxe!",
-        publishedAt: Date.now() - 26 * 60 * 60 * 1000,
-        expiresAt: 0,
-      },
-    ],
-    events: [
-      {
-        id: "demo-event-spawn-plaza",
-        title: "Spawn Plaza Community Build",
-        description: "Join a relaxed build session around the Spawn Plaza. Supplies and an anvil station are available in the trading hall.",
-        startsAt: Date.now() + 2 * 60 * 60 * 1000,
-        endsAt: Date.now() + 4 * 60 * 60 * 1000,
-        targetType: "area",
-        areaPinId: "demo-spawn-town",
-        routePinIds: [],
-        publishedAt: Date.now() - 60 * 60 * 1000,
-        cancelledAt: 0,
-        updatedAt: Date.now() - 60 * 60 * 1000,
-        enrolledCount: 4,
-        completedCount: 1,
-      },
-      {
-        id: "demo-event-portal-tour",
-        title: "Cross-Portal Landmark Tour",
-        description: "A guided route from Spawn Plaza through the Overworld and Nether hubs. Meet at the first stop.",
-        startsAt: Date.now() + 24 * 60 * 60 * 1000,
-        endsAt: 0,
-        targetType: "route",
-        areaPinId: "",
-        routePinIds: [...DEMO_TOUR_STOPS],
-        publishedAt: Date.now() - 2 * 60 * 60 * 1000,
-        cancelledAt: 0,
-        updatedAt: Date.now() - 2 * 60 * 60 * 1000,
-        enrolledCount: 2,
-        completedCount: 0,
-      },
-      {
-        id: "demo-event-archived-landmark-tour",
-        title: "Cross-Portal Landmark Tour Recap",
-        description: "A completed guided route from Spawn Plaza through the Overworld and Nether hubs.",
-        startsAt: Date.now() - 3 * 24 * 60 * 60 * 1000,
-        endsAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
-        targetType: "route",
-        areaPinId: "",
-        routePinIds: [...DEMO_TOUR_STOPS],
-        publishedAt: Date.now() - 4 * 24 * 60 * 60 * 1000,
-        cancelledAt: 0,
-        updatedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
-        enrolledCount: 3,
-        completedCount: 2,
-        recap: {
-          attendance: 3,
-          completed: 2,
-          results: [
-            { name: "Alex", completed: true },
-            { name: "Sam", completed: true },
-            { name: "Pat", completed: false },
-          ],
-        },
-      },
-      {
-        id: "demo-event-winter-hunt",
-        title: "Winter Lantern Scavenger Hunt",
-        description: "Follow the clues one stage at a time through spawn. Join in-game and check in at each hidden lantern to reveal the next clue.",
-        startsAt: Date.now() + 12 * 60 * 60 * 1000,
-        endsAt: 0,
-        targetType: "route",
-        areaPinId: "",
-        routePinIds: [],
-        huntMode: true,
-        sequentialClues: true,
-        stageCount: 3,
-        firstClue: "Begin where traders gather beneath the spawn lanterns.",
-        clues: [],
-        destination: {
-          type: "hunt",
-          available: true,
-          stageCount: 3,
-          sequentialClues: true,
-          firstClue: "Begin where traders gather beneath the spawn lanterns.",
-        },
-        publishedAt: Date.now() - 3 * 60 * 60 * 1000,
-        cancelledAt: 0,
-        updatedAt: Date.now() - 3 * 60 * 60 * 1000,
-        enrolledCount: 1,
-        completedCount: 0,
-      },
-    ],
-    featuredCollections: [
-      { id: "demo-portal-tour", name: "Cross-Portal Landmark Tour" },
-      { id: "demo-hub-tour", name: "Hub tour" },
-    ],
-  };
-
-  const DEMO_COMMUNITY_WALKTHROUGH = [
-    {
-      eventId: "demo-event-portal-tour",
-      title: "Route",
-      text: "View on map opens a read-only route. On a server, use the join command on the card and visit each stop during the event.",
-    },
-    {
-      eventId: "demo-event-winter-hunt",
-      title: "Scavenger hunt",
-      text: "The map shows the first clue. In Minecraft, reach each checkpoint to unlock the next clue. Check your progress with /tour status.",
-    },
-    {
-      eventId: "demo-event-archived-landmark-tour",
-      title: "Recap",
-      text: "Three players joined and two finished. Copy recap link shares this result. Names appear only when both the organiser and each named player agree.",
-    },
-  ];
-
   const walkthrough = document.getElementById("communityWalkthrough");
   const walkthroughStart = document.getElementById("walkthroughStart");
   const walkthroughBack = document.getElementById("walkthroughBack");
   const walkthroughNext = document.getElementById("walkthroughNext");
+
+  function getCommunityWalkthroughSteps() {
+    return typeof dataSource.getWalkthroughSteps === "function" ? dataSource.getWalkthroughSteps() : [];
+  }
+
+  function getDataSourceTourStops() {
+    return typeof dataSource.getTourStops === "function" ? dataSource.getTourStops() : [];
+  }
 
   function resetCommunityWalkthrough() {
     state.community.walkthroughStep = -1;
@@ -2501,9 +2190,10 @@
   }
 
   function syncCommunityWalkthroughHighlight(scroll = false) {
-    const step = DEMO_COMMUNITY_WALKTHROUGH[state.community.walkthroughStep];
+    const steps = getCommunityWalkthroughSteps();
+    const step = steps[state.community.walkthroughStep];
     for (const card of communityBodyEl.querySelectorAll(".community-event-card")) {
-      const selected = state.demoMode && step?.eventId === card.dataset.eventId;
+      const selected = Boolean(dataSource.capabilities.showWalkthrough) && step?.eventId === card.dataset.eventId;
       card.classList.toggle("community-walkthrough-target", selected);
       if (selected && scroll) {
         const top = communityBodyEl.scrollTop + card.getBoundingClientRect().top
@@ -2514,8 +2204,9 @@
   }
 
   function showWalkthroughStep(index) {
-    if (!state.demoMode || !state.community.open) return;
-    const step = DEMO_COMMUNITY_WALKTHROUGH[index];
+    if (!dataSource.capabilities.showWalkthrough || !state.community.open) return;
+    const steps = getCommunityWalkthroughSteps();
+    const step = steps[index];
     if (!step) {
       resetCommunityWalkthrough();
       walkthrough.classList.remove("hidden");
@@ -2525,7 +2216,7 @@
     state.community.walkthroughStep = index;
     walkthrough.querySelector(".community-walkthrough-start").classList.add("hidden");
     walkthrough.querySelector(".community-walkthrough-active").classList.remove("hidden");
-    const total = DEMO_COMMUNITY_WALKTHROUGH.length;
+    const total = steps.length;
     walkthrough.querySelector(".community-walkthrough-progress").textContent = `Step ${index + 1} of ${total} · ${step.title}`;
     walkthrough.querySelector(".community-walkthrough-text").textContent = step.text;
     walkthroughBack.disabled = index === 0;
@@ -2683,13 +2374,13 @@
   }
 
   function communityMode() {
-    return state.demoMode ? "demo" : "live";
+    return dataSource.scopeKey === "demo" ? "demo" : "live";
   }
 
   function isCommunityAvailable() {
     const data = state.community.data;
     if (!data || !data.enabled || data.mode !== communityMode()) return false;
-    return state.demoMode || state.connectionState === "live";
+    return dataSource.isDemo || state.connectionState === "live";
   }
 
   function getVisibleCommunityAnnouncements() {
@@ -2774,13 +2465,13 @@
       const url = new URL(window.location.href);
       for (const key of ATLAS_QUERY_KEYS) url.searchParams.delete(key);
       url.searchParams.set("event", eventId);
-      if (state.demoMode) url.searchParams.set("demo", "1");
+      if (dataSource.isDemo) url.searchParams.set("demo", "1");
       url.hash = mapHash;
       return url.toString();
     } catch {
       const params = new URLSearchParams();
       params.set("event", eventId);
-      if (state.demoMode) params.set("demo", "1");
+      if (dataSource.isDemo) params.set("demo", "1");
       return `${window.location.pathname}?${params.toString()}${mapHash}`;
     }
   }
@@ -2859,8 +2550,6 @@
     setCommunityOpen(false, true);
   }
 
-  const icsTextEncoder = new TextEncoder();
-
   function slugifyEventFilename(title) {
     const raw = typeof title === "string" ? title : "";
     const normalized = typeof raw.normalize === "function"
@@ -2873,122 +2562,6 @@
       .slice(0, 64)
       .replace(/-+$/g, "");
     return slug ? `${slug}.ics` : "mcwebview-event.ics";
-  }
-
-  function formatIcsUtc(ms) {
-    const date = new Date(Number(ms));
-    if (!Number.isFinite(date.getTime())) return "";
-    const pad = (value, len = 2) => String(value).padStart(len, "0");
-    return (
-      pad(date.getUTCFullYear(), 4)
-      + pad(date.getUTCMonth() + 1)
-      + pad(date.getUTCDate())
-      + "T"
-      + pad(date.getUTCHours())
-      + pad(date.getUTCMinutes())
-      + pad(date.getUTCSeconds())
-      + "Z"
-    );
-  }
-
-  function escapeIcsText(value) {
-    return String(value ?? "")
-      .replace(/\r\n?/g, "\n")
-      .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "")
-      .replace(/\\/g, "\\\\")
-      .replace(/;/g, "\\;")
-      .replace(/,/g, "\\,")
-      .replace(/\n/g, "\\n");
-  }
-
-  function foldIcsLine(line) {
-    const input = String(line ?? "");
-    if (icsTextEncoder.encode(input).length <= 75) return input;
-    const parts = [];
-    let current = "";
-    let currentBytes = 0;
-    for (const ch of input) {
-      const chBytes = icsTextEncoder.encode(ch).length;
-      const limit = parts.length === 0 ? 75 : 74;
-      if (currentBytes + chBytes > limit && current) {
-        parts.push(current);
-        current = ch;
-        currentBytes = chBytes;
-      } else {
-        current += ch;
-        currentBytes += chBytes;
-      }
-    }
-    if (current) parts.push(current);
-    return parts.join("\r\n ");
-  }
-
-  function buildDemoEventIcs(event, eventUrl) {
-    if (!event || typeof event !== "object") return "";
-    const startUtc = formatIcsUtc(event.startsAt);
-    if (!startUtc) return "";
-    const sanitizedId = String(event.id ?? "")
-      .replace(/[^A-Za-z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "unknown";
-    const nowUtc = formatIcsUtc(Date.now());
-    const modifiedSource = event.updatedAt > 0
-      ? event.updatedAt
-      : (event.publishedAt > 0 ? event.publishedAt : event.startsAt);
-    const modifiedUtc = formatIcsUtc(modifiedSource) || startUtc;
-    const safeUrl = String(eventUrl ?? "").replace(/[\x00-\x1f\x7f]/g, "");
-    const publicDescription = typeof event.description === "string" ? event.description.trim() : "";
-    const descriptionParts = [];
-    if (publicDescription) descriptionParts.push(publicDescription);
-    descriptionParts.push(
-      "The map link always has the current schedule. An imported calendar copy may go stale if this event is rescheduled or cancelled."
-    );
-    if (safeUrl) descriptionParts.push(`Map link: ${safeUrl}`);
-
-    const lines = [
-      "BEGIN:VCALENDAR",
-      "VERSION:2.0",
-      "PRODID:-//MC WebView//Community Events//EN",
-      "CALSCALE:GREGORIAN",
-      "METHOD:PUBLISH",
-      "BEGIN:VEVENT",
-      `UID:event-${sanitizedId}@mcwebview`,
-      `DTSTAMP:${nowUtc}`,
-      `LAST-MODIFIED:${modifiedUtc}`,
-      "SEQUENCE:0",
-      `DTSTART:${startUtc}`,
-    ];
-    if (event.endsAt > event.startsAt) {
-      const endUtc = formatIcsUtc(event.endsAt);
-      if (endUtc) lines.push(`DTEND:${endUtc}`);
-    }
-    lines.push(`SUMMARY:${escapeIcsText(event.title || "Community Event")}`);
-    lines.push(`DESCRIPTION:${escapeIcsText(descriptionParts.join("\n\n"))}`);
-    if (safeUrl) lines.push(`URL:${safeUrl}`);
-    lines.push("STATUS:CONFIRMED");
-    lines.push("END:VEVENT");
-    lines.push("END:VCALENDAR");
-    return `${lines.map(foldIcsLine).join("\r\n")}\r\n`;
-  }
-
-  function downloadDemoEventIcs(event) {
-    if (!event || !event.id) return;
-    const eventUrl = buildEventShareUrl(event.id);
-    const ics = buildDemoEventIcs(event, eventUrl);
-    if (!ics) return;
-    const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = slugifyEventFilename(event.title);
-    link.rel = "noopener";
-    link.style.display = "none";
-    document.body.appendChild(link);
-    try {
-      link.click();
-    } finally {
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-    }
   }
 
   function copyCommunityEventLink(eventId, button) {
@@ -3027,7 +2600,7 @@
       renderAtlasSearch();
       return;
     }
-    walkthrough.classList.toggle("hidden", !state.demoMode);
+    walkthrough.classList.toggle("hidden", !dataSource.capabilities.showWalkthrough);
     const announcements = getVisibleCommunityAnnouncements();
     const data = state.community.data;
     const events = data && data.mode === communityMode() && Array.isArray(data.events) ? data.events : [];
@@ -3245,7 +2818,7 @@
           card.appendChild(tourMeta);
           const tourHint = document.createElement("p");
           tourHint.className = "community-event-hint";
-          tourHint.textContent = state.demoMode ? "On a live server, join with /tour join <event ID>." : `Join in-game: /tour join ${event.id}`;
+          tourHint.textContent = dataSource.isDemo ? "On a live server, join with /tour join <event ID>." : `Join in-game: /tour join ${event.id}`;
           card.appendChild(tourHint);
         }
 
@@ -3295,19 +2868,19 @@
         actions.appendChild(copyBtn);
         if (status === "scheduled") {
           const calendarLabel = `Add ${event.title || "event"} to calendar (.ics)`;
-          if (state.demoMode) {
+          if (typeof dataSource.downloadEventIcs === "function") {
             const calendarBtn = document.createElement("button");
             calendarBtn.type = "button";
             calendarBtn.className = "action-btn community-event-btn";
             calendarBtn.dataset.eventCalendar = event.id;
             calendarBtn.setAttribute("aria-label", calendarLabel);
             calendarBtn.textContent = "Add to calendar (.ics)";
-            calendarBtn.addEventListener("click", () => downloadDemoEventIcs(event));
+            calendarBtn.addEventListener("click", () => dataSource.downloadEventIcs(event, buildEventShareUrl(event.id)));
             actions.appendChild(calendarBtn);
           } else {
             const calendarLink = document.createElement("a");
             calendarLink.className = "action-btn community-event-btn";
-            calendarLink.href = `/api/community/event.ics?id=${encodeURIComponent(event.id)}`;
+            calendarLink.href = dataSource.getEventIcsUrl(event.id);
             calendarLink.download = slugifyEventFilename(event.title);
             calendarLink.dataset.eventCalendar = event.id;
             calendarLink.setAttribute("aria-label", calendarLabel);
@@ -3393,17 +2966,38 @@
   }
 
   function applyCommunityPayload(payload, mode) {
-    if (mode === "live" && (state.demoMode || (state.connectionState !== "live" && state.connectionState !== "connecting"))) return;
-    if (mode === "demo" && !state.demoMode) return;
+    if (mode === "live" && (dataSource.isDemo || (state.connectionState !== "live" && state.connectionState !== "connecting"))) return;
+    if (mode === "demo" && !dataSource.isDemo) return;
     state.community.data = normalizeCommunityData(payload, mode);
     syncHolidayMode();
     renderCommunity();
   }
 
   function applyDemoCommunity() {
-    if (!state.demoMode) return;
+    if (!dataSource.isDemo) return;
     if (!state.community.data || state.community.data.mode !== "demo") {
-      applyCommunityPayload(DEMO_COMMUNITY_DATA, "demo");
+      if (typeof dataSource.getCommunityData === "function") {
+        applyCommunityPayload(dataSource.getCommunityData(), "demo");
+        return;
+      }
+      if (state.community.request) return;
+      const request = new AbortController();
+      const seq = ++state.community.seq;
+      const requestDataSource = dataSource;
+      state.community.request = request;
+      Promise.resolve(dataSource.fetchCommunity(request.signal))
+        .then((response) => {
+          if (!response || !response.ok) throw new Error("Could not load community data.");
+          return response.json();
+        })
+        .then((json) => {
+          if (request.signal.aborted || seq !== state.community.seq || requestDataSource !== dataSource) return;
+          if (state.community.request === request) state.community.request = null;
+          applyCommunityPayload(json, "demo");
+        })
+        .catch(() => {
+          if (seq === state.community.seq) invalidateCommunityData();
+        });
       return;
     }
     renderCommunity();
@@ -3423,7 +3017,7 @@
   }
 
   async function maybeRefreshCommunity({ allowConnecting = false } = {}) {
-    if (state.demoMode || document.hidden) return;
+    if (dataSource.isDemo || document.hidden) return;
     if (state.community.request) return;
     const connecting = allowConnecting && state.connectionState === "connecting";
     if (state.connectionState !== "live" && !connecting) return;
@@ -3432,14 +3026,16 @@
     if (now - state.community.lastAttemptAt < COMMUNITY_REFRESH_MS) return;
     const request = new AbortController();
     const seq = ++state.community.seq;
+    const requestDataSource = dataSource;
     state.community.request = request;
     state.community.lastAttemptAt = now;
     const timeout = setTimeout(() => request.abort(), 8000);
     try {
-      const response = await fetch("/api/community", { cache: "no-store", signal: request.signal });
+      const response = await dataSource.fetchCommunity(request.signal);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const json = await response.json();
-      if (request.signal.aborted || seq !== state.community.seq || state.demoMode
+      if (request.signal.aborted || seq !== state.community.seq || requestDataSource !== dataSource
+        || dataSource.isDemo
         || (state.connectionState !== "live" && state.connectionState !== "connecting")) return;
       if (state.community.request === request) state.community.request = null;
       applyCommunityPayload(json, "live");
@@ -3456,12 +3052,12 @@
   });
   communityCloseBtn.addEventListener("click", () => setCommunityOpen(false));
   communityBodyEl.addEventListener("click", (event) => {
-    if (!state.demoMode) return;
+    if (!dataSource.isDemo) return;
     const link = event.target instanceof Element ? event.target.closest(".community-collection-link") : null;
     if (!link || !communityBodyEl.contains(link)) return;
     event.preventDefault();
     const id = link.dataset.communityCollection || "";
-    if (!collections.length) collections = demoCollections;
+    if (!collections.length && typeof dataSource.getCollections === "function") collections = dataSource.getCollections();
     const group = collections.find((item) => item.id === id);
     if (!group) {
       pendingCollections = [];
@@ -3622,7 +3218,7 @@
     const spans = traceRouteLeg(from, to);
     if (!spans.length) return "charted";
     const dim = from.dimension;
-    const cache = state.demoMode ? state.demoTileCache : state.tileCache;
+    const cache = state.tileCache;
     const layers = state.showElevation ? ["|elev|", "|"] : ["|", "|elev|"];
     const dimTiles = state.data?.tiles?.[dim];
     let hasGap = false;
@@ -3643,7 +3239,7 @@
           checkedTiles.set(cacheRegionKey, { status: "missing" });
         } else {
           const entry = layers.map(layer => cache.get(dim + layer + region))
-            .find(tile => tile?.img && (state.demoMode || tile.revision === rev));
+            .find(tile => tile?.img && tile.revision === rev);
           if (!entry) {
             checkedTiles.set(cacheRegionKey, { status: "unloaded" });
           } else {
@@ -3877,7 +3473,7 @@
   }
 
   function routeModeKey() {
-    return state.demoMode ? "demo" : "live";
+    return dataSource.scopeKey === "demo" ? "demo" : "live";
   }
 
   function routeStorageKey() {
@@ -3913,7 +3509,7 @@
 
   function updateRouteLibraryScopeNote() {
     if (!routeLibraryScopeNote) return;
-    routeLibraryScopeNote.textContent = state.demoMode
+    routeLibraryScopeNote.textContent = dataSource.isDemo
       ? "Demo Preview routes stay in this browser and are kept separate from live routes."
       : "Saved routes stay in this browser only and are kept separate from Demo Preview.";
   }
@@ -4409,10 +4005,10 @@
     const region = `${rx},${rz}`;
     if (!checkedTiles.has(region)) {
       const rev = state.data?.tiles?.[dim]?.[region];
-      const cache = state.demoMode ? state.demoTileCache : state.tileCache;
+      const cache = state.tileCache;
       const layers = state.showElevation ? ["|elev|", "|"] : ["|", "|elev|"];
       const entry = rev === undefined ? null : layers.map(layer => cache.get(dim + layer + region))
-        .find(tile => tile?.img && (state.demoMode || tile.revision === rev));
+        .find(tile => tile?.img && tile.revision === rev);
       checkedTiles.set(region, entry ? routeMask(entry.img, size) : null);
     }
     const mask = checkedTiles.get(region);
@@ -4695,7 +4291,6 @@
       if (focusButton) routeSearch.focus();
     } else if (focusButton) routeBtn.focus({preventScroll: true});
   }
-  loadRouteDraft();
   routeBtn.addEventListener("click", () => setRouteOpen(routePanel.classList.contains("hidden")));
   document.getElementById("routeSidebarBtn").addEventListener("click", () => {
     if (window.innerWidth <= 960) setSidebarOpen(false);
@@ -4709,42 +4304,49 @@
   const demoTourPrevBtn = document.getElementById("demoTourPrevBtn");
   const demoTourNextBtn = document.getElementById("demoTourNextBtn");
   let demoTourStep = -1;
-  let pendingDemoTour = !embedded && state.demoMode && new URLSearchParams(window.location.search).get("tour") === "1";
+  let pendingDemoTour = !embedded && initialDemoRequested && new URLSearchParams(window.location.search).get("tour") === "1";
 
   function syncDemoTourBar() {
-    demoTourBar.classList.toggle("hidden", !state.demoMode);
-    const active = state.demoMode && demoTourStep >= 0;
+    const show = Boolean(dataSource.capabilities.showTourBar);
+    demoTourBar.classList.toggle("hidden", !show);
+    const active = show && demoTourStep >= 0;
     demoTourStartWrap.classList.toggle("hidden", active);
     demoTourActiveWrap.classList.toggle("hidden", !active);
     if (!active) return;
-    const stop = state.pins.find(pin => pin.id === DEMO_TOUR_STOPS[demoTourStep]);
-    demoTourStepLabel.textContent = `Stop ${demoTourStep + 1} of ${DEMO_TOUR_STOPS.length} · ${stop ? stop.name : "Landmark"}`;
+    const stops = getDataSourceTourStops();
+    const stop = state.pins.find(pin => pin.id === stops[demoTourStep]);
+    demoTourStepLabel.textContent = `Stop ${demoTourStep + 1} of ${stops.length} · ${stop ? stop.name : "Landmark"}`;
     demoTourPrevBtn.disabled = demoTourStep === 0;
-    demoTourNextBtn.disabled = demoTourStep >= DEMO_TOUR_STOPS.length - 1;
+    demoTourNextBtn.disabled = demoTourStep >= stops.length - 1;
   }
 
   function startDemoPortalTour() {
-    if (!state.demoMode) return;
-    if (!collections.length) collections = demoCollections;
+    if (!dataSource.capabilities.showTourBar) return;
+    if (!collections.length && typeof dataSource.getCollections === "function") {
+      collections = dataSource.getCollections();
+    }
+    const stops = getDataSourceTourStops();
+    if (!stops.length) return;
     selectedCollections = new Set(["demo-portal-tour"]);
     syncCollectionFilter();
     sharedRoute = true;
     openCrossingLeg = null;
-    routeIds = [...DEMO_TOUR_STOPS];
+    routeIds = [...stops];
     routeVisible.checked = true;
     sharedRouteControls.classList.add("hidden");
     demoTourStep = 0;
     renderRouteLibrary();
     syncRoute();
     setRouteOpen(true, false);
-    focusPin(DEMO_TOUR_STOPS[0], true);
+    focusPin(stops[0], true);
     syncDemoTourBar();
   }
 
   function stepDemoPortalTour(delta) {
     if (demoTourStep < 0) return;
-    demoTourStep = Math.max(0, Math.min(DEMO_TOUR_STOPS.length - 1, demoTourStep + delta));
-    focusPin(DEMO_TOUR_STOPS[demoTourStep], true);
+    const stops = getDataSourceTourStops();
+    demoTourStep = Math.max(0, Math.min(stops.length - 1, demoTourStep + delta));
+    focusPin(stops[demoTourStep], true);
     syncDemoTourBar();
   }
 
@@ -4861,7 +4463,7 @@
     const selectedIds = selectedPackRouteIds.size > 0 ? selectedPackRouteIds : undefined;
     const res = AtlasDomain.encodeRoutePackShareUrl(window.location.href, savedRoutes, {
       selectedIds,
-      demoMode: state.demoMode,
+      demoMode: dataSource.isDemo,
     });
     if (!res.ok) {
       setRouteLibraryStatus(res.error);
@@ -5016,7 +4618,7 @@
     const area = getCoverageAreaPin();
     const bounds = coverageBounds(area, tileSize);
     const { minRx, maxRx, minRz, maxRz } = bounds;
-    const key = [state.demoMode, dim, area?.id, area?.name, area?.x, area?.z, area?.radius,
+    const key = [dataSource.scopeKey, dim, area?.id, area?.name, area?.x, area?.z, area?.radius,
       minRx, maxRx, minRz, maxRz, bounds.clipped].join("|");
     if (state.coverage.key === key) return;
 
@@ -5029,28 +4631,18 @@
 
   async function fetchCoverage(dim, tileSize, area, bounds) {
     const request = new AbortController();
+    const requestDataSource = dataSource;
     state.coverage.request = request;
     const { minRx, maxRx, minRz, maxRz } = bounds;
     try {
-      let payload;
-      if (state.demoMode) {
-        const index = state.data.tiles?.[dim];
-        const rendered = [];
-        for (let rz = minRz; rz <= maxRz; rz++) {
-          for (let rx = minRx; rx <= maxRx; rx++) {
-            const key = rx + "," + rz;
-            if (index?.[key] !== undefined) rendered.push(key);
-          }
-        }
-        payload = { rendered, queued: [], hasRenderedTiles: Boolean(index && Object.keys(index).length) };
-      } else {
-        const params = new URLSearchParams({ dim, minRx, maxRx, minRz, maxRz });
-        const response = await fetch("/api/coverage?" + params, { cache: "no-store", signal: request.signal });
-        if (response.status === 404) throw new Error("Terrain rendering is disabled.");
-        if (!response.ok) throw new Error("Could not load coverage (HTTP " + response.status + ").");
-        payload = await response.json();
+      const response = await dataSource.fetchCoverage({ dim, minRx, maxRx, minRz, maxRz }, request.signal);
+      if (requestDataSource !== dataSource) return;
+      if (response.status === 404) throw new Error("Terrain rendering is disabled.");
+      if (!response.ok) throw new Error("Could not load coverage (HTTP " + response.status + ").");
+      const payload = await response.json();
+      if (!request.signal.aborted && requestDataSource === dataSource) {
+        applyCoveragePayload(payload, dim, tileSize, area, bounds);
       }
-      if (!request.signal.aborted) applyCoveragePayload(payload, dim, tileSize, area, bounds);
     } catch (error) {
       if (!request.signal.aborted) {
         coverageSummaryEl.textContent = error instanceof TypeError
@@ -5094,13 +4686,13 @@
     const label = getDimMeta(dim).label + (area ? " · " + area.name : "");
     const queueCount = payload.queueTruncated ? "at least " + queuedCount : queuedCount;
     coverageSummaryEl.textContent = label + " · " + renderedCount + " of " + total + " tiles rendered"
-      + (state.demoMode ? "" : " · " + queueCount + " with known queued chunks")
+      + (dataSource.isDemo ? "" : " · " + queueCount + " with known queued chunks")
       + " · " + gapCount + " with no map data or known queue.";
     const notes = [];
     if (!payload.hasRenderedTiles) notes.push("No rendered tiles in this dimension.");
     if (clipped) notes.push("Showing the centre 16 × 16 tiles. Zoom in for a closer view.");
     if (payload.queueTruncated) notes.push("Queue coverage is incomplete.");
-    if (state.demoMode) notes.push("Queue positions are unavailable in Demo Preview.");
+    if (dataSource.isDemo) notes.push("Queue positions are unavailable in Demo Preview.");
     coverageDetailEl.textContent = notes.join(" ");
   }
 
@@ -5300,7 +4892,7 @@
     });
 
     const sig = players.length === 0
-      ? `empty|${state.demoMode}`
+      ? `empty|${dataSource.scopeKey}`
       : filtered.length === 0
         ? `nomatch|${query}`
         : `${state.activeDimension}|${state.selectedUuid || ""}|` + filtered.map((p) => {
@@ -5317,11 +4909,11 @@
         <div class="empty-state">
           <p><strong>No players online right now.</strong></p>
           <p>When players join your Fabric server, they'll appear here and on the live map automatically.</p>
-          ${!state.demoMode ? '<button id="emptyDemoBtn" class="empty-demo-btn" type="button">Preview with Demo Players</button>' : ""}
+          ${dataSource.capabilities.allowEmptyDemoButton ? '<button id="emptyDemoBtn" class="empty-demo-btn" type="button">Preview with Demo Players</button>' : ""}
         </div>
       `;
       const btn = document.getElementById("emptyDemoBtn");
-      if (btn) btn.addEventListener("click", () => setDemoMode(true));
+      if (btn) btn.addEventListener("click", () => enterDemoMode());
       return;
     }
 
@@ -5788,39 +5380,7 @@
       createdBy,
     };
 
-    if (state.demoMode) {
-      const now = Date.now();
-      let saved;
-      if (state.modal.mode === "edit" && state.modal.pinId) {
-        const idx = demoPins.findIndex((p) => p.id === state.modal.pinId);
-        if (idx === -1) {
-          showModalError("Pin no longer exists.");
-          return;
-        }
-        if (demoPins[idx].locked) {
-          showModalError("This pin is locked by an admin.");
-          return;
-        }
-        saved = { ...demoPins[idx], ...payload, updatedAt: now };
-        demoPins[idx] = saved;
-      } else {
-        saved = {
-          id: "demo-" + now.toString(36) + "-" + Math.random().toString(36).slice(2, 6),
-          ...payload,
-          createdAt: now,
-          updatedAt: now,
-          locked: false,
-        };
-        demoPins.push(saved);
-      }
-      state.pins = demoPins.map((p) => ({ ...p }));
-      closePinModal();
-      if (!inCollectionView(saved)) showAllCollections("Showing all places so your new pin is visible.");
-      focusPin(saved.id, true);
-      return;
-    }
-
-    // Live Mode REST call
+    const requestDataSource = dataSource;
     state.modal.submitting = true;
     pinModalSaveBtn.disabled = true;
     pinModalSaveBtn.textContent = "Saving…";
@@ -5828,12 +5388,8 @@
 
     try {
       const isEdit = state.modal.mode === "edit" && state.modal.pinId;
-      const url = isEdit ? `/api/pins?id=${encodeURIComponent(state.modal.pinId)}` : "/api/pins";
-      const res = await fetch(url, {
-        method: isEdit ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      const res = await dataSource.savePin({ id: isEdit ? state.modal.pinId : null, payload });
+      if (requestDataSource !== dataSource) return;
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         const errMsg = body.error || (res.status === 403 ? "Locked by admin or editing disabled." : `Failed to save pin (HTTP ${res.status}).`);
@@ -5850,7 +5406,7 @@
       } else {
         closePinModal();
       }
-      pollStatus();
+      requestStatusRefresh();
     } catch {
       showModalError("Network error while saving pin. Please try again.");
     } finally {
@@ -5865,19 +5421,12 @@
     if (!pin || pin.locked || !canEditPins()) return;
 
     pinCardErrorEl.classList.add("hidden");
-
-    if (state.demoMode) {
-      const idx = demoPins.findIndex((p) => p.id === pinId);
-      if (idx >= 0) demoPins.splice(idx, 1);
-      state.pins = demoPins.map((p) => ({ ...p }));
-      clearSelection();
-      return;
-    }
-
+    const requestDataSource = dataSource;
     pinCardDeleteBtn.disabled = true;
     pinCardDeleteBtn.textContent = "Deleting…";
     try {
-      const res = await fetch(`/api/pins?id=${encodeURIComponent(pinId)}`, { method: "DELETE" });
+      const res = await dataSource.deletePin(pinId);
+      if (requestDataSource !== dataSource) return;
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         const errMsg = body.error || (res.status === 403 ? "Locked by admin or editing disabled." : `Delete failed (HTTP ${res.status}).`);
@@ -5889,7 +5438,7 @@
       }
       state.pins = state.pins.filter((p) => p.id !== pinId);
       clearSelection();
-      pollStatus();
+      requestStatusRefresh();
     } catch {
       pinCardErrorEl.textContent = "Network error while deleting pin.";
       pinCardErrorEl.classList.remove("hidden");
@@ -6353,133 +5902,22 @@
     cursorInspectEl.classList.remove("muted");
   }
 
-  function isDemoChunkExplored(dimId, wx, wz) {
-    const cx = Math.floor(wx / 16);
-    const cz = Math.floor(wz / 16);
-    const chunkNoise = Math.sin(cx * 0.55 + cz * 0.31) * 2.4 + Math.cos(cx * 0.27 - cz * 0.63) * 1.9;
-    const dist = Math.hypot(cx, cz);
-
-    if (dimId === "minecraft:the_end") {
-      if (dist < 10.5 + chunkNoise * 0.5) return true;
-      // Bridge & platform south toward Enderman XP farm (0, 120 -> chunk 0, 7.5)
-      if (Math.abs(cx) <= 1 && cz >= 0 && cz <= 12) return true;
-      if (Math.hypot(cx - 14, cz + 10) < 4.5 + chunkNoise * 0.4) return true;
-      if (Math.hypot(cx + 15, cz - 9) < 4.2 + chunkNoise * 0.35) return true;
-      return false;
-    }
-
-    if (dimId === "minecraft:the_nether") {
-      if (dist < 8.5 + chunkNoise * 0.65) return true;
-      // Cardinal ice-boat highway corridors
-      if (Math.abs(cx) <= 1 && Math.abs(cz) <= 22) return true;
-      if (Math.abs(cz) <= 1 && Math.abs(cx) <= 22) return true;
-      // Explored pocket around NetherRunner (-35, 60 -> chunk -2, 3) & outpost
-      if (Math.hypot(cx + 10, cz - 11) < 4.4 + chunkNoise * 0.4) return true;
-      return false;
-    }
-
-    // Overworld: organic explored continent around spawn + arms to demo bases/farms + outposts
-    if (dist < 13.5 + chunkNoise * 1.1) return true;
-    // Corridor & pocket around Alex's Cliffside Base (145, -110 -> chunk 9, -7)
-    if (Math.hypot(cx - 11, cz + 8) < 5.2 + chunkNoise * 0.5) return true;
-    // Corridor & pocket around Iron Farm (-184, 128 -> chunk -12, 8)
-    if (Math.hypot(cx + 12, cz - 9) < 5.5 + chunkNoise * 0.5) return true;
-    // Pocket around KaiBuilder (210, 185 -> chunk 13, 11)
-    if (Math.hypot(cx - 14, cz - 12) < 5.8 + chunkNoise * 0.5) return true;
-    // Winding river/trail exploration arm to the northwest
-    const armDist = Math.abs(cz + cx * 0.65 + Math.sin(cx * 0.35) * 2.2);
-    if (cx < -6 && cx > -26 && armDist < 2.1) return true;
-    return false;
-  }
-
-  function sampleDemoSurface(dimId, wx, wz) {
-    if (!isDemoChunkExplored(dimId, wx, wz)) {
-      return { y: null, biome: null };
-    }
-    const n1 = Math.sin(wx * 0.008) * Math.cos(wz * 0.008);
-    const n2 = Math.sin((wx + wz) * 0.019) * 0.45;
-    const n3 = Math.cos((wx - wz * 1.3) * 0.041) * 0.2;
-    const h = n1 + n2 + n3;
-
-    if (dimId === "minecraft:the_end") {
-      const dist = Math.hypot(wx, wz);
-      const island = dist < 150 + n2 * 45 || (h > 0.72 && dist > 230);
-      if (!island) return { y: null, biome: null };
-      return { y: Math.round(58 + h * 18), biome: dist < 170 ? "minecraft:the_end" : "minecraft:end_highlands" };
-    }
-    if (dimId === "minecraft:the_nether") {
-      const y = h < -0.35 ? 31 : Math.round(52 + (h + 0.35) * 65);
-      const biome = h < -0.35 ? "minecraft:nether_wastes" : h > 0.55 ? "minecraft:crimson_forest" : "minecraft:soul_sand_valley";
-      return { y, biome };
-    }
-    // Overworld with tall 2032-style peaks in demo
-    let y;
-    if (h < -0.32) {
-      y = Math.round(62 + (h + 0.32) * 85);
-    } else if (h < 0.6) {
-      y = Math.round(64 + (h + 0.32) * 105);
-    } else {
-      const peak = h - 0.6;
-      y = Math.round(160 + peak * 340 + peak * peak * 520);
-    }
-    let biome;
-    if (h < -0.32) biome = "minecraft:deep_ocean";
-    else if (h < -0.22) biome = "minecraft:beach";
-    else if (h < 0.25) biome = "minecraft:plains";
-    else if (h < 0.6) biome = "terralith:shield";
-    else if (h < 0.92) biome = "terralith:alpine_highlands";
-    else biome = "terralith:glacial_chasm";
-    return { y, biome };
-  }
-
-  function elevationColorRgb(y) {
-    const stops = [
-      [-64, 16, 42, 104],
-      [0, 18, 92, 152],
-      [64, 24, 156, 156],
-      [112, 56, 184, 84],
-      [160, 232, 212, 72],
-      [260, 232, 114, 36],
-      [360, 212, 56, 120],
-      [900, 216, 128, 224],
-      [2032, 244, 247, 251],
-    ];
-    if (y <= stops[0][0]) return [stops[0][1], stops[0][2], stops[0][3]];
-    for (let i = 1; i < stops.length; i++) {
-      if (y <= stops[i][0]) {
-        const a = stops[i - 1];
-        const b = stops[i];
-        const t = (y - a[0]) / (b[0] - a[0]);
-        return [
-          Math.round(a[1] + (b[1] - a[1]) * t),
-          Math.round(a[2] + (b[2] - a[2]) * t),
-          Math.round(a[3] + (b[3] - a[3]) * t),
-        ];
-      }
-    }
-    const last = stops[stops.length - 1];
-    return [last[1], last[2], last[3]];
-  }
-
   function scheduleCursorInspect(rx, rz) {
     if (coverageOpen()) return;
     const dim = state.activeDimension;
-    if (state.demoMode) {
-      const sample = sampleDemoSurface(dim, rx, rz);
-      setCursorInspectDisplay(sample.y, sample.biome);
-      return;
-    }
-    const key = `${dim}|${rx},${rz}`;
+    const key = `${dataSource.scopeKey}|${dim}|${rx},${rz}`;
     if (key === state.lastInspectKey) return;
     state.lastInspectKey = key;
     if (state.inspectTimer) clearTimeout(state.inspectTimer);
     state.inspectTimer = setTimeout(async () => {
       const seq = ++state.inspectSeq;
+      const requestDataSource = dataSource;
       try {
-        const res = await fetch(`/api/inspect?dim=${encodeURIComponent(dim)}&x=${rx}&z=${rz}`, { cache: "no-store" });
-        if (!res.ok || seq !== state.inspectSeq || dim !== state.activeDimension) return;
+        const res = await dataSource.fetchInspect(dim, rx, rz);
+        if (!res || !res.ok || seq !== state.inspectSeq || dim !== state.activeDimension
+          || requestDataSource !== dataSource) return;
         const json = await res.json();
-        if (seq !== state.inspectSeq) return;
+        if (seq !== state.inspectSeq || requestDataSource !== dataSource) return;
         setCursorInspectDisplay(json.y, json.biome);
       } catch {
         // Ignore transient inspect errors
@@ -6502,12 +5940,19 @@
   function getOrFetchTile(dimId, rx, rz, rev) {
     const elev = state.showElevation;
     const cacheKey = elev ? `${dimId}|elev|${rx},${rz}` : `${dimId}|${rx},${rz}`;
-    if (state.demoMode) {
-      let tile = state.demoTileCache.get(cacheKey);
-      if (!tile) {
-        const img = elev ? buildDemoElevationTile(dimId, rx, rz) : buildDemoTerrainTile(dimId, rx, rz);
-        tile = { img, retryAt: 0 };
-        state.demoTileCache.set(cacheKey, tile);
+    if (typeof dataSource.renderTile === "function") {
+      let tile = state.tileCache.get(cacheKey);
+      if (!tile || tile.revision !== rev) {
+        tile = {
+          img: dataSource.renderTile(dimId, rx, rz, elev ? "elevation" : "terrain"),
+          revision: rev,
+          retryAt: 0,
+          lastUsedFrame: renderFrameSeq,
+        };
+        state.tileCache.set(cacheKey, tile);
+        pruneTileCache();
+      } else {
+        tile.lastUsedFrame = renderFrameSeq;
       }
       return tile;
     }
@@ -6543,145 +5988,17 @@
         entry.pending = false;
         entry.retryAt = performance.now() + 5000;
       };
-      const layerParam = elev ? "&layer=elevation" : "";
-      img.src = `/api/tiles?dim=${encodeURIComponent(dimId)}&rx=${rx}&rz=${rz}&v=${rev}${layerParam}`;
+      const tileUrl = dataSource.getTileUrl(dimId, rx, rz, rev);
+      const url = new URL(tileUrl, window.location.href);
+      url.searchParams.delete("x");
+      url.searchParams.delete("z");
+      url.searchParams.set("rx", String(rx));
+      url.searchParams.set("rz", String(rz));
+      if (elev) url.searchParams.set("layer", "elevation");
+      img.src = url.pathname + url.search;
     }
 
     return entry;
-  }
-
-  function buildDemoElevationTile(dimId, rx, rz) {
-    const size = 128;
-    const c = document.createElement("canvas");
-    c.width = size;
-    c.height = size;
-    const tctx = c.getContext("2d");
-    const imgData = tctx.createImageData(size, size);
-    const data = imgData.data;
-    const heights = new Array(size * size);
-    const scale = state.tileSize / size;
-
-    for (let py = 0; py < size; py++) {
-      const wz = rz * state.tileSize + py * scale;
-      for (let px = 0; px < size; px++) {
-        const wx = rx * state.tileSize + px * scale;
-        heights[py * size + px] = sampleDemoSurface(dimId, wx, wz).y;
-      }
-    }
-
-    for (let py = 0; py < size; py++) {
-      for (let px = 0; px < size; px++) {
-        const i = py * size + px;
-        const y = heights[i];
-        const idx = i * 4;
-        if (y === null || y === undefined) {
-          data[idx + 3] = 0;
-          continue;
-        }
-        const [r, g, b] = elevationColorRgb(y);
-        const band = Math.floor(y / 32);
-        const northY = py > 0 ? heights[i - size] : y;
-        const westY = px > 0 ? heights[i - 1] : y;
-        const contour =
-          (northY !== null && Math.floor(northY / 32) !== band) ||
-          (westY !== null && Math.floor(westY / 32) !== band);
-        const mult = contour ? 0.55 : 1.0;
-        data[idx] = Math.round(r * mult);
-        data[idx + 1] = Math.round(g * mult);
-        data[idx + 2] = Math.round(b * mult);
-        data[idx + 3] = 255;
-      }
-    }
-
-    tctx.putImageData(imgData, 0, 0);
-    return c;
-  }
-
-  function buildDemoTerrainTile(dimId, rx, rz) {
-    const size = 128;
-    const c = document.createElement("canvas");
-    c.width = size;
-    c.height = size;
-    const tctx = c.getContext("2d");
-    const imgData = tctx.createImageData(size, size);
-    const data = imgData.data;
-
-    const scale = state.tileSize / size;
-    for (let py = 0; py < size; py++) {
-      const wz = rz * state.tileSize + py * scale;
-      for (let px = 0; px < size; px++) {
-        const wx = rx * state.tileSize + px * scale;
-        const idx = (py * size + px) * 4;
-
-        if (!isDemoChunkExplored(dimId, wx, wz)) {
-          data[idx + 3] = 0;
-          continue;
-        }
-
-        const n1 = Math.sin(wx * 0.008) * Math.cos(wz * 0.008);
-        const n2 = Math.sin((wx + wz) * 0.019) * 0.45;
-        const n3 = Math.cos((wx - wz * 1.3) * 0.041) * 0.2;
-        const h = n1 + n2 + n3;
-
-        if (dimId === "minecraft:the_end") {
-          const dist = Math.hypot(wx, wz);
-          const island = dist < 150 + n2 * 45 || (h > 0.72 && dist > 230);
-          if (!island) {
-            data[idx + 3] = 0;
-            continue;
-          }
-          const shade = 0.85 + Math.max(-0.2, Math.min(0.2, n3));
-          data[idx] = Math.round(218 * shade);
-          data[idx + 1] = Math.round(212 * shade);
-          data[idx + 2] = Math.round(158 * shade);
-          data[idx + 3] = 255;
-        } else if (dimId === "minecraft:the_nether") {
-          if (h < -0.35) {
-            data[idx] = 226;
-            data[idx + 1] = 94;
-            data[idx + 2] = 26;
-            data[idx + 3] = 255;
-          } else if (h > 0.65) {
-            data[idx] = 54;
-            data[idx + 1] = 24;
-            data[idx + 2] = 26;
-            data[idx + 3] = 255;
-          } else {
-            const shade = 0.85 + n3 * 0.5;
-            data[idx] = Math.round(112 * shade);
-            data[idx + 1] = Math.round(44 * shade);
-            data[idx + 2] = Math.round(44 * shade);
-            data[idx + 3] = 255;
-          }
-        } else {
-          // Overworld procedural demo (water, sand, grass, forest, mountain, snow)
-          let r, g, b;
-          if (h < -0.32) {
-            const depth = Math.min(1, (-0.32 - h) * 1.4);
-            r = 56 * (1 - depth) + 22 * depth;
-            g = 138 * (1 - depth) + 54 * depth;
-            b = 194 * (1 - depth) + 114 * depth;
-          } else if (h < -0.22) {
-            r = 216; g = 205; b = 152;
-          } else if (h < 0.25) {
-            r = 104; g = 158; b = 74;
-          } else if (h < 0.6) {
-            r = 62; g = 112; b = 52;
-          } else if (h < 0.92) {
-            r = 124; g = 128; b = 134;
-          } else {
-            r = 236; g = 242; b = 248;
-          }
-          const shade = h < -0.32 ? 1.0 : 1.0 + n3 * 0.45;
-          data[idx] = Math.max(0, Math.min(255, Math.round(r * shade)));
-          data[idx + 1] = Math.max(0, Math.min(255, Math.round(g * shade)));
-          data[idx + 2] = Math.max(0, Math.min(255, Math.round(b * shade)));
-          data[idx + 3] = 255;
-        }
-      }
-    }
-    tctx.putImageData(imgData, 0, 0);
-    return c;
   }
 
   function drawTerrain(width, height, dpr) {
@@ -7953,7 +7270,7 @@
       z,
       zoom,
       layers,
-      demo: state.demoMode,
+      demo: dataSource.isDemo,
       collections: selectedCollections,
       routeStops: sharedStops,
       routeVisible: routeVisible.checked,
@@ -8681,7 +7998,8 @@
   });
 
   demoToggleBtn.addEventListener("click", () => {
-    setDemoMode(!state.demoMode);
+    if (dataSource.capabilities.showDemoBanner) enterLiveMode();
+    else enterDemoMode();
   });
 
   cardCloseBtn.addEventListener("click", clearSelection);
@@ -8923,7 +8241,7 @@
   });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
-      pollStatus();
+      requestStatusRefresh();
     }
   });
 
@@ -8980,52 +8298,66 @@
   }
 
   // Boot (parse initial URL hash deep-link before first poll so it wins over spawn-center)
-  const initialEventId = new URLSearchParams(window.location.search).get("event");
-  if (initialEventId && initialEventId.length <= 120) {
-    state.community.pendingEventId = initialEventId;
-  }
-  state.pendingDeepLink = parseMapHash(window.location.hash);
-  if (state.pendingDeepLink) {
-    const dl = state.pendingDeepLink;
-    state.activeDimension = dl.dimension;
-    document.body.setAttribute("data-dimension", dl.dimension in DIMENSION_META ? dl.dimension : "custom");
-    state.camera.x = state.camera.targetX = dl.x;
-    state.camera.z = state.camera.targetZ = dl.z;
-    if (dl.zoom !== null) {
-      state.camera.zoom = state.camera.targetZoom = dl.zoom;
+  async function boot() {
+    if (initialDemoRequested) {
+      const demoModule = await DataSource.loadDemoAdapter("map");
+      dataSource = demoModule.createMapDemoAdapter();
     }
-    state.camera.initialized = true;
+    loadRouteDraft();
+    const initialEventId = new URLSearchParams(window.location.search).get("event");
+    if (initialEventId && initialEventId.length <= 120) {
+      state.community.pendingEventId = initialEventId;
+    }
+    state.pendingDeepLink = parseMapHash(window.location.hash);
+    if (state.pendingDeepLink) {
+      const dl = state.pendingDeepLink;
+      state.activeDimension = dl.dimension;
+      document.body.setAttribute("data-dimension", dl.dimension in DIMENSION_META ? dl.dimension : "custom");
+      state.camera.x = state.camera.targetX = dl.x;
+      state.camera.z = state.camera.targetZ = dl.z;
+      if (dl.zoom !== null) {
+        state.camera.zoom = state.camera.targetZoom = dl.zoom;
+      }
+      state.camera.initialized = true;
+    }
+    if (embedded) setupEmbed();
+    restoreAtlasView();
+    WebCore.installCommands({
+      embedded,
+      commands: mapCommands,
+      blocked: () => state.modal.open,
+      onMapTheme(theme) {
+        state.theme = theme;
+        const daylight = theme === "daylight";
+        mapPalette = daylight || theme === "high-contrast" ? {
+          bg: daylight ? "#e6eef1" : "#000000",
+          mist: daylight ? "#6c94ac" : "#8999ab",
+          gridMajor: daylight ? "#708898" : "#97a6b6",
+          gridMinor: daylight ? "#c5d5dc" : "#46505a",
+          patternInk: daylight ? "#c7d3da" : "#343e4b",
+          color: daylight ? "#00664d" : "#ffdf36",
+        } : null;
+        syncHolidayMode();
+      },
+    });
+    setSidebarOpen(state.sidebarOpen);
+    resizeCanvas();
+    renderPinCategoryChips();
+    updatePinEditControls();
+    if (state.community.pendingEventId) {
+      if (dataSource.isDemo) applyDemoCommunity();
+      else maybeRefreshCommunity({ allowConnecting: true });
+    }
+    startStatusSubscription();
+    if (dataSource.isDemo) {
+      refreshCollections();
+    } else {
+      maybeRefreshCommunity({ allowConnecting: true });
+    }
+    requestAnimationFrame(renderFrame);
   }
-  let mapPalette = null;
-  if (embedded) setupEmbed();
-  restoreAtlasView();
-  WebCore.installCommands({
-    embedded,
-    commands: mapCommands,
-    blocked: () => state.modal.open,
-    onMapTheme(theme) {
-      state.theme = theme;
-      const daylight = theme === "daylight";
-      mapPalette = daylight || theme === "high-contrast" ? {
-        bg: daylight ? "#e6eef1" : "#000000",
-        mist: daylight ? "#6c94ac" : "#8999ab",
-        gridMajor: daylight ? "#708898" : "#97a6b6",
-        gridMinor: daylight ? "#c5d5dc" : "#46505a",
-        patternInk: daylight ? "#c7d3da" : "#343e4b",
-        color: daylight ? "#00664d" : "#ffdf36",
-      } : null;
-      syncHolidayMode();
-    },
+
+  boot().catch((error) => {
+    console.error(error);
   });
-  setSidebarOpen(state.sidebarOpen);
-  resizeCanvas();
-  renderPinCategoryChips();
-  updatePinEditControls();
-  if (state.community.pendingEventId) {
-    if (state.demoMode) applyDemoCommunity();
-    else maybeRefreshCommunity({ allowConnecting: true });
-  }
-  pollStatus();
-  setInterval(pollStatus, POLL_INTERVAL_MS);
-  requestAnimationFrame(renderFrame);
 })();

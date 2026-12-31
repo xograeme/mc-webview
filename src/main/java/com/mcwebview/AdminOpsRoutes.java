@@ -107,7 +107,9 @@ final class AdminOpsRoutes {
         var parsed = router.parseJsonObject(req);
         if (parsed.error() != null) return router.withPin(parsed.error());
         try {
-            return router.withPin(router.json(200, ops.updateTuning(parsed.body()).toString()));
+            JsonObject updated = ops.updateTuning(parsed.body());
+            notifyStreams();
+            return router.withPin(router.json(200, updated.toString()));
         } catch (java.util.ConcurrentModificationException ex) {
             return router.withPin(router.jsonError(409, "Settings changed. Refresh and try again."));
         } catch (IllegalArgumentException ex) {
@@ -265,7 +267,20 @@ final class AdminOpsRoutes {
         } catch (IOException ex) {
             return router.withPin(router.jsonError(500, "Could not save experiment settings"));
         }
+        notifyStreams();
         return router.withPin(router.json(200, HttpRouter.GSON.toJson(result)));
+    }
+
+    String adminSnapshotJson() {
+        JsonObject payload = new JsonObject();
+        payload.add("metrics", router.ops().metrics(null));
+        payload.add("players", router.ops().adminPlayersJson());
+        return HttpRouter.GSON.toJson(payload);
+    }
+
+    private void notifyStreams() {
+        router.sseHub().notifyPublicChanged();
+        router.sseHub().notifyAdminChanged();
     }
 
     Response handleHistory(Request req) {
@@ -338,6 +353,9 @@ final class AdminOpsRoutes {
             return router.withPin(router.jsonError(405, "Method Not Allowed"));
         }
         int status = router.ops().alertTest();
+        if (status == 202) {
+            notifyStreams();
+        }
         return switch (status) {
             case 202 -> router.withPin(router.json(202, "{\"status\":\"queued\"}"));
             case 403 -> router.withPin(router.jsonError(403, "Enable alert delivery and turn off maintenance mute"));
@@ -417,6 +435,7 @@ final class AdminOpsRoutes {
             JsonObject res = new JsonObject();
             res.addProperty("status", "stopped");
             res.addProperty("cleared", cleared);
+            notifyStreams();
             return router.withPin(router.json(200, HttpRouter.GSON.toJson(res)));
         }
 
@@ -464,6 +483,7 @@ final class AdminOpsRoutes {
             res.addProperty("x", x);
             res.addProperty("z", z);
             res.addProperty("radiusChunks", radius);
+            notifyStreams();
             return router.withPin(router.json(200, HttpRouter.GSON.toJson(res)));
         }
 
@@ -501,6 +521,7 @@ final class AdminOpsRoutes {
             res.addProperty("mode", "world");
             res.addProperty("dimension", dimension);
             res.addProperty("queued", queued);
+            notifyStreams();
             return router.withPin(router.json(200, HttpRouter.GSON.toJson(res)));
         }
 
@@ -539,6 +560,7 @@ final class AdminOpsRoutes {
             res.addProperty("status", "reset");
             res.addProperty("dimension", dimension);
             res.addProperty("deletedFiles", deleted);
+            notifyStreams();
             return router.withPin(router.json(200, HttpRouter.GSON.toJson(res)));
         }
 
@@ -576,6 +598,7 @@ final class AdminOpsRoutes {
         }
         JsonObject res = new JsonObject();
         res.addProperty("status", "sent");
+        notifyStreams();
         return router.withPin(router.json(200, HttpRouter.GSON.toJson(res)));
     }
 
@@ -620,6 +643,7 @@ final class AdminOpsRoutes {
         }
         try {
             JsonObject payload = access.handleAction(parsed.body());
+            notifyStreams();
             return router.withPin(router.json(200, HttpRouter.GSON.toJson(payload)));
         } catch (IllegalArgumentException ex) {
             return router.withPin(router.jsonError(400, ex.getMessage()));

@@ -16,6 +16,7 @@
     formatEventTime,
   } = WebCore;
 
+  const DataSource = globalThis.McWebViewDataSource;
   const TOKEN_KEY = "mcwebview_admin_token";
   const POLL_MS = 3000;
 
@@ -75,10 +76,7 @@
 
   const state = {
     token: loadToken(),
-    demoMode: new URLSearchParams(window.location.search).get("demo") === "1" || window.location.protocol === "file:",
     unlocked: false,
-    pollTimer: null,
-    pollInFlight: false,
     session: 0,
     view: "overview",
     experiments: null,
@@ -88,14 +86,16 @@
     selectedChunkDim: "minecraft:overworld",
     chunkBounds: null,
     hoveredChunk: null,
-    demoQueued: 0,
-    demoPaused: false,
-    demoRendered: 384,
     failedAvatars: new Set(),
     lastPlayersSig: "",
     resetConfirmTimer: null,
     resetConfirming: false,
   };
+
+  const INITIAL_DEMO = new URLSearchParams(window.location.search).get("demo") === "1"
+    || window.location.protocol === "file:";
+  let dataSource = DataSource.createLiveAdminAdapter({ getToken: () => state.token });
+  let adminSubscription = null;
 
   function loadToken() {
     try {
@@ -119,7 +119,7 @@
       uuid: player?.uuid,
       name: player?.name,
       rev: player?.avatarRev,
-      demo: state.demoMode,
+      demo: dataSource.isDemo,
     });
   }
 
@@ -133,12 +133,13 @@
   function setConnState(mode, label) {
     connPillEl.className = "conn-pill " + mode;
     connLabelEl.textContent = label;
-    demoBtn.classList.toggle("active", state.demoMode);
-    demoBtn.setAttribute("aria-pressed", String(state.demoMode));
-    logoutBtn.classList.toggle("hidden", state.demoMode || !state.unlocked);
+    demoBtn.classList.toggle("active", dataSource.isDemo);
+    demoBtn.setAttribute("aria-pressed", String(dataSource.isDemo));
+    logoutBtn.classList.toggle("hidden", dataSource.isDemo || !state.unlocked);
   }
 
   function showGate(errorMsg) {
+    stopAdminSubscription();
     resetServerChecks();
     state.unlocked = false;
     gateEl.classList.remove("hidden");
@@ -161,7 +162,7 @@
     dashboardEl.classList.remove("hidden");
     gateErrorEl.classList.add("hidden");
     tokenInputEl.removeAttribute("aria-invalid");
-    setConnState(state.demoMode ? "demo" : "live", state.demoMode ? "DEMO" : "LIVE");
+    setConnState(dataSource.isDemo ? "demo" : "live", dataSource.isDemo ? "DEMO" : "LIVE");
   }
 
   function setRenderFeedback(msg, isError) {
@@ -174,151 +175,6 @@
     renderFeedbackEl.classList.remove("hidden");
   }
 
-  // Demo Data Generator
-  function generateDemoData() {
-    const scenario = demoScenario;
-    const now = scenario ? scenario.started + (scenario.recovered ? 75000 : 20000) : Date.now();
-    const queued = scenario ? (scenario.recovered ? 32 : 288) : state.demoQueued;
-    const history = [];
-    for (let i = 119; i >= 0; i--) {
-      const ts = now - i * 5000;
-      const wave = Math.sin(ts * 0.00025);
-      const scenarioReading = scenario ? scenarioReadings[(ts - scenario.started) / 5000 + 3] : undefined;
-      const mspt = scenarioReading ?? Math.max(8.5, 16.4 - wave * 5.2 + Math.cos(ts * 0.0007) * 2.1);
-      const tps = scenarioReading !== undefined ? Math.min(20, 1000 / mspt) : Math.max(17.2, Math.min(20.0, 19.8 + wave * 0.45));
-      const ramUsedMb = Math.round(1820 + Math.sin(ts * 0.00018) * 290);
-      const loadedChunks = Math.round(468 + Math.cos(ts * 0.0003) * 34);
-      history.push({
-        ts,
-        tps: Math.round(tps * 10) / 10,
-        mspt: Math.round(mspt * 10) / 10,
-        ramUsedMb,
-        ramMaxMb: 4096,
-        onlineCount: 4,
-        loadedChunks,
-        queuedChunks: queued,
-      });
-    }
-    if (state.demoQueued > 0) {
-      const step = Math.min(state.demoQueued, 16);
-      state.demoQueued -= step;
-      state.demoRendered += step;
-    }
-
-    const owChunks = [];
-    for (let cx = -10; cx <= 10; cx++) {
-      for (let cz = -9; cz <= 9; cz++) {
-        if (Math.hypot(cx, cz) <= 9.5 || Math.hypot(cx - 12, cz + 6) <= 4.5) {
-          owChunks.push([cx, cz]);
-        }
-      }
-    }
-    const netherChunks = [];
-    for (let cx = -5; cx <= 5; cx++) {
-      for (let cz = -5; cz <= 5; cz++) {
-        if (Math.hypot(cx, cz) <= 5.2) netherChunks.push([cx, cz]);
-      }
-    }
-    const endChunks = [];
-    for (let cx = -4; cx <= 4; cx++) {
-      for (let cz = -4; cz <= 4; cz++) {
-        if (Math.hypot(cx, cz) <= 4.2) endChunks.push([cx, cz]);
-      }
-    }
-
-    const current = history[history.length - 1];
-    const metrics = {
-      history,
-      current,
-      serverTime: now,
-      discordConfigured: true,
-      render: {
-        enabled: true,
-        regions: 14,
-        queuedChunks: scenario ? queued : state.demoQueued,
-        renderedTotal: scenario ? scenario.recovered ? 640 : 384 : state.demoRendered,
-      },
-      loadedChunks: {
-        "minecraft:overworld": owChunks,
-        "minecraft:the_nether": netherChunks,
-        "minecraft:the_end": endChunks,
-      },
-    };
-
-    const players = [
-      {
-        name: "Alex",
-        uuid: "00000000-0000-0000-0000-000000000001",
-        dimension: "minecraft:overworld",
-        x: 142.4,
-        y: 84.0,
-        z: -108.2,
-        health: 20.0,
-        maxHealth: 20.0,
-        food: 20,
-        xpLevel: 42,
-        gamemode: "survival",
-        ping: 24,
-        mainHand: "Netherite Pickaxe",
-        offHand: "Torch",
-        armor: ["Netherite Helmet", "Elytra", "Netherite Leggings", "Netherite Boots"],
-      },
-      {
-        name: "Steve",
-        uuid: "00000000-0000-0000-0000-000000000002",
-        dimension: "minecraft:overworld",
-        x: -184.0,
-        y: 72.0,
-        z: 128.5,
-        health: 17.5,
-        maxHealth: 20.0,
-        food: 18,
-        xpLevel: 19,
-        gamemode: "survival",
-        ping: 41,
-        mainHand: "Diamond Sword",
-        offHand: "Shield",
-        armor: ["Diamond Helmet", "Diamond Chestplate", "Diamond Leggings", "Diamond Boots"],
-      },
-      {
-        name: "KaiBuilder",
-        uuid: "00000000-0000-0000-0000-000000000003",
-        dimension: "minecraft:overworld",
-        x: 210.0,
-        y: 96.0,
-        z: 185.0,
-        health: 20.0,
-        maxHealth: 20.0,
-        food: 20,
-        xpLevel: 5,
-        gamemode: "creative",
-        ping: 18,
-        mainHand: "Deepslate Bricks",
-        offHand: "",
-        armor: ["", "", "", ""],
-      },
-      {
-        name: "NetherRunner",
-        uuid: "00000000-0000-0000-0000-000000000004",
-        dimension: "minecraft:the_nether",
-        x: -35.2,
-        y: 118.0,
-        z: 60.8,
-        health: 14.0,
-        maxHealth: 20.0,
-        food: 16,
-        xpLevel: 27,
-        gamemode: "survival",
-        ping: 63,
-        mainHand: "Bow",
-        offHand: "Golden Carrot",
-        armor: ["Golden Helmet", "Netherite Chestplate", "Diamond Leggings", "Netherite Boots"],
-      },
-    ];
-
-    return { metrics, players };
-  }
-
   const el = id => document.getElementById(id);
   const portalOverworld = el("portalOverworld");
   const portalNether = el("portalNether");
@@ -326,15 +182,6 @@
   const portalPairList = el("portalPairList");
   const portalPairFeedback = el("portalPairFeedback");
   const portalLoadError = "Could not load portal pairs.";
-  const demoPortalData = {
-    portals: [
-      {id: "demo-ow-portal", name: "Overworld Hub Portal", dimension: "minecraft:overworld", x: 96, y: 66, z: -64},
-      {id: "demo-nether-portal", name: "Nether Roof Hub", dimension: "minecraft:the_nether", x: 12, y: 128, z: -8},
-      {id: "demo-ow-cliff", name: "Cliffside portal", dimension: "minecraft:overworld", x: 460, y: 115, z: 112},
-      {id: "demo-nether-cliff", name: "Cliffside portal", dimension: "minecraft:the_nether", x: 91, y: 72, z: 33},
-    ],
-    pairs: [{id: "demo-hub-link", overworldId: "demo-ow-portal", netherId: "demo-nether-portal"}],
-  };
   let portalAdminRequest = null;
   let portalAdminSignature = "";
   let portalAdminBusy = false;
@@ -403,14 +250,10 @@
 
   async function refreshPortalAdmin() {
     if (state.view !== "portals" || portalAdminRequest || portalAdminBusy) return;
-    if (state.demoMode) {
-      renderPortalAdmin(demoPortalData);
-      return;
-    }
     const request = new AbortController();
     portalAdminRequest = request;
     try {
-      const response = await adminFetch("/api/admin/portal-pairs", {signal: request.signal});
+      const response = await dataSource.fetchPortalPairs(request.signal);
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (!request.signal.aborted && state.view === "portals") {
@@ -434,19 +277,10 @@
     portalAdminBusy = true;
     syncPortalPairSave();
     try {
-      if (state.demoMode) {
-        if (removeId) demoPortalData.pairs = demoPortalData.pairs.filter(item => item.id !== removeId);
-        else demoPortalData.pairs.push({...pair, id: "demo-pair-" + Date.now()});
-      } else {
-        const response = await adminFetch("/api/admin/portal-pairs" + (removeId ? "?id=" + encodeURIComponent(removeId) : ""), {
-          method: removeId ? "DELETE" : "POST",
-          headers: {"Content-Type": "application/json"},
-          body: removeId ? undefined : JSON.stringify(pair),
-        });
-        if (!response.ok) {
-          const body = await response.json().catch(() => ({}));
-          throw new Error(body.error || "Could not save portal pair.");
-        }
+      const response = await dataSource.mutatePortalPair(removeId ? { removeId } : { payload: pair });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || "Could not save portal pair.");
       }
       if (session === state.session) portalPairFeedback.textContent = removeId ? "Pair removed. Its waypoints are unchanged." : "Portal pair saved.";
     } catch (error) {
@@ -586,7 +420,6 @@
   const COMMUNITY_EVENT_DESCRIPTION_MAX = 1000;
   const COMMUNITY_EVENT_MAX = 50;
   const COMMUNITY_EVENT_CLUE_MAX = 300;
-  const DEMO_NOTIFY_PREVIEW = "Sample event: Lantern Walk starts in 15 minutes at Spawn Plaza.\nThis is a fictitious demo event. No Discord message is sent.";
   const ACCESS_NAME_MAX = 32;
   const ACCESS_REASON_MAX = 200;
   const ACCESS_DEFAULT_BLOCK_REASON = "Blocked via MC WebView Admin";
@@ -662,9 +495,6 @@
   let communityClearConfirmArmed = false;
   let communityClearConfirmTimer = null;
   let communityClearListSignature = "";
-  let demoCommunity = null;
-  let demoStorageScenario = "healthy";
-  let demoTourProgress = null;
   let eventEditingKey = null;
   let eventEditingId = null;
   let eventDuplicatingFromId = null;
@@ -1037,808 +867,6 @@
     };
   }
 
-  function createDemoStorageHealth(scenario, eventCount) {
-    const count = Number.isFinite(Number(eventCount)) ? Math.max(0, Math.trunc(Number(eventCount))) : 0;
-    if (scenario === "nearLimit") {
-      return {
-        eventCount: count,
-        eventLimit: COMMUNITY_EVENT_MAX,
-        orphanedGroups: 2,
-        community: { state: "ready", bytes: 1007616, limitBytes: STORAGE_LIMIT_DEFAULTS.community, writable: true },
-        progress: { state: "ready", bytes: 2031616, limitBytes: STORAGE_LIMIT_DEFAULTS.progress, writable: true },
-      };
-    }
-    if (scenario === "recovery") {
-      return {
-        eventCount: null,
-        eventLimit: COMMUNITY_EVENT_MAX,
-        orphanedGroups: null,
-        community: { state: "unreadable", bytes: null, limitBytes: STORAGE_LIMIT_DEFAULTS.community, writable: false },
-        progress: { state: "write_failed", bytes: 1572864, limitBytes: STORAGE_LIMIT_DEFAULTS.progress, writable: false },
-      };
-    }
-    return {
-      eventCount: count,
-      eventLimit: COMMUNITY_EVENT_MAX,
-      orphanedGroups: 0,
-      community: { state: "ready", bytes: 28672, limitBytes: STORAGE_LIMIT_DEFAULTS.community, writable: true },
-      progress: { state: "ready", bytes: 18432, limitBytes: STORAGE_LIMIT_DEFAULTS.progress, writable: true },
-    };
-  }
-
-  function createDemoCommunity() {
-    const now = Date.now();
-    return {
-      enabled: false,
-      holidayMode: false,
-      notifications: {
-        announcements: false,
-        reminders: false,
-        cancellations: false,
-        configured: true,
-        preview: DEMO_NOTIFY_PREVIEW,
-        delivery: {
-          queueDepth: 1,
-          queueCapacity: DELIVERY_QUEUE_CAPACITY_DEFAULT,
-          queueFull: false,
-          counts: {
-            queued: 1,
-            accepted: 1,
-            rejected: 1,
-            suppressed: 1,
-            unknown: 1,
-          },
-          recent: [
-            {
-              id: "demo-del-1",
-              kind: "remind",
-              label: "Lantern Walk",
-              status: "queued",
-              reason: "Waiting for webhook worker",
-              httpStatus: null,
-              retryAfterSec: null,
-              attempts: 0,
-              createdAt: now - 15000,
-              updatedAt: now - 15000,
-            },
-            {
-              id: "demo-del-2",
-              kind: "publish",
-              label: "Weekend Build Jam",
-              status: "accepted",
-              reason: "Accepted by Discord",
-              httpStatus: 204,
-              retryAfterSec: null,
-              attempts: 1,
-              createdAt: now - 420000,
-              updatedAt: now - 418000,
-            },
-            {
-              id: "demo-del-3",
-              kind: "reschedule",
-              label: "Scavenger Hunt: Hidden Stash",
-              status: "rejected",
-              reason: "Rate limited by Discord (retry delay exceeds wait cap)",
-              httpStatus: 429,
-              retryAfterSec: 45,
-              attempts: 2,
-              createdAt: now - 1200000,
-              updatedAt: now - 1190000,
-            },
-            {
-              id: "demo-del-4",
-              kind: "remind",
-              label: "Nether Roof Cleanup",
-              status: "suppressed",
-              reason: "Skipped because the event was cancelled",
-              httpStatus: null,
-              retryAfterSec: null,
-              attempts: 0,
-              createdAt: now - 2400000,
-              updatedAt: now - 2400000,
-            },
-            {
-              id: "demo-del-5",
-              kind: "cancel",
-              label: "Bridge Contest",
-              status: "unknown",
-              reason: "Request timed out after send started — outcome unconfirmed",
-              httpStatus: null,
-              retryAfterSec: null,
-              attempts: 1,
-              createdAt: now - 5400000,
-              updatedAt: now - 5385000,
-            },
-          ],
-        },
-      },
-      announcements: [
-        {
-          id: "demo-announcement-welcome",
-          title: "Welcome to the demo server",
-          body: "This sample published announcement shows how operator updates appear in the public Community panel.\n\nUse Demo Preview to try creating a draft, publishing, expiring and selecting featured atlas collections.",
-          publishedAt: now - 3600000,
-          expiresAt: 0,
-        },
-        {
-          id: "demo-announcement-draft",
-          title: "Draft: Weekend build event",
-          body: "This draft is private and stays hidden from the public panel until it is published.",
-          publishedAt: 0,
-          expiresAt: 0,
-        },
-        {
-          id: "demo-announcement-expired",
-          title: "Expired: Spring reset",
-          body: "This sample expired announcement stays in the community file until an operator clears old records.",
-          publishedAt: now - 172800000,
-          expiresAt: now - 86400000,
-        },
-      ],
-      events: [
-        {
-          id: "demo-event-build-jam",
-          title: "Weekend Build Jam",
-          description: "Meet at the Spawn Plaza for a community build session. Bring blocks and ideas!",
-          startsAt: now - 1800000,
-          endsAt: now + 5400000,
-          targetType: "area",
-          areaPinId: "demo-pin-spawn",
-          routePinIds: [],
-          publishedAt: now - 86400000,
-          cancelledAt: 0,
-          updatedAt: now - 1800000,
-          recapPublished: false,
-          recapNamesEnabled: false,
-          enrolledCount: 2,
-          completedCount: 1,
-        },
-        {
-          id: "demo-event-nether-tour",
-          title: "Draft: Nether Hub Tour",
-          description: "A guided route through the Nether hubs and nearby farms.",
-          startsAt: now + 172800000,
-          endsAt: 0,
-          targetType: "route",
-          areaPinId: "",
-          routePinIds: ["demo-pin-nether-hub", "demo-pin-farm", "demo-pin-market"],
-          huntMode: false,
-          sequentialClues: true,
-          clues: [],
-          publishedAt: 0,
-          cancelledAt: 0,
-          updatedAt: now - 3600000,
-          recapPublished: false,
-          recapNamesEnabled: false,
-          enrolledCount: 0,
-          completedCount: 0,
-        },
-        {
-          id: "demo-event-scavenger-hunt",
-          title: "Scavenger Hunt: Hidden Stash",
-          description: "Follow the clues across Spawn Plaza, the Wheat Farm and Market Street to find the hidden stash.",
-          startsAt: now - 900000,
-          endsAt: now + 7200000,
-          targetType: "route",
-          areaPinId: "",
-          routePinIds: ["demo-pin-spawn", "demo-pin-farm", "demo-pin-market"],
-          huntMode: true,
-          sequentialClues: true,
-          clues: [
-            "Start at Spawn Plaza and look for the lectern beside the well.",
-            "Follow the path north to the Wheat Farm and check the hay bales.",
-            "Reach Market Street and open the chest under the blue awning.",
-          ],
-          publishedAt: now - 3600000,
-          cancelledAt: 0,
-          updatedAt: now - 900000,
-          recapPublished: false,
-          recapNamesEnabled: false,
-          enrolledCount: 3,
-          completedCount: 1,
-        },
-        {
-          id: "demo-event-lantern-walk",
-          title: "Lantern Walk",
-          description: "An evening lantern walk around Spawn Plaza. Ended events can publish a recap for players.",
-          startsAt: now - 10800000,
-          endsAt: now - 1800000,
-          targetType: "area",
-          areaPinId: "demo-pin-spawn",
-          routePinIds: [],
-          huntMode: false,
-          sequentialClues: true,
-          clues: [],
-          publishedAt: now - 86400000,
-          cancelledAt: 0,
-          updatedAt: now - 1800000,
-          recapPublished: false,
-          recapNamesEnabled: false,
-          enrolledCount: 3,
-          completedCount: 2,
-        },
-        {
-          id: "demo-event-autumn-hunt",
-          title: "Autumn Clue Hunt",
-          description: "A completed scavenger hunt with a published recap and consenting player names.",
-          startsAt: now - 172800000,
-          endsAt: now - 165600000,
-          targetType: "route",
-          areaPinId: "",
-          routePinIds: ["demo-pin-spawn", "demo-pin-farm", "demo-pin-market"],
-          huntMode: true,
-          sequentialClues: true,
-          clues: [
-            "Begin at the Spawn Plaza fountain where the autumn banners hang.",
-            "Head to the Wheat Farm windmill and inspect the grain barrel.",
-            "Finish at Market Street beneath the lantern arch.",
-          ],
-          publishedAt: now - 259200000,
-          cancelledAt: 0,
-          updatedAt: now - 165600000,
-          recapPublished: true,
-          recapNamesEnabled: true,
-          enrolledCount: 3,
-          completedCount: 2,
-        },
-      ],
-      areas: [
-        { id: "demo-pin-spawn", name: "Spawn Plaza", dimension: "minecraft:overworld", x: 16, z: -24, radius: 64 },
-        { id: "demo-pin-nether-hub", name: "Nether Hub", dimension: "minecraft:the_nether", x: 12, z: -8, radius: 48 },
-      ],
-      places: [
-        { id: "demo-pin-spawn", name: "Spawn Plaza", dimension: "minecraft:overworld", x: 16, z: -24, radius: 64, category: "area" },
-        { id: "demo-pin-nether-hub", name: "Nether Hub", dimension: "minecraft:the_nether", x: 12, z: -8, radius: 48, category: "portal" },
-        { id: "demo-pin-farm", name: "Wheat Farm", dimension: "minecraft:overworld", x: 180, z: 210, radius: 0, category: "farm" },
-        { id: "demo-pin-market", name: "Market Street", dimension: "minecraft:overworld", x: -96, z: 64, radius: 0, category: "town" },
-      ],
-      featuredCollectionIds: [],
-      collections: [
-        { id: "demo-collection-spawn", name: "Spawn highlights" },
-        { id: "demo-collection-nether", name: "Nether hubs" },
-        { id: "demo-collection-builds", name: "Community builds" },
-      ],
-      clearPreview: {
-        available: true,
-        revision: "demo-revision",
-        expiredAnnouncements: [{
-          id: "demo-announcement-expired",
-          title: "Expired: Spring reset",
-          publishedAt: now - 172800000,
-          expiresAt: now - 86400000,
-        }],
-        expiredAnnouncementCount: 1,
-        expiredAnnouncementBytes: 128,
-        orphanedProgress: [{ eventId: "demo-event-deleted", playerCount: 2, estimatedBytes: 256 }],
-        orphanedGroupCount: 1,
-        orphanedProgressBytes: 256,
-      },
-    };
-  }
-
-  function demoOrphanedProgress(data) {
-    const existing = data?.clearPreview?.orphanedProgress;
-    if (Array.isArray(existing)) {
-      return existing.map(item => ({
-        eventId: String(item.eventId ?? ""),
-        playerCount: Number(item.playerCount) || 0,
-        estimatedBytes: Number(item.estimatedBytes) || 0,
-      }));
-    }
-    return [{ eventId: "demo-event-deleted", playerCount: 2, estimatedBytes: 256 }];
-  }
-
-  function buildDemoClearPreview(data, orphanedProgress) {
-    const now = Date.now();
-    const announcements = Array.isArray(data?.announcements) ? data.announcements : [];
-    const expired = announcements
-      .filter(item => communityAnnouncementStatus(item, now) === "expired")
-      .map(item => ({
-        id: String(item.id),
-        title: item.title || "",
-        publishedAt: item.publishedAt || 0,
-        expiresAt: item.expiresAt || 0,
-      }))
-      .sort((left, right) => (left.expiresAt - right.expiresAt) || left.id.localeCompare(right.id));
-    const orphans = Array.isArray(orphanedProgress) ? orphanedProgress : demoOrphanedProgress(data);
-    const orphanBytes = orphans.reduce((sum, item) => sum + (Number(item.estimatedBytes) || 0), 0);
-    return {
-      available: true,
-      revision: `demo-revision-${now}-${Math.random().toString(36).slice(2, 8)}`,
-      expiredAnnouncements: expired,
-      expiredAnnouncementCount: expired.length,
-      expiredAnnouncementBytes: expired.length * 128,
-      orphanedProgress: orphans,
-      orphanedGroupCount: orphans.length,
-      orphanedProgressBytes: orphanBytes,
-    };
-  }
-
-  function ensureDemoCommunity() {
-    if (!demoCommunity) {
-      demoCommunity = createDemoCommunity();
-      demoCommunity.storageHealth = createDemoStorageHealth(demoStorageScenario, demoCommunity.events.length);
-    }
-    if (!demoCommunity.clearPreview) {
-      demoCommunity.clearPreview = buildDemoClearPreview(demoCommunity, demoOrphanedProgress(demoCommunity));
-    }
-    return demoCommunity;
-  }
-
-  function createDemoTourProgress(now) {
-    return {
-      "demo-event-scavenger-hunt": {
-        eventId: "demo-event-scavenger-hunt",
-        enrolledCount: 3,
-        completedCount: 1,
-        totalStops: 3,
-        participants: [
-          {
-            playerUuid: "00000000-0000-0000-0000-000000000001",
-            playerName: "Alex",
-            enrolledAt: now - 800000,
-            completedAt: now - 120000,
-            checkedInCount: 3,
-            totalStops: 3,
-            checkIns: [
-              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 600000 },
-              { pinId: "demo-pin-farm", pinName: "Wheat Farm", checkedInAt: now - 360000 },
-              { pinId: "demo-pin-market", pinName: "Market Street", checkedInAt: now - 120000 },
-            ],
-          },
-          {
-            playerUuid: "00000000-0000-0000-0000-000000000002",
-            playerName: "Steve",
-            enrolledAt: now - 700000,
-            completedAt: 0,
-            checkedInCount: 1,
-            totalStops: 3,
-            checkIns: [
-              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 500000 },
-            ],
-          },
-        ],
-      },
-      "demo-event-build-jam": {
-        eventId: "demo-event-build-jam",
-        enrolledCount: 2,
-        completedCount: 1,
-        totalStops: 1,
-        participants: [
-          {
-            playerUuid: "00000000-0000-0000-0000-000000000001",
-            playerName: "Alex",
-            enrolledAt: now - 1500000,
-            completedAt: now - 900000,
-            checkedInCount: 1,
-            totalStops: 1,
-            checkIns: [
-              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 900000 },
-            ],
-          },
-          {
-            playerUuid: "00000000-0000-0000-0000-000000000002",
-            playerName: "Steve",
-            enrolledAt: now - 1200000,
-            completedAt: 0,
-            checkedInCount: 0,
-            totalStops: 1,
-            checkIns: [],
-          },
-        ],
-      },
-      "demo-event-lantern-walk": {
-        eventId: "demo-event-lantern-walk",
-        enrolledCount: 3,
-        completedCount: 2,
-        totalStops: 1,
-        participants: [
-          {
-            playerUuid: "00000000-0000-0000-0000-000000000001",
-            playerName: "Alex",
-            enrolledAt: now - 10000000,
-            completedAt: now - 9000000,
-            checkedInCount: 1,
-            totalStops: 1,
-            checkIns: [
-              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 9000000 },
-            ],
-          },
-          {
-            playerUuid: "00000000-0000-0000-0000-000000000002",
-            playerName: "Steve",
-            enrolledAt: now - 9600000,
-            completedAt: now - 8400000,
-            checkedInCount: 1,
-            totalStops: 1,
-            checkIns: [
-              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 8400000 },
-            ],
-          },
-          {
-            playerUuid: "00000000-0000-0000-0000-000000000003",
-            playerName: "Casey",
-            enrolledAt: now - 8000000,
-            completedAt: 0,
-            checkedInCount: 0,
-            totalStops: 1,
-            checkIns: [],
-          },
-        ],
-      },
-      "demo-event-autumn-hunt": {
-        eventId: "demo-event-autumn-hunt",
-        enrolledCount: 3,
-        completedCount: 2,
-        totalStops: 3,
-        participants: [
-          {
-            playerUuid: "00000000-0000-0000-0000-000000000001",
-            playerName: "Alex",
-            enrolledAt: now - 172000000,
-            completedAt: now - 168000000,
-            checkedInCount: 3,
-            totalStops: 3,
-            checkIns: [
-              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 171000000 },
-              { pinId: "demo-pin-farm", pinName: "Wheat Farm", checkedInAt: now - 169500000 },
-              { pinId: "demo-pin-market", pinName: "Market Street", checkedInAt: now - 168000000 },
-            ],
-          },
-          {
-            playerUuid: "00000000-0000-0000-0000-000000000002",
-            playerName: "Steve",
-            enrolledAt: now - 171500000,
-            completedAt: now - 167000000,
-            checkedInCount: 3,
-            totalStops: 3,
-            checkIns: [
-              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 170500000 },
-              { pinId: "demo-pin-farm", pinName: "Wheat Farm", checkedInAt: now - 168500000 },
-              { pinId: "demo-pin-market", pinName: "Market Street", checkedInAt: now - 167000000 },
-            ],
-          },
-          {
-            playerUuid: "00000000-0000-0000-0000-000000000003",
-            playerName: "Casey",
-            enrolledAt: now - 170000000,
-            completedAt: 0,
-            checkedInCount: 1,
-            totalStops: 3,
-            checkIns: [
-              { pinId: "demo-pin-spawn", pinName: "Spawn Plaza", checkedInAt: now - 169000000 },
-            ],
-          },
-        ],
-      },
-    };
-  }
-
-  function ensureDemoTourProgress() {
-    if (!demoTourProgress) demoTourProgress = createDemoTourProgress(Date.now());
-    return demoTourProgress;
-  }
-
-  function demoEventTourProgress(eventId) {
-    const key = String(eventId);
-    const raw = ensureDemoTourProgress()[key];
-    if (raw) return normalizeTourProgress(raw, key);
-    const event = (ensureDemoCommunity().events || []).find(item => String(item.id) === key);
-    let totalStops = 0;
-    if (event) {
-      if (event.targetType === "route") totalStops = Array.isArray(event.routePinIds) ? event.routePinIds.length : 0;
-      else if (event.areaPinId) totalStops = 1;
-    }
-    return { eventId: key, enrolledCount: 0, completedCount: 0, totalStops, participants: [] };
-  }
-
-  function demoCommunityAction(action) {
-    const data = ensureDemoCommunity();
-    const now = Date.now();
-    const announcements = data.announcements;
-    const events = data.events || (data.events = []);
-    if (action.action === "setEnabled") {
-      data.enabled = Boolean(action.enabled);
-    } else if (action.action === "setHolidayMode") {
-      data.holidayMode = Boolean(action.enabled);
-    } else if (action.action === "setNotifications") {
-      for (const key of ["announcements", "reminders", "cancellations"]) {
-        if (typeof action[key] !== "boolean") {
-          throw new Error(`Field '${key}' must be a boolean.`);
-        }
-      }
-      const notifications = data.notifications || (data.notifications = {
-        announcements: false,
-        reminders: false,
-        cancellations: false,
-        configured: true,
-        preview: DEMO_NOTIFY_PREVIEW,
-        delivery: normalizeDeliveryStatus(null),
-      });
-      notifications.announcements = action.announcements;
-      notifications.reminders = action.reminders;
-      notifications.cancellations = action.cancellations;
-      if (!notifications.preview) notifications.preview = DEMO_NOTIFY_PREVIEW;
-    } else if (action.action === "testNotifications") {
-      if (!data.notifications?.configured) {
-        throw new Error("Discord webhook is not configured. Cannot queue a test notification.");
-      }
-      const notifications = data.notifications;
-      const delivery = notifications.delivery || (notifications.delivery = normalizeDeliveryStatus(null));
-      if (!delivery.counts || typeof delivery.counts !== "object") {
-        delivery.counts = { queued: 0, accepted: 0, rejected: 0, suppressed: 0, unknown: 0 };
-      }
-      if (!Array.isArray(delivery.recent)) delivery.recent = [];
-      delivery.recent.unshift({
-        id: "demo-del-test-" + now,
-        kind: "test",
-        label: "Demo test notice",
-        status: "accepted",
-        reason: "Simulated offline (no Discord message sent)",
-        httpStatus: 204,
-        retryAfterSec: null,
-        attempts: 1,
-        createdAt: now,
-        updatedAt: now,
-      });
-      if (delivery.recent.length > DELIVERY_RECENT_MAX) {
-        delivery.recent.length = DELIVERY_RECENT_MAX;
-      }
-      delivery.counts.accepted = (Number(delivery.counts.accepted) || 0) + 1;
-    } else if (action.action === "setFeatured") {
-      if (!Array.isArray(action.collectionIds) || action.collectionIds.length > COMMUNITY_MAX_FEATURED) {
-        throw new Error(`Choose up to ${COMMUNITY_MAX_FEATURED} featured collections.`);
-      }
-      const validIds = new Set(data.collections.map(item => String(item.id)));
-      const selectedIds = action.collectionIds.map(id => String(id));
-      if (selectedIds.some(id => !validIds.has(id))) {
-        throw new Error("One or more selected collections no longer exist.");
-      }
-      const nextIds = [...new Set(selectedIds)];
-      data.featuredCollectionIds = nextIds.map(id => data.collections.find(item => String(item.id) === id).id);
-    } else if (action.action === "save") {
-      const title = String(action.title ?? "").trim();
-      const body = String(action.body ?? "").trim();
-      const expiresAt = Number(action.expiresAt ?? 0);
-      if (!title || title.length > COMMUNITY_TITLE_MAX) {
-        throw new Error(`Title is required and must be ${COMMUNITY_TITLE_MAX} characters or fewer.`);
-      }
-      if (!body || body.length > COMMUNITY_BODY_MAX) {
-        throw new Error(`Body is required and must be ${COMMUNITY_BODY_MAX.toLocaleString()} characters or fewer.`);
-      }
-      if (!Number.isFinite(expiresAt) || expiresAt < 0) throw new Error("Enter a valid expiry time or leave it blank.");
-      if (action.id !== undefined && action.id !== null) {
-        const record = announcements.find(item => String(item.id) === String(action.id));
-        if (!record) throw new Error("That announcement no longer exists.");
-        if (record.expiresAt > 0 && record.expiresAt <= now && (expiresAt === 0 || expiresAt > now)) {
-          record.publishedAt = 0;
-        }
-        record.title = title;
-        record.body = body;
-        record.expiresAt = Math.trunc(expiresAt);
-      } else {
-        if (announcements.length >= COMMUNITY_MAX_ANNOUNCEMENTS) {
-          throw new Error(`You can keep up to ${COMMUNITY_MAX_ANNOUNCEMENTS} announcements.`);
-        }
-        announcements.push({
-          id: "demo-announcement-" + now + "-" + Math.random().toString(36).slice(2, 7),
-          title,
-          body,
-          publishedAt: 0,
-          expiresAt: Math.trunc(expiresAt),
-        });
-      }
-    } else if (action.action === "publish") {
-      const record = announcements.find(item => String(item.id) === String(action.id));
-      if (!record) throw new Error("That announcement no longer exists.");
-      if (record.expiresAt > 0 && record.expiresAt <= now) {
-        throw new Error("Set an expiry in the future before publishing.");
-      }
-      record.publishedAt = now;
-    } else if (action.action === "expire") {
-      const record = announcements.find(item => String(item.id) === String(action.id));
-      if (!record) throw new Error("That announcement no longer exists.");
-      if (!(record.publishedAt > 0)) throw new Error("Only published announcements can be expired.");
-      record.expiresAt = now;
-    } else if (action.action === "delete") {
-      const index = announcements.findIndex(item => String(item.id) === String(action.id));
-      if (index < 0) throw new Error("That announcement no longer exists.");
-      announcements.splice(index, 1);
-    } else if (action.action === "clearRecords") {
-      const announcementIds = new Set((Array.isArray(action.announcementIds) ? action.announcementIds : []).map(id => String(id)));
-      const progressEventIds = new Set((Array.isArray(action.progressEventIds) ? action.progressEventIds : []).map(id => String(id)));
-      for (let index = announcements.length - 1; index >= 0; index -= 1) {
-        const item = announcements[index];
-        if (announcementIds.has(String(item.id)) && communityAnnouncementStatus(item, now) === "expired") {
-          announcements.splice(index, 1);
-        }
-      }
-      const remainingProgress = demoOrphanedProgress(data)
-        .filter(item => !progressEventIds.has(String(item.eventId)));
-      data.clearPreview = buildDemoClearPreview(data, remainingProgress);
-    } else if (action.action === "saveEvent") {
-      const title = String(action.title ?? "").trim();
-      const description = String(action.description ?? "").trim();
-      const startsAt = Number(action.startsAt);
-      const endsAt = Number(action.endsAt ?? 0);
-      const targetType = action.targetType === "route" || action.targetType === "area" ? action.targetType : "";
-      if (!title || title.length > COMMUNITY_EVENT_TITLE_MAX) {
-        throw new Error(`Title is required and must be ${COMMUNITY_EVENT_TITLE_MAX} characters or fewer.`);
-      }
-      if (description.length > COMMUNITY_EVENT_DESCRIPTION_MAX) {
-        throw new Error(`Description must be ${COMMUNITY_EVENT_DESCRIPTION_MAX.toLocaleString()} characters or fewer.`);
-      }
-      if (!Number.isFinite(startsAt) || startsAt <= 0 || startsAt > COMMUNITY_MAX_EXPIRY_MILLIS) {
-        throw new Error("Enter a valid start date and time.");
-      }
-      if (!Number.isFinite(endsAt) || endsAt < 0 || endsAt > COMMUNITY_MAX_EXPIRY_MILLIS) {
-        throw new Error("Enter a valid end date and time, or leave it blank.");
-      }
-      if (endsAt !== 0 && endsAt <= startsAt) {
-        throw new Error("End time must be after the start time.");
-      }
-      if (!targetType) throw new Error("Choose an area or route target.");
-      if (action.huntMode && targetType !== "route") {
-        throw new Error("Scavenger hunt mode is only available for routes.");
-      }
-      let areaPinId = "";
-      let routePinIds = [];
-      if (targetType === "area") {
-        areaPinId = String(action.areaPinId ?? "").trim();
-        const area = data.areas.find(item => String(item.id) === areaPinId && Number(item.radius) > 0);
-        if (!area) throw new Error("Choose a map area with a positive radius.");
-      } else {
-        const requestedStops = Array.isArray(action.routePinIds) ? action.routePinIds : [];
-        routePinIds = requestedStops.map(id => String(id ?? ""));
-        if (routePinIds.length < COMMUNITY_EVENT_ROUTE_MIN || routePinIds.length > COMMUNITY_EVENT_ROUTE_MAX) {
-          throw new Error(`Add between ${COMMUNITY_EVENT_ROUTE_MIN} and ${COMMUNITY_EVENT_ROUTE_MAX} route stops.`);
-        }
-        const validPlaces = new Set(data.places.map(item => String(item.id)));
-        if (routePinIds.some(id => !id || !validPlaces.has(id))) {
-          throw new Error("One or more route stops no longer exist.");
-        }
-      }
-      const huntMode = targetType === "route" && Boolean(action.huntMode);
-      const sequentialClues = huntMode ? action.sequentialClues !== false : true;
-      let clues = [];
-      if (huntMode) {
-        const requestedClues = Array.isArray(action.clues) ? action.clues : [];
-        if (requestedClues.length > routePinIds.length) {
-          throw new Error("Each clue must correspond to a route stop.");
-        }
-        clues = routePinIds.map((_, index) => {
-          const clue = String(requestedClues[index] ?? "").trim();
-          if (clue.length > COMMUNITY_EVENT_CLUE_MAX) {
-            throw new Error(`Stage ${index + 1} clue must be ${COMMUNITY_EVENT_CLUE_MAX} characters or fewer.`);
-          }
-          return clue;
-        });
-      }
-      const existingId = action.id === undefined || action.id === null ? "" : String(action.id).trim();
-      if (existingId) {
-        const record = events.find(item => String(item.id) === existingId);
-        if (!record) throw new Error("That map event no longer exists.");
-        record.title = title;
-        record.description = description;
-        record.startsAt = Math.trunc(startsAt);
-        record.endsAt = Math.trunc(endsAt);
-        record.targetType = targetType;
-        record.areaPinId = areaPinId;
-        record.routePinIds = routePinIds;
-        record.huntMode = huntMode;
-        record.sequentialClues = sequentialClues;
-        record.clues = clues;
-        record.recapPublished = false;
-        record.recapNamesEnabled = false;
-        record.updatedAt = now;
-      } else {
-        if (events.length >= COMMUNITY_EVENT_MAX) {
-          throw new Error(`You can keep up to ${COMMUNITY_EVENT_MAX} map events.`);
-        }
-        events.push({
-          id: "demo-event-" + now + "-" + Math.random().toString(36).slice(2, 7),
-          title,
-          description,
-          startsAt: Math.trunc(startsAt),
-          endsAt: Math.trunc(endsAt),
-          targetType,
-          areaPinId,
-          routePinIds,
-          huntMode,
-          sequentialClues,
-          clues,
-          publishedAt: 0,
-          cancelledAt: 0,
-          updatedAt: now,
-          recapPublished: false,
-          recapNamesEnabled: false,
-        });
-      }
-    } else if (action.action === "duplicateEvent") {
-      const source = events.find(item => String(item.id) === String(action.id));
-      if (!source) throw new Error("That map event no longer exists.");
-      if (events.length >= COMMUNITY_EVENT_MAX) {
-        throw new Error(`You can keep up to ${COMMUNITY_EVENT_MAX} map events.`);
-      }
-      const startsAt = Number(action.startsAt);
-      const endsAt = Number(action.endsAt ?? 0);
-      if (!Number.isFinite(startsAt) || startsAt <= 0 || startsAt > COMMUNITY_MAX_EXPIRY_MILLIS) {
-        throw new Error("Enter a valid start date and time.");
-      }
-      if (!Number.isFinite(endsAt) || endsAt < 0 || endsAt > COMMUNITY_MAX_EXPIRY_MILLIS) {
-        throw new Error("Enter a valid end date and time, or leave it blank.");
-      }
-      if (endsAt !== 0 && endsAt <= startsAt) {
-        throw new Error("End time must be after the start time.");
-      }
-      const targetType = source.targetType === "route" ? "route" : "area";
-      const huntMode = targetType === "route" && Boolean(source.huntMode);
-      events.push({
-        id: "demo-event-" + now + "-" + Math.random().toString(36).slice(2, 7),
-        title: source.title || "",
-        description: source.description || "",
-        startsAt: Math.trunc(startsAt),
-        endsAt: Math.trunc(endsAt),
-        targetType,
-        areaPinId: targetType === "area" ? String(source.areaPinId || "") : "",
-        routePinIds: targetType === "route" && Array.isArray(source.routePinIds)
-          ? source.routePinIds.map(id => String(id))
-          : [],
-        huntMode,
-        sequentialClues: huntMode ? source.sequentialClues !== false : true,
-        clues: huntMode && Array.isArray(source.clues) ? source.clues.map(clue => String(clue ?? "")) : [],
-        publishedAt: 0,
-        cancelledAt: 0,
-        updatedAt: now,
-        recapPublished: false,
-        recapNamesEnabled: false,
-        enrolledCount: 0,
-        completedCount: 0,
-      });
-    } else if (action.action === "setRecap") {
-      const record = events.find(item => String(item.id) === String(action.id));
-      if (!record) throw new Error("That map event no longer exists.");
-      if (communityEventStatus(record, now) !== "ended") {
-        throw new Error("Only ended events are eligible for a recap.");
-      }
-      if (typeof action.recapPublished !== "boolean") {
-        throw new Error("Field 'recapPublished' must be a boolean.");
-      }
-      if (typeof action.recapNamesEnabled !== "boolean") {
-        throw new Error("Field 'recapNamesEnabled' must be a boolean.");
-      }
-      record.recapPublished = action.recapPublished;
-      record.recapNamesEnabled = action.recapPublished ? action.recapNamesEnabled : false;
-      record.updatedAt = now;
-    } else if (action.action === "publishEvent") {
-      const record = events.find(item => String(item.id) === String(action.id));
-      if (!record) throw new Error("That map event no longer exists.");
-      if (eventDestinationHasIssue(computeEventDestination(record, data))) {
-        throw new Error("Fix missing places before publishing this event.");
-      }
-      record.publishedAt = record.publishedAt > 0 ? record.publishedAt : now;
-      record.cancelledAt = 0;
-      record.updatedAt = now;
-    } else if (action.action === "cancelEvent") {
-      const record = events.find(item => String(item.id) === String(action.id));
-      if (!record) throw new Error("That map event no longer exists.");
-      if (!(record.publishedAt > 0)) throw new Error("Only published events can be cancelled.");
-      record.cancelledAt = now;
-      record.updatedAt = now;
-    } else if (action.action === "deleteEvent") {
-      const index = events.findIndex(item => String(item.id) === String(action.id));
-      if (index < 0) throw new Error("That map event no longer exists.");
-      events.splice(index, 1);
-    } else {
-      throw new Error("Unknown community action.");
-    }
-    data.storageHealth = createDemoStorageHealth(demoStorageScenario, events.length);
-    if (action.action !== "clearRecords") {
-      data.clearPreview = buildDemoClearPreview(data, demoOrphanedProgress(data));
-    }
-    return data;
-  }
-
   function clearCommunityDeleteConfirm() {
     if (communityDeleteConfirmTimer) {
       clearTimeout(communityDeleteConfirmTimer);
@@ -2137,7 +1165,7 @@
   function buildEventLink(id) {
     return WebCore.buildEventUrl(id, {
       origin: window.location.origin,
-      demo: state.demoMode,
+      demo: dataSource.isDemo,
     });
   }
 
@@ -2183,8 +1211,8 @@
       checkbox.disabled = busy;
     }
     const configured = loaded && Boolean(notifications.configured);
-    communityNotifyStatus.textContent = state.demoMode ? "Demo only" : configured ? "Configured" : "Not configured";
-    communityNotifyTest.textContent = state.demoMode ? "Simulate test notification" : "Send test notification";
+    communityNotifyStatus.textContent = dataSource.isDemo ? "Demo only" : configured ? "Configured" : "Not configured";
+    communityNotifyTest.textContent = dataSource.isDemo ? "Simulate test notification" : "Send test notification";
     communityNotifyPreview.textContent = loaded
       ? (notifications.preview || COMMUNITY_NOTIFICATION_PREVIEW_FALLBACK)
       : "Loading preview…";
@@ -2288,7 +1316,7 @@
         li.append(warn);
       }
 
-      if (!state.demoMode && entry.status === "rejected" && entry.resendEligible === true && entry.id) {
+      if (!dataSource.isDemo && entry.status === "rejected" && entry.resendEligible === true && entry.id) {
         const actions = document.createElement("div");
         actions.className = "notify-delivery-meta";
         const resend = document.createElement("button");
@@ -2435,8 +1463,10 @@
   function renderCommunityStorageHealth(data) {
     const loaded = Boolean(data);
     const health = loaded ? data.storageHealth : null;
-    communityStorageDemo.classList.toggle("hidden", !loaded || !state.demoMode);
-    communityStorageDemoScenario.value = demoStorageScenario;
+    communityStorageDemo.classList.toggle("hidden", !loaded || !dataSource.isDemo);
+    if (dataSource.isDemo && typeof dataSource.getStorageScenario === "function") {
+      communityStorageDemoScenario.value = dataSource.getStorageScenario();
+    }
     const communityRefs = {
       state: communityStorageCommunityState,
       meter: communityStorageCommunityMeter,
@@ -2981,11 +2011,6 @@
   async function loadEventProgress(key) {
     const record = (communityData?.events || []).find(item => String(item.id) === String(key));
     if (!record) return;
-    if (state.demoMode) {
-      setEventProgressCache(key, { status: "loaded", data: demoEventTourProgress(key), error: "" });
-      if (communityData) renderCommunityEvents(communityData);
-      return;
-    }
     abortEventProgressRequest(key);
     const session = state.session;
     const controller = new AbortController();
@@ -2994,9 +2019,7 @@
     if (communityData) renderCommunityEvents(communityData);
     let entry = null;
     try {
-      const response = await adminFetch(`/api/admin/tour-progress?eventId=${encodeURIComponent(key)}`, {
-        signal: controller.signal,
-      });
+      const response = await dataSource.fetchTourProgress(key, controller.signal);
       const body = await response.json().catch(() => ({}));
       if (session !== state.session || eventProgressRequests.get(key) !== controller) return;
       eventProgressRequests.delete(key);
@@ -3677,30 +2700,19 @@
     clearCommunityDeleteConfirm();
     clearEventDeleteConfirm();
     clearCommunityClearConfirm();
-    setCommunityFeedback(feedbackElement, state.demoMode ? "Updating demo…" : "Saving…", false);
+    setCommunityFeedback(feedbackElement, dataSource.isDemo ? "Updating demo…" : "Saving…", false);
     syncCommunityBusyState();
-    let data = null;
     try {
-      if (state.demoMode) {
-        data = normalizeCommunityData(demoCommunityAction(action));
-        demoCommunity = data;
-      } else {
-        const response = await adminFetch("/api/admin/community", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(action),
-        });
-        const body = await response.json().catch(() => ({}));
-        if (session !== state.session) return false;
-        if (!response.ok) {
-          throw new Error(body.error || `Community update failed (HTTP ${response.status}).`);
-        }
-        data = normalizeCommunityData(body);
-      }
+      const response = await dataSource.mutateCommunity(action);
+      const body = await response.json().catch(() => ({}));
       if (session !== state.session) return false;
+      if (!response.ok) {
+        throw new Error(body.error || `Community update failed (HTTP ${response.status}).`);
+      }
+      const data = normalizeCommunityData(body);
       if (action.action === "setFeatured") communityFeaturedDirty = false;
       applyCommunityAdminData(data);
-      const message = state.demoMode ? `${successMessage} Demo only · Server unchanged.` : successMessage;
+      const message = dataSource.isDemo ? `${successMessage} Demo only · Server unchanged.` : successMessage;
       setCommunityFeedback(feedbackElement, message, false);
       return true;
     } catch (error) {
@@ -3720,8 +2732,10 @@
 
   async function refreshCommunityAdmin() {
     if (communityRequest || communityBusy || !state.unlocked) return;
-    if (state.demoMode) {
-      applyCommunityAdminData(normalizeCommunityData(ensureDemoCommunity()));
+    if (dataSource.isDemo) {
+      const response = await dataSource.fetchCommunity();
+      const body = await response.json().catch(() => ({}));
+      if (response.ok && state.unlocked && dataSource.isDemo) applyCommunityAdminData(normalizeCommunityData(body));
       return;
     }
     if (!state.token || Date.now() - communityLastRefresh < COMMUNITY_REFRESH_MS) return;
@@ -3735,13 +2749,12 @@
       communityStatus.textContent = "Loading community settings…";
     }
     try {
-      const response = await adminFetch("/api/admin/community", { signal: request.signal });
+      const response = await dataSource.fetchCommunity(request.signal);
       const body = await response.json().catch(() => ({}));
       if (request.signal.aborted || session !== state.session) return;
       if (!response.ok) {
         throw new Error(body.error || `Could not load community settings (HTTP ${response.status}).`);
       }
-      if (state.demoMode) return;
       applyCommunityAdminData(normalizeCommunityData(body));
     } catch (error) {
       if (communityRequest !== request || session !== state.session) return;
@@ -3795,9 +2808,6 @@
     eventRouteStopIds = [];
     eventRouteClues = [];
     eventStagePreview = new Map();
-    demoCommunity = null;
-    demoStorageScenario = "healthy";
-    demoTourProgress = null;
     for (const controller of eventProgressRequests.values()) controller.abort();
     eventProgressRequests.clear();
     eventProgressOpen = new Set();
@@ -3841,13 +2851,9 @@
   }
 
   communityStorageDemoScenario.addEventListener("change", () => {
-    if (!state.demoMode || !state.unlocked) return;
-    const value = communityStorageDemoScenario.value;
-    demoStorageScenario = value === "nearLimit" || value === "recovery" ? value : "healthy";
-    const demo = ensureDemoCommunity();
-    demo.storageHealth = createDemoStorageHealth(demoStorageScenario, Array.isArray(demo.events) ? demo.events.length : 0);
-    communityData.storageHealth = demo.storageHealth;
-    renderCommunityStorageHealth(communityData);
+    if (!dataSource.isDemo || !state.unlocked || typeof dataSource.setStorageScenario !== "function") return;
+    dataSource.setStorageScenario(communityStorageDemoScenario.value);
+    refreshCommunityAdmin();
   });
 
   communityClearAnnouncementsList.addEventListener("change", onCommunityClearSelectionChange);
@@ -3930,20 +2936,20 @@
 
   communityNotifyTest.addEventListener("click", async () => {
     if (!communityData || communityBusy) return;
-    if (!state.demoMode && !communityData.notifications?.configured) {
+    if (!dataSource.isDemo && !communityData.notifications?.configured) {
       setCommunityFeedback(communityNotifyFeedback, "Discord webhook is not configured. Cannot queue a test notification.", true);
       return;
     }
     await performCommunityAction(
       { action: "testNotifications" },
-      state.demoMode ? "Test notification simulated." : "Test notification queued.",
+      dataSource.isDemo ? "Test notification simulated." : "Test notification queued.",
       communityNotifyFeedback
     );
   });
 
   communityDeliveryList.addEventListener("click", async event => {
     const button = event.target && event.target.closest ? event.target.closest("button[data-delivery-resend]") : null;
-    if (!button || button.disabled || !state.unlocked || communityBusy || state.demoMode) return;
+    if (!button || button.disabled || !state.unlocked || communityBusy || dataSource.isDemo) return;
     const deliveryId = button.dataset.deliveryResend || "";
     const entry = communityData?.notifications?.delivery?.recent?.find(item => String(item.id) === deliveryId);
     if (!entry || entry.status !== "rejected" || entry.resendEligible !== true || !entry.id) return;
@@ -4545,7 +3551,6 @@
   let accessBusy = false;
   let accessLoadError = false;
   let recentPlayersSignature = "";
-  let demoAccessData = null;
   const blockVisuals = new Map();
   const blockSettleTimers = new Set();
 
@@ -4587,72 +3592,6 @@
     };
   }
 
-  function createDemoAccessData() {
-    const now = Date.now();
-    return {
-      whitelistEnabled: false,
-      whitelist: [
-        { name: "Alex", uuid: "00000000-0000-0000-0000-000000000001" },
-        { name: "KaiBuilder", uuid: "00000000-0000-0000-0000-000000000003" },
-      ],
-      blacklist: [
-        { name: "Griefer", uuid: "00000000-0000-0000-0000-000000000005", reason: ACCESS_DEFAULT_BLOCK_REASON },
-      ],
-      recentPlayers: [
-        {
-          name: "Alex",
-          uuid: "00000000-0000-0000-0000-000000000001",
-          online: true,
-          lastSeen: now,
-          dimension: "minecraft:overworld",
-          whitelisted: true,
-          blacklisted: false,
-        },
-        {
-          name: "Steve",
-          uuid: "00000000-0000-0000-0000-000000000002",
-          online: true,
-          lastSeen: now,
-          dimension: "minecraft:overworld",
-          whitelisted: false,
-          blacklisted: false,
-        },
-        {
-          name: "KaiBuilder",
-          uuid: "00000000-0000-0000-0000-000000000003",
-          online: false,
-          lastSeen: now - 720000,
-          dimension: "minecraft:overworld",
-          whitelisted: true,
-          blacklisted: false,
-        },
-        {
-          name: "NetherRunner",
-          uuid: "00000000-0000-0000-0000-000000000004",
-          online: false,
-          lastSeen: now - 7200000,
-          dimension: "minecraft:the_nether",
-          whitelisted: false,
-          blacklisted: false,
-        },
-        {
-          name: "Griefer",
-          uuid: "00000000-0000-0000-0000-000000000005",
-          online: false,
-          lastSeen: now - 86400000,
-          dimension: "minecraft:overworld",
-          whitelisted: false,
-          blacklisted: true,
-        },
-      ],
-    };
-  }
-
-  function ensureDemoAccessData() {
-    if (!demoAccessData) demoAccessData = createDemoAccessData();
-    return demoAccessData;
-  }
-
   function accessEntryMatches(entry, name, uuid) {
     if (!entry) return false;
     const wantedUuid = String(uuid || "").trim().toLowerCase();
@@ -4663,84 +3602,8 @@
     return Boolean(wantedName) && wantedName === entryName;
   }
 
-  function demoAccessAction(action) {
-    const data = ensureDemoAccessData();
-    const now = Date.now();
-    const name = String(action.name ?? "").trim();
-    const uuid = action.uuid === undefined || action.uuid === null ? "" : String(action.uuid).trim();
-    if (action.action === "setWhitelistEnabled") {
-      data.whitelistEnabled = Boolean(action.enabled);
-    } else if (action.action === "whitelistAdd") {
-      if (!name && !uuid) throw new Error("Enter a player name to whitelist.");
-      if (name.length > ACCESS_NAME_MAX) {
-        throw new Error(`Player names must be ${ACCESS_NAME_MAX} characters or fewer.`);
-      }
-      const existing = data.whitelist.find(item => accessEntryMatches(item, name, uuid));
-      if (existing) {
-        if (name) existing.name = name;
-        if (uuid) existing.uuid = uuid;
-      } else {
-        data.whitelist.push({ name, uuid });
-      }
-      for (const player of data.recentPlayers) {
-        if (!accessEntryMatches(player, name, uuid)) continue;
-        player.whitelisted = true;
-        if (uuid && !player.uuid) player.uuid = uuid;
-      }
-    } else if (action.action === "whitelistRemove") {
-      if (!name && !uuid) throw new Error("Choose a player to remove from the whitelist.");
-      data.whitelist = data.whitelist.filter(item => !accessEntryMatches(item, name, uuid));
-      for (const player of data.recentPlayers) {
-        if (accessEntryMatches(player, name, uuid)) player.whitelisted = false;
-      }
-    } else if (action.action === "blacklistAdd") {
-      if (!name && !uuid) throw new Error("Enter a player name to block.");
-      if (name.length > ACCESS_NAME_MAX) {
-        throw new Error(`Player names must be ${ACCESS_NAME_MAX} characters or fewer.`);
-      }
-      const requestedReason = String(action.reason ?? "").trim();
-      if (requestedReason.length > ACCESS_REASON_MAX) {
-        throw new Error(`Block reasons must be ${ACCESS_REASON_MAX} characters or fewer.`);
-      }
-      const reason = requestedReason || ACCESS_DEFAULT_BLOCK_REASON;
-      const existing = data.blacklist.find(item => accessEntryMatches(item, name, uuid));
-      if (existing) {
-        if (name) existing.name = name;
-        if (uuid) existing.uuid = uuid;
-        existing.reason = reason;
-      } else {
-        data.blacklist.push({ name, uuid, reason });
-      }
-      for (const player of data.recentPlayers) {
-        if (!accessEntryMatches(player, name, uuid)) continue;
-        player.blacklisted = true;
-        if (uuid && !player.uuid) player.uuid = uuid;
-        if (player.online) {
-          player.online = false;
-          player.lastSeen = now;
-        }
-      }
-    } else if (action.action === "blacklistRemove") {
-      if (!name && !uuid) throw new Error("Choose a player to unblock.");
-      data.blacklist = data.blacklist.filter(item => !accessEntryMatches(item, name, uuid));
-      for (const player of data.recentPlayers) {
-        if (accessEntryMatches(player, name, uuid)) player.blacklisted = false;
-      }
-    } else {
-      throw new Error("Unknown player access action.");
-    }
-    return data;
-  }
-
   async function sendAccessAction(action) {
-    if (state.demoMode) {
-      return normalizeAccessData(demoAccessAction(action));
-    }
-    const response = await adminFetch("/api/admin/access", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(action),
-    });
+    const response = await dataSource.mutateAccess(action);
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(body.error || `Player access update failed (HTTP ${response.status}).`);
@@ -5088,8 +3951,10 @@
     if (!state.unlocked) return;
     if (state.view !== "players" && !force) return;
     if (accessBusy) return;
-    if (state.demoMode) {
-      applyAccessData(normalizeAccessData(ensureDemoAccessData()));
+    if (dataSource.isDemo) {
+      const response = await dataSource.fetchAccess();
+      const body = await response.json().catch(() => ({}));
+      if (response.ok && state.unlocked && dataSource.isDemo) applyAccessData(normalizeAccessData(body));
       return;
     }
     if (!state.token) return;
@@ -5101,7 +3966,7 @@
     accessRequest = request;
     accessLastRefresh = Date.now();
     try {
-      const response = await adminFetch("/api/admin/access", { signal: request.signal });
+      const response = await dataSource.fetchAccess(request.signal);
       const body = await response.json().catch(() => ({}));
       if (request.signal.aborted || session !== state.session) return;
       if (!response.ok) {
@@ -5140,14 +4005,14 @@
     if (!state.unlocked || accessBusy || !accessData) return false;
     const session = state.session;
     accessBusy = true;
-    setAccessFeedback(feedbackElement, state.demoMode ? "Updating demo…" : "Saving…", false);
+    setAccessFeedback(feedbackElement, dataSource.isDemo ? "Updating demo…" : "Saving…", false);
     renderAccessData(accessData);
     try {
       const data = await sendAccessAction(action);
       if (session !== state.session) return false;
       accessData = data;
       renderAccessData(data);
-      const message = state.demoMode ? `${successMessage} Demo only · Server unchanged.` : successMessage;
+      const message = dataSource.isDemo ? `${successMessage} Demo only · Server unchanged.` : successMessage;
       setAccessFeedback(feedbackElement, message, false);
       return true;
     } catch (error) {
@@ -5192,7 +4057,7 @@
       renderAccessData(data);
       const verb = targetBlocked ? "Blocked" : "Unblocked";
       const shownName = player.name || "player";
-      const message = state.demoMode
+      const message = dataSource.isDemo
         ? `${verb} ${shownName}. Demo only · Server unchanged.`
         : `${verb} ${shownName}.`;
       setAccessFeedback(recentPlayersFeedback, message, false);
@@ -5224,7 +4089,6 @@
     accessLoadError = false;
     accessData = null;
     recentPlayersSignature = "";
-    demoAccessData = null;
     for (const timer of blockSettleTimers) clearTimeout(timer);
     blockSettleTimers.clear();
     blockVisuals.clear();
@@ -5357,35 +4221,24 @@
   }
 
   const nav = dashboardEl.querySelectorAll(".ops-nav button");
-  const demoExperiments = { enabled: [], changes: [], revision: 0 };
-  let demoScenario = null;
-  const scenarioReadings = [21, 24, 29, 58, 65, 72, 61, 60, 43, 31, 27, 23, 21, 22];
-
-  function endDemoScenario() {
-    if (!demoScenario) return;
-    demoExperiments.enabled = demoScenario.previous;
-    demoScenario = null;
-    resetIncidents();
-  }
 
   el("demoWalkthrough").addEventListener("click", () => {
-    if (!state.demoMode) return;
-    endDemoScenario();
-    demoScenario = {started: Date.now() - 75000, recovered: false, previous: [...demoExperiments.enabled]};
-    demoExperiments.enabled = [...new Set([...demoExperiments.enabled, "serverAlerts", "alertLowTps",
-      "incidentCapture", "adaptiveRendering", "adaptiveRenderingAutomatic"])];
-    pollAdmin();
+    if (!dataSource.isDemo || typeof dataSource.startScenario !== "function") return;
+    dataSource.startScenario();
+    refreshAdminSnapshot();
     selectView("overview");
   });
   el("demoRecovery").addEventListener("click", () => {
-    if (!demoScenario) return;
-    demoScenario.recovered = !demoScenario.recovered;
+    if (!dataSource.isDemo || typeof dataSource.toggleRecovery !== "function") return;
+    dataSource.toggleRecovery();
     resetIncidents();
-    pollAdmin();
+    refreshAdminSnapshot();
   });
   el("demoEndScenario").addEventListener("click", () => {
-    endDemoScenario();
-    pollAdmin();
+    if (!dataSource.isDemo || typeof dataSource.endScenario !== "function") return;
+    dataSource.endScenario();
+    resetIncidents();
+    refreshAdminSnapshot();
   });
   const experimentNames = {
     diagnosticExport: "Diagnostic export",
@@ -5432,35 +4285,6 @@
     el("diagnosticPreview").disabled = !enabled || Boolean(diagnosticRequest) || selectedDiagnosticSections().length === 0;
   }
 
-  function demoDiagnostic(sections) {
-    const report = {schemaVersion: 1, generatedAt: new Date().toISOString(), demo: true};
-    const samples = state.metrics.history || [];
-    const current = state.metrics.current;
-    if (sections.includes("metrics")) {
-      report.metrics = {windowSeconds: 600, sampleCount: samples.length};
-      if (current) {
-        Object.assign(report.metrics, {
-          sampledAt: new Date(current.ts).toISOString(),
-          tps: current.tps, mspt: current.mspt,
-          heapUsedMiB: current.ramUsedMb, heapMaxMiB: current.ramMaxMb,
-          onlinePlayers: current.onlineCount, loadedChunks: current.loadedChunks, queuedChunks: current.queuedChunks,
-          lowestTps: Math.min(current.tps, ...samples.map(sample => sample.tps)),
-          peakMspt: Math.max(current.mspt, ...samples.map(sample => sample.mspt)),
-        });
-      }
-    }
-    if (sections.includes("incidents")) {
-      report.incidents = demoIncidents().reports.map(report => ({
-        startedAt: new Date(report.started).toISOString(), observedHighMs: report.lastHigh - report.started,
-        peakMspt: report.peak, active: report.active,
-      }));
-    }
-    if (sections.includes("experiments")) {
-      report.experiments = Object.fromEntries(Object.keys(experimentNames).sort().map(id => [id, state.experiments.enabled.includes(id)]));
-    }
-    return report;
-  }
-
   diagnosticSections.addEventListener("change", () => {
     clearDiagnostic();
     syncDiagnostic();
@@ -5477,22 +4301,16 @@
     const feedback = el("diagnosticFeedback");
     feedback.textContent = "Preparing report…";
     try {
-      let report;
-      if (state.demoMode) {
-        report = demoDiagnostic(selected);
-      } else {
-        const response = await adminFetch("/api/admin/diagnostics?sections=" + encodeURIComponent(selected.join(",")),
-          {signal: request.signal});
-        if (!response.ok) throw new Error("Could not prepare the report.");
-        report = await response.json();
-      }
+      const response = await dataSource.fetchDiagnostics(selected, request.signal);
+      if (!response.ok) throw new Error("Could not prepare the report.");
+      const report = await response.json();
       if (request.signal.aborted) return;
       diagnosticText = JSON.stringify(report, null, 2) + "\n";
       const preview = el("diagnosticJson");
       preview.textContent = diagnosticText;
       preview.classList.remove("hidden");
       el("diagnosticDownload").disabled = false;
-      feedback.textContent = state.demoMode ? "Preview contains simulated data." : "Download saves this exact preview.";
+      feedback.textContent = dataSource.isDemo ? "Preview contains simulated data." : "Download saves this exact preview.";
     } catch (error) {
       if (!request.signal.aborted) {
         feedback.textContent = error.message;
@@ -5510,7 +4328,7 @@
     const url = URL.createObjectURL(new Blob([diagnosticText], {type: "application/json"}));
     const link = document.createElement("a");
     link.href = url;
-    link.download = state.demoMode ? "mcwebview-diagnostics-demo.json" : "mcwebview-diagnostics.json";
+    link.download = dataSource.isDemo ? "mcwebview-diagnostics-demo.json" : "mcwebview-diagnostics.json";
     document.body.append(link);
     link.click();
     link.remove();
@@ -5546,36 +4364,15 @@
     }
   }
 
-  function demoTimeline(uuid) {
-    const now = Date.now();
-    const playerIndex = state.players.findIndex(player => player.uuid === uuid);
-    const start = now - 205000;
-    const points = Array.from({length: 42}, (_, i) => {
-      const localSpike = playerIndex === 0 && i >= 11 && i <= 16;
-      const crowded = i >= 28 && i <= 32;
-      return {ts: start + i * 5000, ping: Math.round(28 + playerIndex * 8 + Math.sin(i) * 6 + (localSpike ? 132 : 0) + (crowded ? 46 : 0)),
-        mspt: Math.round(18 + Math.sin(i / 2) * 3 + (crowded ? 42 : 0))};
-    });
-    return {observedAt: start, connectedAt: start, initialDimension: "minecraft:overworld",
-      dimension: state.players[playerIndex]?.dimension || "minecraft:overworld", serverTime: now, points, changes: [
-        {ts: start + 85000, from: "minecraft:overworld", to: "minecraft:the_nether"},
-        {ts: start + 165000, from: "minecraft:the_nether", to: state.players[playerIndex]?.dimension || "minecraft:overworld"},
-      ]};
-  }
-
   async function refreshTimeline() {
     const uuid = sessionPlayer.value;
     if (!uuid || timelineRequest || !state.experiments?.enabled.includes("sessionTimeline")) return;
     const player = state.players.find(p => p.uuid === uuid);
     if (!player) return;
-    if (state.demoMode) {
-      drawTimeline(player.name, demoTimeline(uuid));
-      return;
-    }
     const request = new AbortController();
     timelineRequest = request;
     try {
-      const response = await adminFetch("/api/admin/player-session?uuid=" + encodeURIComponent(uuid), {signal: request.signal});
+      const response = await dataSource.fetchPlayerSession(uuid, request.signal);
       if (request.signal.aborted) return;
       if (response.status === 404) {
         clearTimeline("No tracked session for this player. Waiting for a live sample.");
@@ -5673,8 +4470,8 @@
     }
     const muted = flags.includes("serverAlertMute");
     const discord = flags.includes("serverAlertDiscord");
-    const configured = state.demoMode || (state.metrics?.alertConfigured ?? state.metrics?.discordConfigured);
-    const data = state.demoMode ? demoAlerts(flags) : state.metrics?.alerts;
+    const configured = state.metrics?.alertConfigured ?? state.metrics?.discordConfigured;
+    const data = state.metrics?.alerts;
     if (data?.settings) {
       const cfg = data.settings;
       el("alertTpsDetails").textContent = `Below ${cfg.tps} TPS for ${cfg.tpsSeconds}s`;
@@ -5709,26 +4506,6 @@
     }
   }
 
-  function demoAlerts(flags) {
-    const titles = ["Low TPS", "High heap usage", "Stalled render"];
-    const rules = alertRules.flatMap((id, i) => flags.includes(id) ? [{title: titles[i], firing: i === 1}] : []);
-    const now = Date.now();
-    const events = [];
-    if (demoScenario && flags.includes("alertLowTps")) {
-      const {started, recovered} = demoScenario;
-      rules.find(rule => rule.title === titles[0]).firing = !recovered;
-      events.push({ts: started + 15000, title: titles[0], state: "Alert", detail: "16.4 TPS during a render batch"});
-      if (recovered) events.unshift({ts: started + 45000, title: titles[0], state: "Recovered", detail: "19.8 TPS after throttle and recovery"});
-      return {settings: {tps: 18, tpsSeconds: 15, heapPercent: 90, heapSeconds: 60, stallSeconds: 120, cooldownSeconds: 300},
-        rules, events};
-    }
-    if (flags.includes("alertHighHeap")) events.push({ ts: now - 90000, title: titles[1], state: "Alert", detail: "92.4% of the configured JVM heap" });
-    if (flags.includes("alertLowTps")) events.push(
-      { ts: now - 240000, title: titles[0], state: "Recovered", detail: "19.7 TPS" },
-      { ts: now - 360000, title: titles[0], state: "Alert", detail: "16.4 TPS" });
-    return { settings: { tps: 18, tpsSeconds: 30, heapPercent: 90, heapSeconds: 60, stallSeconds: 120, cooldownSeconds: 300 }, rules, events };
-  }
-
   el("serverAlerts").addEventListener("click", () => changeExperiment("serverAlerts", !state.experiments.enabled.includes("serverAlerts")));
   for (const option of alertOptions) {
     el(option).addEventListener("change", () => changeExperiment(option, el(option).checked));
@@ -5736,20 +4513,17 @@
   el("alertTestBtn").addEventListener("click", async () => {
     const feedback = el("alertTestFeedback");
     feedback.classList.remove("error");
-    if (state.demoMode) {
-      feedback.textContent = "Test simulated in Demo Preview.";
-      return;
-    }
     const session = state.session;
     alertTesting = true;
     renderAlerts();
     try {
-      const response = await adminFetch("/api/admin/alerts/test", {method: "POST"});
+      const response = await dataSource.sendAlertTest();
+      if (session !== state.session) return;
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
         throw new Error(body.error || "Could not queue the test alert.");
       }
-      if (session === state.session) feedback.textContent = "Test alert queued.";
+      feedback.textContent = dataSource.isDemo ? "Test simulated in Demo Preview." : "Test alert queued.";
     } catch (error) {
       if (session === state.session) {
         feedback.textContent = error.message;
@@ -5777,27 +4551,14 @@
     el("activitySelection").textContent = "";
   }
 
-  function demoActivity(dimension) {
-    const shift = dimension === "minecraft:overworld" ? 0 : 7;
-    const cells = Array.from({length: 34}, (_, i) => ({
-      x: i - 16 + shift, z: Math.round(Math.sin(i / 4) * 7) + shift,
-      loads: i < 17 ? 1 + (i % 5 === 0 ? 2 : 0) : 0, unloads: i > 15 || i % 5 === 0 ? 2 : 0,
-    }));
-    return { windowSeconds: 300, limited: false, cells };
-  }
-
   async function refreshActivity() {
     if (chunkView.value !== "activity" || activityRequest) return;
     const dimension = state.selectedChunkDim;
-    if (state.demoMode) {
-      activityData = demoActivity(dimension);
-      return;
-    }
     const request = new AbortController();
     activityRequest = request;
     if (!activityData) el("activityStatus").textContent = "Loading recent activity…";
     try {
-      const response = await adminFetch("/api/admin/chunk-activity?dim=" + encodeURIComponent(dimension), {signal: request.signal});
+      const response = await dataSource.fetchChunkActivity(dimension, request.signal);
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (request.signal.aborted) return;
@@ -5889,32 +4650,12 @@
     el("incidentSummary").textContent = "";
   }
 
-  function demoIncidents() {
-    const scenario = demoScenario;
-    const started = scenario?.started ?? Date.now() - 240000;
-    const active = scenario ? !scenario.recovered : false;
-    const readings = scenario ? scenarioReadings : [21, 24, 29, 58, 65, 72, 61, 43, 31, 27, 23, 21, 22];
-    const rows = (active ? readings.slice(0, 8) : readings).map((mspt, i) => ({
-      ts: started + (i - 3) * 5000, mspt, tps: Math.min(20, 1000 / mspt),
-      joins: i === 2 ? 3 : 0, chunks: 410 + Math.min(i, 8) * 26,
-      queue: i > 1 && i < 9 ? (9 - i) * 32 : 0, renderBatch: i > 1 && i < 9 ? 256 : 0,
-    }));
-    return { threshold: 50, seconds: 15, reports: [
-      { started, lastHigh: started + (scenario ? 20000 : 15000), peak: 72, active, omitted: 0, rows },
-    ] };
-  }
-
   async function refreshIncidents() {
     if (incidentRequest) return;
-    if (state.demoMode) {
-      incidentData ??= demoIncidents();
-      renderIncidentTimeline();
-      return;
-    }
     const request = new AbortController();
     incidentRequest = request;
     try {
-      const response = await adminFetch("/api/admin/incidents", { signal: request.signal });
+      const response = await dataSource.fetchIncidents(request.signal);
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (request.signal.aborted) return;
@@ -6055,36 +4796,22 @@
     if (!state.unlocked || !state.experiments || state.saving) return;
     const session = state.session;
     const feedback = el("experimentFeedback");
-    if (state.demoMode) endDemoScenario();
+    if (dataSource.isDemo && typeof dataSource.endScenario === "function") {
+      dataSource.endScenario();
+      resetIncidents();
+    }
     state.saving = true;
     feedback.textContent = "Saving…";
     feedback.classList.remove("error");
     renderExperiments();
     try {
-      if (state.demoMode) {
-        const active = new Set(demoExperiments.enabled);
-        const affected = id === "all" ? active
-          : id === "adaptiveRendering" && !enabled ? [id, "adaptiveRenderingAutomatic"]
-          : id === "serverAlerts" && !enabled ? [id, ...alertOptions] : [id];
-        for (const key of affected) {
-          if (active.has(key) === enabled) continue;
-          if (enabled) active.add(key);
-          else active.delete(key);
-          demoExperiments.changes.unshift({ ts: Date.now(), id: key, enabled });
-        }
-        demoExperiments.enabled = [...active];
-        demoExperiments.changes.splice(20);
-      } else {
-        const res = await adminFetch("/api/admin/experiments", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id, enabled }),
-        });
-        const data = await res.json();
-        if (session !== state.session) return;
-        if (!res.ok) throw new Error(data.error || "Could not save settings.");
-        if (data.revision >= state.experiments.revision) state.experiments = data;
-      }
-      feedback.textContent = state.demoMode ? "Demo only · Server unchanged." : "Saved for all admins.";
+      const res = await dataSource.mutateExperiment({ id, enabled });
+      const data = await res.json().catch(() => ({}));
+      if (session !== state.session) return;
+      if (!res.ok) throw new Error(data.error || "Could not save settings.");
+      if (Number(data.revision ?? 0) >= Number(state.experiments.revision ?? 0)) state.experiments = data;
+      if (dataSource.isDemo) refreshAdminSnapshot();
+      feedback.textContent = dataSource.isDemo ? "Demo only · Server unchanged." : "Saved for all admins.";
     } catch (error) {
       if (session !== state.session) return;
       feedback.textContent = error.message;
@@ -6137,7 +4864,6 @@
   };
   const tuningForm = el("tuningForm");
   let tuningData = null;
-  let demoTuning = null;
   let tuningRequest = null;
   let tuningBusy = false;
   let tuningDirty = false;
@@ -6149,19 +4875,6 @@
     if (!tuningForm) return null;
     const item = tuningForm.elements.namedItem(name);
     return item && typeof item === "object" && "value" in item ? item : null;
-  }
-
-  function ensureDemoTuning() {
-    if (!demoTuning) {
-      const now = Date.now();
-      demoTuning = {
-        values: {...TUNING_DEFAULTS},
-        audit: [{at: now - 48 * 60 * 1000, changes: {alertTpsThreshold: 18, incidentThresholdMs: 50}}],
-        revision: 2,
-        writable: true,
-      };
-    }
-    return demoTuning;
   }
 
   function normalizeTuning(raw) {
@@ -6346,7 +5059,7 @@
         ? (tuningLoadFailed ? "Unavailable" : "Loading")
         : !tuningData.writable
           ? "Read-only"
-          : state.demoMode ? "Demo" : "Editable";
+          : dataSource.isDemo ? "Demo" : "Editable";
     }
     el("tuningReadonly")?.classList.toggle("hidden", !(tuningData && !tuningData.writable));
     const status = el("tuningState");
@@ -6367,27 +5080,20 @@
     if (!state.unlocked) return false;
     if (!force && state.view !== "experiments") return false;
     if (tuningBusy) return false;
-    if (state.demoMode) {
-      const incoming = normalizeTuning(ensureDemoTuning());
-      applyTuningData(incoming, forceApply);
-      renderTuning();
-      if (state.view === "experiments") renderExperiments();
-      return true;
-    }
-    if (!state.token) return false;
+    if (!dataSource.isDemo && !state.token) return false;
     if (tuningRequest) {
       if (!force) return false;
       tuningRequest.abort();
       tuningRequest = null;
     }
-    if (!force && tuningLastRefresh && Date.now() - tuningLastRefresh < TUNING_REFRESH_MS) return false;
+    if (!force && !dataSource.isDemo && tuningLastRefresh && Date.now() - tuningLastRefresh < TUNING_REFRESH_MS) return false;
     const session = state.session;
     const request = new AbortController();
     tuningRequest = request;
     tuningLastRefresh = Date.now();
     const hadLoadError = tuningLoadFailed;
     try {
-      const response = await adminFetch("/api/admin/tuning", {signal: request.signal});
+      const response = await dataSource.fetchTuning(request.signal);
       const body = await response.json().catch(() => ({}));
       if (request.signal.aborted || session !== state.session) return false;
       if (response.status === 401 || response.status === 503) {
@@ -6420,7 +5126,6 @@
     tuningRequest?.abort();
     tuningRequest = null;
     tuningData = null;
-    demoTuning = null;
     tuningBusy = false;
     tuningDirty = false;
     tuningStale = false;
@@ -6460,50 +5165,13 @@
       const session = state.session;
       tuningBusy = true;
       renderTuning();
-      setTuningFeedback(state.demoMode ? "Saving demo changes..." : "Saving tuning settings...", false);
+      setTuningFeedback(dataSource.isDemo ? "Saving demo changes..." : "Saving tuning settings...", false);
       try {
-        if (state.demoMode) {
-          const demo = ensureDemoTuning();
-          const changes = {};
-          for (const field of TUNING_FIELDS) {
-            if (values[field.name] !== demo.values[field.name]) {
-              changes[field.name] = values[field.name];
-              demo.values[field.name] = values[field.name];
-            }
-          }
-          for (const name of TUNING_BOOLEANS) {
-            if (values[name] !== demo.values[name]) {
-              changes[name] = values[name];
-              demo.values[name] = values[name];
-            }
-          }
-          if (Object.keys(changes).length) {
-            demo.audit.unshift({at: Date.now(), changes});
-            demo.audit.length = Math.min(demo.audit.length, 24);
-            demo.revision = Number(demo.revision || 0) + 1;
-          }
-          if (session !== state.session) return;
-          tuningData = normalizeTuning(demo);
-          tuningDirty = false;
-          tuningStale = false;
-          tuningLastRefresh = Date.now();
-          applyTuningToForm(tuningData.values);
-          setTuningFeedback("Saved in Demo Preview. Server unchanged.", false);
-          renderTuning();
-          if (state.view === "experiments") renderExperiments();
-          return;
-        }
-        const response = await adminFetch("/api/admin/tuning", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({values, revision: tuningData.revision}),
-        });
+        const response = await dataSource.saveTuning({ values, revision: tuningData.revision });
         const body = await response.json().catch(() => ({}));
         if (session !== state.session) return;
         if (response.status === 401 || response.status === 503) {
-          showGate(body.error || (response.status === 401
-            ? "Invalid or missing X-Admin-Token."
-            : "Set adminToken in config/mcwebview.json to enable /admin."));
+          showGate(body.error || authErrorMessage(response.status));
           return;
         }
         if (response.status === 409) {
@@ -6525,9 +5193,10 @@
         tuningLoadFailed = false;
         tuningLastRefresh = Date.now();
         applyTuningToForm(tuningData.values);
-        setTuningFeedback("Tuning settings saved for all admins.", false);
+        setTuningFeedback(dataSource.isDemo ? "Saved in Demo Preview. Server unchanged." : "Tuning settings saved for all admins.", false);
         renderTuning();
         if (state.view === "experiments") renderExperiments();
+        if (dataSource.isDemo) refreshAdminSnapshot();
       } catch (error) {
         if (session !== state.session) return;
         const message = error instanceof TypeError
@@ -6577,20 +5246,6 @@
     serverChecksRunBtn.disabled = false;
     serverChecksRunBtn.textContent = "Run checks";
     serverChecksStatus.textContent = checksIntro;
-  }
-
-  function demoServerChecks() {
-    const limits = [8192, 4096, 512, 1024, 2048, 256, 4096, 1024];
-    const storage = {};
-    Object.keys(checkFiles).forEach((key, index) => {
-      storage[key] = { state: "ready", bytes: 1800 * (index + 1), limitBytes: limits[index] * 1024, writable: true };
-    });
-    storage.portals = { state: "missing", bytes: 0, limitBytes: 524288, writable: true };
-    return {
-      javaVersion: 25, minecraftVersion: "1.21.11", modVersion: "Demo", storage,
-      management: { state: "ready", methods: ["minecraft:players", "minecraft:server/status"],
-        notifications: ["minecraft:notification/players/joined"] },
-    };
   }
 
   function makeDoctorElement(tag, className, text) {
@@ -6653,7 +5308,7 @@
     serverChecksBody.replaceChildren(body);
     serverChecksBody.classList.remove("hidden");
     setStorageBadge(serverChecksBadge, issues ? "Needs attention" : "All clear", issues ? "warn" : "ok");
-    serverChecksStatus.textContent = `${state.demoMode ? "Simulated · " : ""}Minecraft ${minecraftVersion} · Java ${javaVersion} · MC WebView ${modVersion}`;
+    serverChecksStatus.textContent = `${dataSource.isDemo ? "Simulated · " : ""}Minecraft ${minecraftVersion} · Java ${javaVersion} · MC WebView ${modVersion}`;
   }
 
   function downloadBlob(blob, filename) {
@@ -6673,51 +5328,17 @@
     backupInFlight = true;
     serverChecksBackupBtn.disabled = true;
     try {
-      if (state.demoMode) {
-        const manifest = {
-          formatVersion: 1,
-          simulated: true,
-          redacted: true,
-          excluded: ["config/mcwebview.json", "adminToken", "webhooks", "botTokens", "hostPaths"],
-          files: [
-            { name: "manifest.json", status: "included" },
-            { name: "mcwebview-pins.json", status: "included" },
-            { name: "mcwebview-collections.json", status: "included" },
-            { name: "mcwebview-portal-pairs.json", status: "missing" },
-            { name: "mcwebview-community.json", status: "included" },
-            { name: "mcwebview-tour-progress.json", status: "included" },
-            { name: "mcwebview-experiments.json", status: "included" },
-            { name: "mcwebview-lastseen.json", status: "included" },
-            { name: "mcwebview-activity.jsonl", status: "included" },
-          ],
-        };
-        downloadBlob(new Blob([JSON.stringify(manifest, null, 2) + "\n"], { type: "application/json" }),
-          "mc-webview-atlas-backup-demo.json");
-        if (session !== state.session) return;
-        serverChecksStatus.textContent = "Simulated backup downloaded — Demo Preview makes no server requests.";
+      const result = await dataSource.downloadBackup();
+      if (session !== state.session) return;
+      if (result && result.authError) {
+        showGate(authErrorMessage(result.authError));
         return;
       }
-      const response = await adminFetch("/api/admin/backup");
+      downloadBlob(result.blob, result.filename);
       if (session !== state.session) return;
-      if (response.status === 401 || response.status === 503) {
-        const body = await response.json().catch(() => ({}));
-        if (session !== state.session) return;
-        showGate(body.error || (response.status === 401
-          ? "Invalid or missing X-Admin-Token."
-          : "Set adminToken in config/mcwebview.json to enable /admin."));
-        return;
-      }
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.error || `Could not download backup (HTTP ${response.status}).`);
-      }
-      const disposition = response.headers.get("Content-Disposition") || "";
-      const match = disposition.match(/filename="([^"]+)"/i);
-      const filename = match && /^[A-Za-z0-9._-]+$/.test(match[1]) ? match[1] : "mc-webview-atlas-backup.zip";
-      const blob = await response.blob();
-      if (session !== state.session) return;
-      downloadBlob(blob, filename);
-      serverChecksStatus.textContent = "Redacted backup archive downloaded (config tokens and webhooks excluded).";
+      serverChecksStatus.textContent = dataSource.isDemo
+        ? "Simulated backup downloaded ? Demo Preview makes no server requests."
+        : "Redacted backup archive downloaded (config tokens and webhooks excluded).";
     } catch (error) {
       if (session !== state.session) return;
       serverChecksStatus.textContent = error?.message || "Could not download the backup. Try again.";
@@ -6740,15 +5361,11 @@
     serverChecksStatus.textContent = "Checking server…";
     setStorageBadge(serverChecksBadge, "Running");
     try {
-      let report;
-      if (state.demoMode) report = demoServerChecks();
-      else {
-        const response = await adminFetch("/api/admin/doctor", { signal: controller.signal });
-        if (session !== state.session || serverChecksRequest !== controller) return;
-        if (response.status === 401 || response.status === 503) return showGate("Unlock Server Ops to run checks.");
-        if (!response.ok) throw new Error();
-        report = await response.json();
-      }
+      const response = await dataSource.fetchDoctor(controller.signal);
+      if (session !== state.session || serverChecksRequest !== controller) return;
+      if (response.status === 401 || response.status === 503) return showGate(authErrorMessage(response.status));
+      if (!response.ok) throw new Error();
+      const report = await response.json();
       if (session !== state.session || serverChecksRequest !== controller) return;
       renderServerChecks(report);
       serverChecksRunBtn.textContent = "Run again";
@@ -6767,6 +5384,7 @@
   });
 
   function resetSession() {
+    stopAdminSubscription();
     resetServerChecks();
     portalAdminRequest?.abort();
     portalAdminRequest = null;
@@ -6777,7 +5395,7 @@
     portalNether.replaceChildren();
     portalPairFeedback.textContent = "";
     syncPortalPairSave();
-    endDemoScenario();
+    if (dataSource.isDemo && typeof dataSource.endScenario === "function") dataSource.endScenario();
     clearDiagnostic();
     clearTimeline();
     timelinePlayers = "";
@@ -6794,78 +5412,99 @@
     state.session++;
     state.experiments = null;
     state.metrics = null;
-    state.pollInFlight = state.saving = false;
+    state.saving = false;
     el("experimentFeedback").textContent = "";
     el("discordFeedback").textContent = "";
     setRenderFeedback("");
     selectView("overview");
+    dataSource = DataSource.createLiveAdminAdapter({ getToken: () => state.token });
   }
 
-  // API Fetching
-  async function adminFetch(url, options = {}) {
-    const headers = Object.assign({}, options.headers || {});
-    if (state.token) {
-      headers["X-Admin-Token"] = state.token;
-    }
-    return fetch(url, Object.assign({}, options, { headers, cache: "no-store" }));
-  }
-
-  async function pollAdmin() {
-    if (state.demoMode) {
-      const demo = generateDemoData();
-      state.experiments = demoExperiments;
-      state.receivedAt = Date.now();
-      state.metrics = demo.metrics;
-      state.players = demo.players;
-      showDashboard();
-      renderAll();
-      return;
-    }
-    if (!state.token || state.pollInFlight) return;
-
-    const session = state.session;
-    const priorSettings = state.experiments;
-    state.pollInFlight = true;
+  // Admin DataSource subscription lifecycle
+  function stopAdminSubscription() {
+    if (!adminSubscription) return;
+    const subscription = adminSubscription;
+    adminSubscription = null;
     try {
-      const [mRes, pRes] = await Promise.all([
-        adminFetch("/api/admin/metrics"),
-        adminFetch("/api/admin/players"),
-      ]);
-      if (session !== state.session) return;
-
-      if (mRes.status === 503 || pRes.status === 503) {
-        const body = await (mRes.status === 503 ? mRes : pRes).json().catch(() => ({}));
-        if (session === state.session) showGate(body.error || "Set adminToken in config/mcwebview.json to enable /admin.");
-        return;
-      }
-      if (mRes.status === 401 || pRes.status === 401) {
-        const body = await (mRes.status === 401 ? mRes : pRes).json().catch(() => ({}));
-        if (session === state.session) showGate(body.error || "Invalid or missing X-Admin-Token.");
-        return;
-      }
-      if (!mRes.ok || !pRes.ok) {
-        setConnState("offline", `HTTP ${!mRes.ok ? mRes.status : pRes.status}`);
-        return;
-      }
-
-      const metrics = await mRes.json();
-      const playersRaw = await pRes.json();
-      if (session !== state.session) return;
-      state.receivedAt = Date.now();
-      if (priorSettings === state.experiments) state.experiments = metrics.experiments;
-      state.metrics = metrics;
-      state.players = Array.isArray(playersRaw) ? playersRaw : (playersRaw.players || []);
-      showDashboard();
-      renderAll();
+      subscription.stop();
     } catch {
-      if (session !== state.session) return;
-      if (!state.unlocked) {
-        showGate("Cannot reach server. Check connection or try Demo Preview.");
-      } else {
-        setConnState("offline", "OFFLINE");
+      // Ignore stop errors from already-stopped transports.
+    }
+  }
+
+  function authErrorMessage(status) {
+    return status === 503
+      ? "Set adminToken in config/mcwebview.json to enable /admin."
+      : "Invalid or missing X-Admin-Token.";
+  }
+
+  function applyAdminPayload(payload) {
+    if (!payload || typeof payload !== "object" || !payload.metrics) return;
+    const metrics = payload.metrics;
+    const playersRaw = payload.players;
+    state.receivedAt = Date.now();
+    state.metrics = metrics;
+    state.players = Array.isArray(playersRaw) ? playersRaw : (playersRaw && playersRaw.players ? playersRaw.players : []);
+    if (metrics.experiments) {
+      const incomingRevision = Number(metrics.experiments.revision);
+      const currentRevision = state.experiments ? Number(state.experiments.revision) : -1;
+      if (!state.experiments || !Number.isFinite(incomingRevision) || !Number.isFinite(currentRevision)
+          || incomingRevision >= currentRevision) {
+        state.experiments = metrics.experiments;
       }
-    } finally {
-      if (session === state.session) state.pollInFlight = false;
+    }
+    showDashboard();
+    renderAll();
+  }
+
+  function startAdminSubscription(options = {}) {
+    stopAdminSubscription();
+    const session = state.session;
+    let resolveReady = null;
+    let settled = false;
+    const ready = options.waitForReady
+      ? new Promise(resolve => { resolveReady = resolve; })
+      : null;
+    const settle = (result) => {
+      if (settled || !resolveReady) return;
+      settled = true;
+      resolveReady(result);
+    };
+    let subscription = null;
+    subscription = dataSource.subscribeAdmin({
+      pollIntervalMs: POLL_MS,
+      onData: (payload) => {
+        if (session !== state.session || adminSubscription !== subscription) return;
+        applyAdminPayload(payload);
+        settle({ ok: true });
+      },
+      onAuthError: (status) => {
+        if (session !== state.session || adminSubscription !== subscription) return;
+        const message = authErrorMessage(status);
+        stopAdminSubscription();
+        showGate(message);
+        settle({ ok: false, message });
+      },
+      onError: () => {
+        if (session !== state.session || adminSubscription !== subscription) return;
+        if (!settled && !state.unlocked) {
+          const message = "Cannot reach server. Check connection or try Demo Preview.";
+          stopAdminSubscription();
+          showGate(message);
+          settle({ ok: false, message });
+        } else if (state.unlocked && !dataSource.isDemo) {
+          setConnState("offline", "RETRYING");
+        }
+      },
+    });
+    adminSubscription = subscription;
+    subscription.start();
+    return ready;
+  }
+
+  function refreshAdminSnapshot() {
+    if (adminSubscription && typeof adminSubscription.triggerPoll === "function") {
+      adminSubscription.triggerPoll();
     }
   }
 
@@ -6873,13 +5512,16 @@
   function renderAll() {
     if (!state.metrics) return;
     updatedEl.textContent = `Updated ${new Date(state.receivedAt).toLocaleTimeString()}`;
-    el("demoNotice").classList.toggle("hidden", !state.demoMode);
-    el("demoScenario").classList.toggle("hidden", !state.demoMode || !demoScenario);
-    if (state.demoMode && demoScenario) {
-      el("demoScenarioStatus").textContent = demoScenario.recovered
+    const scenarioState = dataSource.isDemo && typeof dataSource.getScenarioState === "function"
+      ? dataSource.getScenarioState()
+      : null;
+    el("demoNotice").classList.toggle("hidden", !dataSource.isDemo);
+    el("demoScenario").classList.toggle("hidden", !scenarioState);
+    if (scenarioState) {
+      el("demoScenarioStatus").textContent = scenarioState.recovered
         ? "TPS recovered and the render budget returned to 4 chunks per tick."
         : "Low TPS triggered an alert. Incident capture is running and the render budget fell to 2 chunks per tick.";
-      el("demoRecovery").textContent = demoScenario.recovered ? "Replay slowdown" : "Show recovery";
+      el("demoRecovery").textContent = scenarioState.recovered ? "Replay slowdown" : "Show recovery";
     }
     el("onlineSummary").textContent = state.players.length;
     el("queueSummary").textContent = state.metrics.render?.enabled === false ? "Disabled" : (state.metrics.render?.queuedChunks || 0).toLocaleString() + " chunks";
@@ -6890,7 +5532,7 @@
     renderTuning();
     if (state.view === "experiments") refreshTuning();
     const showHistory = state.view === "performance" && state.experiments?.enabled.includes("extendedHistory");
-    const weekly = state.demoMode ? demoTuning?.values?.hourlyRollupsEnabled : state.metrics.hourlyRollupsEnabled;
+    const weekly = state.metrics.hourlyRollupsEnabled;
     el("weeklyHistory").hidden = !weekly;
     if (!weekly && minutes === 10080) resetHistory();
     el("historyPanel").classList.toggle("hidden", !showHistory);
@@ -6905,7 +5547,7 @@
     }
     renderTerrainStats(state.metrics.render || {});
     discordStatusBadgeEl.textContent = state.metrics.discordConfigured ? "Configured" : "Not configured";
-    testDiscordBtn.disabled = !state.demoMode && !state.metrics.discordConfigured;
+    testDiscordBtn.disabled = !dataSource.isDemo && !state.metrics.discordConfigured;
     if (state.view === "players") {
       renderPlayersTable(state.players || []);
       refreshAccessAdmin();
@@ -6953,25 +5595,6 @@
     });
   }
 
-  function demoHistory(now) {
-    const rows = [];
-    const step = minutes === 10080 ? 60 : 1;
-    for (let i = minutes - step; i >= 0; i -= step) {
-      if (i > minutes * 0.57 && i < minutes * 0.61) continue;
-      const t = i / minutes;
-      const busy = Math.pow(Math.sin(t * 9 + 0.4), 4);
-      const load = Math.exp(-Math.pow((t - 0.31) * 21, 2));
-      const wave = Math.sin(i * 0.77) + Math.cos(i * 0.19);
-      const mspt = 14 + 19 * busy + 42 * load + 2 * wave;
-      rows.push({ ts: now - i * 60000, tps: Math.min(20, 1000 / mspt), mspt,
-        ramUsedMb: Math.round(1650 + 580 * busy + 560 * ((t * 12) % 1)),
-        onlineCount: Math.round(3 + 9 * busy + Math.sin(i * 0.12)),
-        loadedChunks: Math.round(390 + 440 * busy + wave * 23),
-        queuedChunks: Math.max(0, Math.round(900 * load + 130 * Math.sin(t * 29) - 48)) });
-    }
-    return rows;
-  }
-
   async function renderHistory() {
     for (const button of el("historyRanges").children) {
       button.setAttribute("aria-pressed", String(Number(button.dataset.minutes) === minutes));
@@ -6982,11 +5605,6 @@
       return;
     }
     if (historyRequest || Date.now() < refreshAt) return;
-    if (state.demoMode) {
-      plotHistory(demoHistory(now), now);
-      refreshAt = Date.now() + 60000;
-      return;
-    }
     const request = new AbortController();
     historyRequest = request;
     if (!refreshAt) {
@@ -6995,8 +5613,8 @@
       for (const key of ["historyStart", "historyEnd", "historyCursor"]) el(key).textContent = "";
     }
     try {
-      const response = await adminFetch("/api/admin/history?range=" + (minutes === 60 ? "1h" : minutes === 10080 ? "7d" : "24h"),
-        { signal: request.signal });
+      const range = minutes === 60 ? "1h" : minutes === 10080 ? "7d" : "24h";
+      const response = await dataSource.fetchHistory(range, request.signal);
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (request.signal.aborted) return;
@@ -7311,14 +5929,8 @@
     const queued = Number(render.queuedChunks ?? 0);
     const renderTotal = Number(render.renderTotal ?? 0);
     const renderDone = Math.min(renderTotal, Math.max(0, Number(render.renderDone ?? 0)));
-    const paused = state.demoMode ? state.demoPaused : render.paused;
-    let adaptive = render.adaptive;
-    if (state.demoMode && state.experiments.enabled.includes("adaptiveRendering")) {
-      const automatic = state.experiments.enabled.includes("adaptiveRenderingAutomatic");
-      const suggested = demoScenario?.recovered ? 4 : 2;
-      adaptive = { mode: automatic ? "AUTOMATIC" : "OBSERVE", normalLimit: 4, suggestedLimit: suggested,
-        effectiveLimit: automatic ? suggested : 4, reason: demoScenario?.recovered ? "Normal budget restored" : "Simulated sustained server load" };
-    }
+    const paused = render.paused;
+    const adaptive = render.adaptive;
     renderEnabledBadgeEl.textContent = !enabled ? "Disabled" : paused ? "Paused" : "Enabled";
     el("manualRenderPause").classList.toggle("hidden", !paused);
     const visible = enabled && adaptive && adaptive.mode !== "OFF";
@@ -7417,26 +6029,42 @@
       tokenInputEl.focus();
       return;
     }
-    state.demoMode = false;
     state.token = tok;
     saveToken(tok);
+    dataSource = DataSource.createLiveAdminAdapter({ getToken: () => state.token });
     unlockBtn.disabled = true;
     unlockBtn.textContent = "Verifying…";
-    await pollAdmin();
+    await startAdminSubscription({ waitForReady: true });
     unlockBtn.disabled = false;
     unlockBtn.textContent = "Unlock Ops Panel";
   });
 
-  function toggleDemo(force) {
+  async function toggleDemo(force) {
+    const nextDemo = typeof force === "boolean" ? force : !dataSource.isDemo;
     resetSession();
-    state.demoMode = typeof force === "boolean" ? force : !state.demoMode;
     state.failedAvatars.clear();
     state.lastPlayersSig = "";
-    if (state.demoMode) {
-      pollAdmin();
+    const session = state.session;
+    if (nextDemo) {
+      let demoModule;
+      try {
+        demoModule = await DataSource.loadDemoAdapter("admin");
+      } catch {
+        if (session === state.session) {
+          showGate("Could not load Demo Preview. Check your connection and try again.");
+        }
+        return;
+      }
+      if (session !== state.session) return;
+      if (!demoModule || typeof demoModule.createAdminDemoAdapter !== "function") {
+        showGate("Could not load Demo Preview. Check your connection and try again.");
+        return;
+      }
+      dataSource = demoModule.createAdminDemoAdapter();
+      startAdminSubscription();
     } else if (state.token) {
       showGate("");
-      pollAdmin();
+      startAdminSubscription();
     } else {
       showGate("");
     }
@@ -7508,28 +6136,18 @@
     const radiusChunks = Math.max(1, Math.min(128, Math.round(Number(renderRadiusInputEl.value) || 16)));
     renderRadiusInputEl.value = String(radiusChunks);
 
-    if (state.demoMode) {
-      state.demoPaused = false;
-      state.demoQueued += Math.min(2048, (radiusChunks * 2 + 1) * (radiusChunks * 2 + 1));
-      setRenderFeedback(`Demo: queued radius ${radiusChunks} chunks around (${x}, ${z}) in ${formatDimName(dimension)}.`, false);
-      pollAdmin();
-      return;
-    }
-
     startRenderBtn.disabled = true;
     try {
-      const res = await adminFetch("/api/admin/render", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "start", dimension, x, z, radiusChunks }),
-      });
+      const res = await dataSource.mutateRender({ action: "start", dimension, x, z, radiusChunks });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         setRenderFeedback(body.error || `Render request failed (HTTP ${res.status}).`, true);
         return;
       }
-      setRenderFeedback(`Queued render around (${x}, ${z}), radius ${radiusChunks} chunks.`, false);
-      pollAdmin();
+      setRenderFeedback(dataSource.isDemo
+        ? `Demo: queued radius ${radiusChunks} chunks around (${x}, ${z}) in ${formatDimName(dimension)}.`
+        : `Queued render around (${x}, ${z}), radius ${radiusChunks} chunks.`, false);
+      refreshAdminSnapshot();
     } catch {
       setRenderFeedback("Network error while starting render.", true);
     } finally {
@@ -7540,30 +6158,19 @@
   renderWorldBtn.addEventListener("click", async () => {
     const dimension = renderDimSelectEl.value || "minecraft:overworld";
 
-    if (state.demoMode) {
-      const demoCount = 4096;
-      state.demoPaused = false;
-      state.demoQueued += demoCount;
-      setRenderFeedback(`Demo: discovered and queued ${demoCount.toLocaleString()} explored chunks in ${formatDimName(dimension)}.`, false);
-      pollAdmin();
-      return;
-    }
-
     renderWorldBtn.disabled = true;
     try {
-      const res = await adminFetch("/api/admin/render", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "world", dimension }),
-      });
+      const res = await dataSource.mutateRender({ action: "world", dimension });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         setRenderFeedback(body.error || `World scan failed (HTTP ${res.status}).`, true);
         return;
       }
       const queued = Number(body.queued ?? 0);
-      setRenderFeedback(`Discovered and queued ${queued.toLocaleString()} explored chunks in ${formatDimName(dimension)}.`, false);
-      pollAdmin();
+      setRenderFeedback(dataSource.isDemo
+        ? `Demo: discovered and queued ${queued.toLocaleString()} explored chunks in ${formatDimName(dimension)}.`
+        : `Discovered and queued ${queued.toLocaleString()} explored chunks in ${formatDimName(dimension)}.`, false);
+      refreshAdminSnapshot();
     } catch {
       setRenderFeedback("Network error while scanning world regions.", true);
     } finally {
@@ -7572,28 +6179,18 @@
   });
 
   stopRenderBtn.addEventListener("click", async () => {
-    if (state.demoMode) {
-      state.demoQueued = 0;
-      state.demoPaused = true;
-      setRenderFeedback("Demo: rendering paused and the queue cleared.", false);
-      pollAdmin();
-      return;
-    }
-
     stopRenderBtn.disabled = true;
     try {
-      const res = await adminFetch("/api/admin/render", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "stop" }),
-      });
+      const res = await dataSource.mutateRender({ action: "stop" });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         setRenderFeedback(body.error || `Stop failed (HTTP ${res.status}).`, true);
         return;
       }
-      setRenderFeedback("Rendering paused and the queue cleared. Start a render to resume.", false);
-      pollAdmin();
+      setRenderFeedback(dataSource.isDemo
+        ? "Demo: rendering paused and the queue cleared."
+        : "Rendering paused and the queue cleared. Start a render to resume.", false);
+      refreshAdminSnapshot();
     } catch {
       setRenderFeedback("Network error while stopping queue.", true);
     } finally {
@@ -7623,29 +6220,19 @@
       clearResetConfirm();
       const dimension = renderDimSelectEl.value || "minecraft:overworld";
 
-      if (state.demoMode) {
-        state.demoPaused = false;
-        state.demoQueued = 2048;
-        setRenderFeedback(`Demo: cleared cached tiles and queued fresh world scan in ${formatDimName(dimension)}.`, false);
-        pollAdmin();
-        return;
-      }
-
       resetRenderBtn.disabled = true;
       try {
-        const res = await adminFetch("/api/admin/render", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "reset", dimension }),
-        });
+        const res = await dataSource.mutateRender({ action: "reset", dimension });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) {
           setRenderFeedback(body.error || `Tile reset failed (HTTP ${res.status}).`, true);
           return;
         }
         const deleted = Number(body.deletedFiles ?? 0);
-        setRenderFeedback(`Cleared ${deleted.toLocaleString()} cached files in ${formatDimName(dimension)} and queued fresh world scan.`, false);
-        pollAdmin();
+        setRenderFeedback(dataSource.isDemo
+          ? `Demo: cleared cached tiles and queued fresh world scan in ${formatDimName(dimension)}.`
+          : `Cleared ${deleted.toLocaleString()} cached files in ${formatDimName(dimension)} and queued fresh world scan.`, false);
+        refreshAdminSnapshot();
       } catch {
         setRenderFeedback("Network error while resetting tiles.", true);
       } finally {
@@ -7660,23 +6247,19 @@
   }
 
   testDiscordBtn.addEventListener("click", async () => {
-    if (state.demoMode) {
-      setDiscordFeedback("Demo test simulated. No message sent.", false);
-      return;
-    }
     testDiscordBtn.disabled = true;
     try {
-      const res = await adminFetch("/api/admin/discord/test", { method: "POST" });
+      const res = await dataSource.sendDiscordTest();
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         setDiscordFeedback(body.error || `Discord test failed (HTTP ${res.status}).`, true);
         return;
       }
-      setDiscordFeedback("Queued test embed to Discord webhook.", false);
+      setDiscordFeedback(dataSource.isDemo ? "Demo test simulated. No message sent." : "Queued test embed to Discord webhook.", false);
     } catch {
       setDiscordFeedback("Network error while sending Discord test.", true);
     } finally {
-      testDiscordBtn.disabled = !state.demoMode && !state.metrics?.discordConfigured;
+      testDiscordBtn.disabled = !dataSource.isDemo && !state.metrics?.discordConfigured;
     }
   });
 
@@ -7700,17 +6283,12 @@
   });
 
   // Boot
-  if (state.demoMode) {
-    pollAdmin();
+  if (INITIAL_DEMO) {
+    toggleDemo(true);
   } else if (state.token) {
     tokenInputEl.value = state.token;
-    pollAdmin();
+    startAdminSubscription();
   } else {
     showGate("");
   }
-  state.pollTimer = setInterval(() => {
-    if (!document.hidden && (state.demoMode || state.unlocked)) {
-      pollAdmin();
-    }
-  }, POLL_MS);
 })();

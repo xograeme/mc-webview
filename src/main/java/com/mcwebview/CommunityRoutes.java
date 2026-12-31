@@ -127,6 +127,8 @@ final class CommunityRoutes {
         try {
             router.community().handleAction(parsed.body());
             JsonObject payload = router.community().adminJson();
+            router.sseHub().notifyPublicChanged();
+            router.sseHub().notifyAdminChanged();
             return router.withPin(router.json(200, payload.toString()));
         } catch (TourProgressStore.TourStorageException ex) {
             return router.withPin(router.jsonError(503, ex.getMessage()));

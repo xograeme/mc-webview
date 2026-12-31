@@ -70,6 +70,13 @@ final class HttpRouter {
 
     record ParsedBody(JsonObject body, Response error) {}
 
+    record StreamRequest(
+        SseStreamHub.Channel channel,
+        Map<String, String> headers,
+        SseStreamHub.PayloadSupplier supplier,
+        Response errorResponse
+    ) {}
+
     private record StaticAsset(byte[] bytes, String contentType, String etag) {}
 
     private record StaticRoute(String assetKey, String contentType, List<String> paths) {}
@@ -86,7 +93,13 @@ final class HttpRouter {
         new StaticRoute("shared/atlas-domain.js", "application/javascript; charset=utf-8",
             List.of("/shared/atlas-domain.js", "/web/shared/atlas-domain.js")),
         new StaticRoute("shared/core.js", "application/javascript; charset=utf-8",
-            List.of("/shared/core.js", "/web/shared/core.js"))
+            List.of("/shared/core.js", "/web/shared/core.js")),
+        new StaticRoute("shared/data-source.js", "application/javascript; charset=utf-8",
+            List.of("/shared/data-source.js", "/web/shared/data-source.js")),
+        new StaticRoute("shared/demo-adapter.js", "application/javascript; charset=utf-8",
+            List.of("/shared/demo-adapter.js", "/web/shared/demo-adapter.js")),
+        new StaticRoute("shared/demo-admin-adapter.js", "application/javascript; charset=utf-8",
+            List.of("/shared/demo-admin-adapter.js", "/web/shared/demo-admin-adapter.js"))
     );
 
     private static final Map<String, String> STATIC_ROUTE_ASSETS = buildStaticRouteAssets();
@@ -114,6 +127,7 @@ final class HttpRouter {
     private final CommunityRoutes communityRoutes;
     private final PinRoutes pinRoutes;
     private final AdminOpsRoutes adminOpsRoutes;
+    private final SseStreamHub sseHub = new SseStreamHub();
 
     private volatile WebViewConfig activeConfig;
     private final ServerOpsRuntime ops;
@@ -200,10 +214,17 @@ final class HttpRouter {
         return playerAccessManager;
     }
 
+    SseStreamHub sseHub() {
+        return sseHub;
+    }
+
 
 
     Response handle(Request req) {
         String path = req.path();
+        if ("/api/stream".equals(path) || "/api/admin/stream".equals(path)) {
+            return handleStream(req);
+        }
         if (matchesPath(path, "/api/status")) {
             return handleApiStatus(req);
         }
@@ -480,6 +501,111 @@ final class HttpRouter {
             throw new IllegalArgumentException("Field '" + key + "' must be a boolean");
         }
         return el.getAsBoolean();
+    }
+
+    StreamRequest matchStream(Request req) {
+        String path = req.path();
+        SseStreamHub.Channel channel;
+        if ("/api/stream".equals(path)) {
+            channel = SseStreamHub.Channel.PUBLIC;
+        } else if ("/api/admin/stream".equals(path)) {
+            channel = SseStreamHub.Channel.ADMIN;
+        } else {
+            return null;
+        }
+        boolean admin = channel == SseStreamHub.Channel.ADMIN;
+        String method = req.method();
+        if ("OPTIONS".equalsIgnoreCase(method)) {
+            Response res = admin ? withPin(noContent()) : withCommon(noContent());
+            return new StreamRequest(null, null, null, res);
+        }
+        if (!"GET".equalsIgnoreCase(method)) {
+            Response res = jsonError(405, "Method Not Allowed");
+            res.headers().put("Allow", "GET, OPTIONS");
+            res = admin ? withPin(res) : withCommon(res);
+            return new StreamRequest(null, null, null, res);
+        }
+        if (admin) {
+            Response denied = requireAdmin(req);
+            if (denied != null) {
+                return new StreamRequest(channel, null, null, denied);
+            }
+        }
+        if (!sseHub.hasCapacity(channel)) {
+            Response res = jsonError(503, "Stream client limit reached");
+            res = admin ? withPin(res) : withCommon(res);
+            return new StreamRequest(channel, null, null, res);
+        }
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", "text/event-stream; charset=utf-8");
+        headers.put("Cache-Control", "no-cache, no-store, no-transform");
+        headers.put("X-Accel-Buffering", "no");
+        headers.put("Connection", "keep-alive");
+        if (admin) {
+            applyPinHeaders(headers);
+        } else {
+            applyCommonHeaders(headers);
+        }
+        WebViewConfig cfg = activeConfig;
+        if (cfg != null && cfg.allowCors) {
+            headers.put("Vary", "Origin");
+        }
+        SseStreamHub.PayloadSupplier supplier = channel == SseStreamHub.Channel.PUBLIC
+            ? this::publicStatusJson
+            : () -> adminOpsRoutes.adminSnapshotJson();
+        return new StreamRequest(channel, headers, supplier, null);
+    }
+
+    private Response handleStream(Request req) {
+        StreamRequest stream = matchStream(req);
+        if (stream == null) {
+            return withCommon(text(404, "Not Found"));
+        }
+        if (stream.errorResponse() != null) {
+            return stream.errorResponse();
+        }
+        String payload = null;
+        try {
+            payload = stream.supplier().currentPayload();
+        } catch (RuntimeException ignored) {
+            // Fall through with an empty object payload.
+        }
+        String eventName = stream.channel() == SseStreamHub.Channel.PUBLIC ? "status" : "admin";
+        byte[] frame = SseStreamHub.formatEvent(
+            eventName,
+            sseHub.nextEventId(),
+            payload != null ? payload : "{}"
+        );
+        return new Response(200, stream.headers(), frame);
+    }
+
+    private String publicStatusJson() {
+        if (snapshotter == null) {
+            return "{}";
+        }
+        String base = snapshotter.getLatestJson();
+        if (base == null || base.isBlank()) {
+            base = "{}";
+        }
+        if (pinStore == null) {
+            return base;
+        }
+        try {
+            JsonElement parsed = JsonParser.parseString(base);
+            if (!parsed.isJsonObject()) {
+                return base;
+            }
+            JsonObject obj = parsed.getAsJsonObject();
+            obj.add("pins", pinStore.toJsonArray());
+            obj.add("portalPairs", GSON.toJsonTree(pinStore.portalPairs.list()));
+            WebViewConfig cfg = activeConfig;
+            if (cfg != null) {
+                obj.addProperty("pinsEnabled", cfg.enableWebPinEditing);
+            }
+            return GSON.toJson(obj);
+        } catch (RuntimeException ex) {
+            return base;
+        }
     }
 
     private Response handleApiStatus(Request req) {
