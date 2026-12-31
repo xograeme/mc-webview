@@ -390,6 +390,15 @@ final class AdminOpsRoutes {
         )));
     }
 
+    static int regionCoordinate(JsonObject body, String field) {
+        var value = body.get(field);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()
+            || !value.getAsString().matches("-?[0-9]{1,5}")) throw new IllegalArgumentException();
+        int coordinate = value.getAsInt();
+        if (coordinate < -58594 || coordinate > 58593) throw new IllegalArgumentException();
+        return coordinate;
+    }
+
     Response handleRender(Request req) {
         String method = req.method();
         if ("OPTIONS".equalsIgnoreCase(method)) {
@@ -415,7 +424,7 @@ final class AdminOpsRoutes {
             return router.withPin(router.jsonError(400, e.getMessage()));
         }
         if (action == null || action.isBlank()) {
-            return router.withPin(router.jsonError(400, "Field 'action' is required ('start', 'world', 'reset', or 'stop')"));
+            return router.withPin(router.jsonError(400, "Field 'action' is required ('start', 'world', 'region', 'reset', or 'stop')"));
         }
 
         TerrainTileManager tileManager = router.tileManager();
@@ -525,7 +534,7 @@ final class AdminOpsRoutes {
             return router.withPin(router.json(200, HttpRouter.GSON.toJson(res)));
         }
 
-        if ("reset".equalsIgnoreCase(action)) {
+        if ("reset".equalsIgnoreCase(action) || "region".equalsIgnoreCase(action)) {
             if (tileManager == null || activeConfig == null || !activeConfig.enableTerrain) {
                 return router.withPin(router.jsonError(400, "Terrain rendering is disabled"));
             }
@@ -550,21 +559,30 @@ final class AdminOpsRoutes {
                 return router.withPin(router.jsonError(404, "Dimension not found: " + dimension));
             }
 
-            Response resumeError = resumeRendering();
-            if (resumeError != null) return resumeError;
-            tileManager.clearQueue();
-            int deleted = tileManager.clearDimensionTiles(dimension);
-            mcServer.execute(() -> tileManager.enqueueWorldScan(world));
-
+            Integer rx = null;
+            Integer rz = null;
+            if ("region".equalsIgnoreCase(action)) {
+                try {
+                    rx = regionCoordinate(body, "rx");
+                    rz = regionCoordinate(body, "rz");
+                } catch (IllegalArgumentException ex) {
+                    return router.withPin(router.jsonError(400, "Expected integer rx and rz within world bounds"));
+                }
+            } else {
+                Response resumeError = resumeRendering();
+                if (resumeError != null) return resumeError;
+            }
+            if (!tileManager.requestRender(world, rx, rz)) {
+                return router.withPin(router.jsonError(409, "Renderer busy, paused or unavailable"));
+            }
             JsonObject res = new JsonObject();
-            res.addProperty("status", "reset");
+            res.addProperty("queued", true);
             res.addProperty("dimension", dimension);
-            res.addProperty("deletedFiles", deleted);
             notifyStreams();
-            return router.withPin(router.json(200, HttpRouter.GSON.toJson(res)));
+            return router.withPin(router.json(202, HttpRouter.GSON.toJson(res)));
         }
 
-        return router.withPin(router.jsonError(400, "Invalid action; expected 'start', 'world', 'reset', or 'stop'"));
+        return router.withPin(router.jsonError(400, "Invalid action; expected 'start', 'world', 'region', 'reset', or 'stop'"));
     }
 
     private Response resumeRendering() {

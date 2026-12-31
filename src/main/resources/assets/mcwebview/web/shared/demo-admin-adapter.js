@@ -1801,10 +1801,27 @@
         demoPaused = true;
         return Promise.resolve(makeResponse({ ok: true }));
       }
+      if (action === "region") {
+        const rx = payload.rx;
+        const rz = payload.rz;
+        const validInteger = value => Number.isInteger(value) && value >= -58594 && value <= 58593;
+        if (!validInteger(rx) || !validInteger(rz)) {
+          return Promise.resolve(makeResponse({
+            error: "Region coordinates must be integers from -58594 to 58593.",
+          }, 400));
+        }
+        if (demoPaused) {
+          return Promise.resolve(makeResponse({
+            error: "Rendering is paused. Start a render to resume.",
+          }, 409));
+        }
+        demoQueued += 1024;
+        return Promise.resolve(makeResponse({ queued: true }, 202));
+      }
       if (action === "reset") {
         demoPaused = false;
         demoQueued = 2048;
-        return Promise.resolve(makeResponse({ ok: true, deletedFiles: 2048 }));
+        return Promise.resolve(makeResponse({ queued: true }, 202));
       }
       return Promise.resolve(makeResponse({ error: "Unknown render action." }, 400));
     }

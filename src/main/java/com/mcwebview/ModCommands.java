@@ -668,16 +668,11 @@ final class ModCommands {
         ServerWorld world = source.getWorld();
         String dimId = world.getRegistryKey().getValue().toString();
         if (!resumeRendering(source)) return 0;
-        tileManager.clearQueue();
-        int deleted = tileManager.clearDimensionTiles(dimId);
-        int queued = tileManager.enqueueWorldScan(world);
-        source.sendFeedback(
-            () -> Text.literal(
-                "Cleared " + deleted + " cached tile files in " + dimId
-                    + " and queued " + queued + " already-generated chunks for fresh rendering."
-            ),
-            true
-        );
+        if (!tileManager.requestRender(world, null, null)) {
+            source.sendError(Text.literal("Renderer busy or unavailable."));
+            return 0;
+        }
+        source.sendFeedback(() -> Text.literal("Queued terrain reset for " + dimId), true);
         return 1;
     }
 

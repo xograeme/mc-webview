@@ -760,6 +760,26 @@ async function main() {
     });
 
     await runPageScenario(cdp, {
+      label: "Region refresh validation and pause",
+      url: origin + "/admin?demo=1",
+      apiRequests,
+      checkFn: async (client, sid) => {
+        const read = expression => evaluateJson(client, sid, expression);
+        await waitForDemoReady(client, sid, "admin");
+        await read('document.querySelector("button[data-view=rendering]").click()');
+        await waitFor(() => read("refreshRegionBtn.offsetWidth > 0"), "Region controls");
+        await read("renderRegionXInput.value = '0.5'; refreshRegionBtn.click()");
+        assert.equal(await read("renderRegionXInput.validity.valid"), false);
+        await read("renderRegionXInput.value = '-1'; refreshRegionBtn.click()");
+        await waitFor(() => read('renderFeedback.textContent.includes("Queued refresh for region (-1, 0)")'), "Queued region");
+        await read("stopRenderBtn.click()");
+        await waitFor(() => read("!stopRenderBtn.disabled"), "Render queue stopped");
+        await read("refreshRegionBtn.click()");
+        await waitFor(() => read('renderFeedback.textContent.includes("paused")'), "Paused region");
+      },
+    });
+
+    await runPageScenario(cdp, {
       label: "Server Ops tuning validation and local audit",
       url: origin + "/admin?demo=1",
       apiRequests,

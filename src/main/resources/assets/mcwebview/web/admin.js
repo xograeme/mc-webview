@@ -64,6 +64,10 @@
   const renderWorldBtn = document.getElementById("renderWorldBtn");
   const stopRenderBtn = document.getElementById("stopRenderBtn");
   const resetRenderBtn = document.getElementById("resetRenderBtn");
+  const regionRefreshFormEl = document.getElementById("regionRefreshForm");
+  const renderRegionXInputEl = document.getElementById("renderRegionXInput");
+  const renderRegionZInputEl = document.getElementById("renderRegionZInput");
+  const refreshRegionBtn = document.getElementById("refreshRegionBtn");
   const renderFeedbackEl = document.getElementById("renderFeedback");
   const statRegionsEl = document.getElementById("statRegions");
   const statQueuedEl = document.getElementById("statQueued");
@@ -6145,7 +6149,7 @@
         return;
       }
       setRenderFeedback(dataSource.isDemo
-        ? `Demo: queued radius ${radiusChunks} chunks around (${x}, ${z}) in ${formatDimName(dimension)}.`
+        ? `Demo \u00b7 Queued radius ${radiusChunks} chunks around (${x}, ${z}) in ${formatDimName(dimension)}.`
         : `Queued render around (${x}, ${z}), radius ${radiusChunks} chunks.`, false);
       refreshAdminSnapshot();
     } catch {
@@ -6198,6 +6202,60 @@
     }
   });
 
+  const REGION_COORD_MIN = -58594;
+  const REGION_COORD_MAX = 58593;
+
+  function validateRegionCoordinate(input, label) {
+    input.setCustomValidity("");
+    const raw = input.value.trim();
+    const value = raw === "" ? NaN : Number(raw);
+    if (!Number.isInteger(value) || value < REGION_COORD_MIN || value > REGION_COORD_MAX) {
+      input.setCustomValidity(`${label} must be an integer from ${REGION_COORD_MIN} to ${REGION_COORD_MAX}.`);
+      return null;
+    }
+    return value;
+  }
+
+  for (const input of [renderRegionXInputEl, renderRegionZInputEl]) {
+    input.addEventListener("input", () => input.setCustomValidity(""));
+  }
+
+  regionRefreshFormEl.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const rx = validateRegionCoordinate(renderRegionXInputEl, "Region X (rx)");
+    if (rx === null) {
+      renderRegionXInputEl.reportValidity();
+      return;
+    }
+    const rz = validateRegionCoordinate(renderRegionZInputEl, "Region Z (rz)");
+    if (rz === null) {
+      renderRegionZInputEl.reportValidity();
+      return;
+    }
+    const dimension = renderDimSelectEl.value || "minecraft:overworld";
+
+    refreshRegionBtn.disabled = true;
+    try {
+      const res = await dataSource.mutateRender({ action: "region", dimension, rx, rz });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const fallback = res.status === 409
+          ? "Rendering is paused. Start a render to resume."
+          : `Region refresh failed (HTTP ${res.status}).`;
+        setRenderFeedback(body.error || fallback, true);
+        return;
+      }
+      setRenderFeedback(dataSource.isDemo
+        ? `Demo \u00b7 Queued refresh for region (${rx}, ${rz}) in ${formatDimName(dimension)}.`
+        : `Queued refresh for region (${rx}, ${rz}) in ${formatDimName(dimension)}.`, false);
+      refreshAdminSnapshot();
+    } catch {
+      setRenderFeedback("Network error while refreshing region.", true);
+    } finally {
+      refreshRegionBtn.disabled = false;
+    }
+  });
+
   function clearResetConfirm() {
     if (state.resetConfirmTimer) {
       clearTimeout(state.resetConfirmTimer);
@@ -6225,13 +6283,15 @@
         const res = await dataSource.mutateRender({ action: "reset", dimension });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) {
-          setRenderFeedback(body.error || `Tile reset failed (HTTP ${res.status}).`, true);
+          const fallback = res.status === 409
+            ? "Rendering is paused. Start a render to resume."
+            : `Tile reset failed (HTTP ${res.status}).`;
+          setRenderFeedback(body.error || fallback, true);
           return;
         }
-        const deleted = Number(body.deletedFiles ?? 0);
         setRenderFeedback(dataSource.isDemo
-          ? `Demo: cleared cached tiles and queued fresh world scan in ${formatDimName(dimension)}.`
-          : `Cleared ${deleted.toLocaleString()} cached files in ${formatDimName(dimension)} and queued fresh world scan.`, false);
+          ? `Demo \u00b7 Queued cached tile reset for ${formatDimName(dimension)}.`
+          : `Queued cached tile reset for ${formatDimName(dimension)}. Cached tiles will be deleted and explored chunks re-rendered.`, false);
         refreshAdminSnapshot();
       } catch {
         setRenderFeedback("Network error while resetting tiles.", true);

@@ -120,7 +120,7 @@ Requires OP permission level `2` (Gamemaster) or higher:
 - `/webview discord test` — Sends a test embed to the Discord chat destination.
 - `/webview render [radiusChunks]` — Gently renders already-generated chunks within `radiusChunks` (`1`–`128`, default `16`) around the executor/spawn without generating new unexplored terrain.
 - `/webview render world` — Scans `region/*.mca` headers in the current dimension and queues all already-generated chunks for C2ME-safe rendering.
-- `/webview render reset` — Deletes cached tiles for the current dimension and queues a fresh world scan.
+- `/webview render reset` — Queues a background reset of the current dimension and a fresh scan of explored chunks.
 - `/webview render stop` — Clears queued work and pauses rendering across restarts. Start a render to resume.
 
 ## Community
@@ -213,6 +213,8 @@ The overlay starts off and records up to 32,768 events in memory across all dime
 ### Adaptive rendering
 
 Turn on **Adaptive rendering** under **Experiments** to see the suggested limit in **Rendering**. Enable **Automatic throttling** separately to apply it. At 55 MSPT or higher for 10 seconds, the suggested budget drops to half of `maxChunksPerTick`, rounded down. A normal budget of one chunk per tick drops to zero. At 45 MSPT or lower for 20 seconds, recovery adds one chunk per tick to the budget every five seconds until it returns to normal. The experiment adjusts the budget for existing work.
+
+To update one tile, open **Server Ops → Rendering**, select the dimension and use **Refresh single region**. Each region spans 512 × 512 blocks. Divide each block coordinate by 512 and round down. For example, X = −1 and Z = 520 correspond to region (−1, 1). The refresh uses the normal chunk and tick budgets. The existing tile stays visible while work is queued.
 
 **Stop Queue** and `/webview render stop` clear pending work and pause rendering for the world, including after restart. An operator can resume by starting a render. The pause takes priority over all adaptive settings. Previously rendered tiles remain available.
 
@@ -314,7 +316,7 @@ Requests to `/api/admin/*` require the configured `X-Admin-Token` header. A blan
 - `GET /api/admin/history?range=1h`, `?range=24h` or `?range=7d` returns timestamped snapshots with a `gap` flag for breaks in sampling. It returns `403` when disabled. Enable it by posting `{"id":"extendedHistory","enabled":true}` to `/api/admin/experiments`.
 - `GET /api/admin/incidents` returns the trigger settings and captured timelines. It returns `403` when Incident capture is disabled. Enable it by posting `{"id":"incidentCapture","enabled":true}` to `/api/admin/experiments`.
 - `GET /api/admin/chunk-activity?dim=minecraft:overworld` returns load and unload counts by chunk, the window length and a flag indicating whether the limits affected the results. It returns `403` when the overlay is disabled.
-- `POST /api/admin/render` — Starts a radius scan (`{ action: "start", dimension, x, z, radiusChunks }`), scans all already-generated `region/*.mca` chunks in a dimension (`{ action: "world", dimension }`), resets & re-renders a dimension's cached tiles (`{ action: "reset", dimension }`), or stops (`{ action: "stop" }`) terrain rendering.
+- `POST /api/admin/render` — Starts a radius scan (`{ action: "start", dimension, x, z, radiusChunks }`), scans all already-generated `region/*.mca` chunks in a dimension (`{ action: "world", dimension }`), resets & re-renders a dimension's cached tiles (`{ action: "reset", dimension }`), refreshes one region (`{ action: "region", dimension, rx, rz }`), or stops (`{ action: "stop" }`) terrain rendering. Region coordinates must be integers between −58594 and 58593. Region and reset requests return HTTP 202 with `queued: true` on acceptance. Check render progress for completion. HTTP 409 indicates a busy or unavailable renderer. A region refresh also returns 409 while paused. A full reset resumes rendering.
 - `GET /api/admin/experiments` and `POST /api/admin/experiments` manage experimental features. Send `{"id":"tickBudget","enabled":true}` to enable the summary, or `{"id":"all","enabled":false}` to disable all experiments. Experiments default to off. The server saves enabled settings and the last 20 changes in `config/mcwebview-experiments.json`. Other admin tabs pick up changes on their next poll. Demo switches affect only the current page. If the file cannot be read, experiments stay unavailable until the file is repaired and the mod reloaded.
 - `POST /api/admin/discord/test` — Queues a test embed to the Discord chat destination.
 - `POST /api/admin/alerts/test` requires Webhook alert delivery to be enabled and maintenance mute to be off. Queues a test alert at most once every 30 seconds.

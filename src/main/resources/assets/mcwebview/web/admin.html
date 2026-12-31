@@ -20,7 +20,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.5.0</span>
+          <span class="version-badge">v2.5.1</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -598,10 +598,28 @@
               <button id="startRenderBtn" class="action-btn primary" type="submit">Start Render</button>
               <button id="renderWorldBtn" class="action-btn" type="button" title="Scan region/*.mca files and queue all already-generated chunks in this dimension">Render Explored World</button>
               <button id="stopRenderBtn" class="action-btn danger" type="button">Stop Queue</button>
-              <button id="resetRenderBtn" class="action-btn danger" type="button" title="Delete cached tiles for this dimension and re-render all explored chunks">Reset Tiles</button>
+              <button id="resetRenderBtn" class="action-btn danger" type="button" title="Queue deletion of cached tiles for this dimension and re-render all explored chunks">Reset Tiles</button>
             </div>
           </form>
           <div id="renderFeedback" class="ops-feedback hidden" role="status"></div>
+          <form id="regionRefreshForm" class="region-refresh" novalidate aria-labelledby="regionRefreshHeading">
+            <div class="region-refresh-head">
+              <h3 id="regionRefreshHeading" class="region-refresh-title">Refresh single region</h3>
+              <span class="meta-subtle">512 × 512 blocks</span>
+            </div>
+            <div class="region-refresh-row">
+              <div class="form-field">
+                <label for="renderRegionXInput">Region X (rx)</label>
+                <input id="renderRegionXInput" type="number" min="-58594" max="58593" step="1" value="0" required aria-describedby="renderRegionHint">
+              </div>
+              <div class="form-field">
+                <label for="renderRegionZInput">Region Z (rz)</label>
+                <input id="renderRegionZInput" type="number" min="-58594" max="58593" step="1" value="0" required aria-describedby="renderRegionHint">
+              </div>
+              <button id="refreshRegionBtn" class="action-btn" type="submit">Refresh Region</button>
+            </div>
+            <p id="renderRegionHint" class="meta-subtle region-refresh-hint">Use the dimension selected above. Divide block X and Z by 512 and round down. For example, block −1 is in region −1.</p>
+          </form>
           <div class="render-status-bar">
             <div class="render-stat">
               <span class="render-stat-label">Regions</span>

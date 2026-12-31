@@ -803,7 +803,7 @@ final class HttpRouter {
         } catch (NumberFormatException e) {
             return withCommon(jsonError(400, "Invalid x or z integer"));
         }
-        TerrainTileManager.InspectResult result = tileManager != null ? tileManager.inspect(dim, x, z) : null;
+        RegionTileEngine.InspectResult result = tileManager != null ? tileManager.inspect(dim, x, z) : null;
         JsonObject obj = new JsonObject();
         obj.addProperty("x", result != null ? result.x() : x);
         obj.addProperty("z", result != null ? result.z() : z);
