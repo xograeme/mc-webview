@@ -11,6 +11,7 @@ import net.minecraft.util.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLDecoder;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Socket-free in-process HTTP router. Transports feed a {@link Request} into
@@ -77,7 +79,7 @@ final class HttpRouter {
         Response errorResponse
     ) {}
 
-    private record StaticAsset(byte[] bytes, String contentType, String etag) {}
+    private record StaticAsset(byte[] bytes, String contentType, String etag, byte[] gzipBytes, String gzipEtag) {}
 
     private record StaticRoute(String assetKey, String contentType, List<String> paths) {}
 
@@ -321,9 +323,35 @@ final class HttpRouter {
                 return;
             }
             byte[] content = in.readAllBytes();
-            staticAssets.put(fileName, new StaticAsset(content, contentType, computeStrongEtag(content)));
+            byte[] gzipBytes = staticGzipEligible(contentType)
+                ? compressGzip(resourcePath, content)
+                : null;
+            staticAssets.put(fileName, new StaticAsset(content, contentType, computeStrongEtag(content),
+                gzipBytes, gzipBytes == null ? null : computeStrongEtag(gzipBytes)));
         } catch (IOException e) {
             LOGGER.error("Failed to load web asset resource: {}", resourcePath, e);
+        }
+    }
+
+    private static boolean staticGzipEligible(String contentType) {
+        if (contentType == null) {
+            return false;
+        }
+        String type = contentType.toLowerCase(Locale.ROOT);
+        return type.startsWith("text/css") || type.startsWith("application/javascript")
+            || type.startsWith("text/javascript");
+    }
+
+    private static byte[] compressGzip(String resourcePath, byte[] content) {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (GZIPOutputStream gzip = new GZIPOutputStream(out)) {
+                gzip.write(content);
+            }
+            return out.toByteArray();
+        } catch (IOException e) {
+            LOGGER.warn("Failed to prepare gzip static asset: {}", resourcePath, e);
+            return null;
         }
     }
 
@@ -809,20 +837,71 @@ final class HttpRouter {
         if (asset == null) {
             return withCommon(text(500, "Dashboard assets missing from mod jar"));
         }
-        if (etagMatches(req.header("If-None-Match"), asset.etag())) {
+        boolean gzipEligible = asset.gzipBytes() != null;
+        boolean useGzip = gzipEligible && acceptsGzip(req.header("Accept-Encoding"));
+        String etag = useGzip ? asset.gzipEtag() : asset.etag();
+        if (etagMatches(req.header("If-None-Match"), etag)) {
             Map<String, String> headers = new LinkedHashMap<>();
-            headers.put("ETag", asset.etag());
+            headers.put("ETag", etag);
             headers.put("Cache-Control", "no-cache");
+            if (gzipEligible) {
+                headers.put("Vary", "Accept-Encoding");
+            }
             return withCommon(new Response(304, headers, new byte[0]));
         }
         Response res = bytes(
             200,
             asset.contentType(),
-            "HEAD".equalsIgnoreCase(method) ? new byte[0] : asset.bytes()
+            "HEAD".equalsIgnoreCase(method) ? new byte[0] : (useGzip ? asset.gzipBytes() : asset.bytes())
         );
-        res.headers().put("ETag", asset.etag());
+        if (useGzip) {
+            res.headers().put("Content-Encoding", "gzip");
+        }
+        res.headers().put("ETag", etag);
         res.headers().put("Cache-Control", "no-cache");
+        if (gzipEligible) {
+            res.headers().put("Vary", "Accept-Encoding");
+        }
         return withCommon(res);
+    }
+
+    static boolean acceptsGzip(String acceptEncoding) {
+        if (acceptEncoding == null || acceptEncoding.isBlank()) {
+            return false;
+        }
+        Double gzipQ = null;
+        Double wildcardQ = null;
+        for (String item : acceptEncoding.split(",")) {
+            String[] parts = item.split(";", -1);
+            String coding = parts[0].trim().toLowerCase(Locale.ROOT);
+            if (coding.isEmpty()) {
+                continue;
+            }
+            double q = 1.0;
+            for (int i = 1; i < parts.length; i++) {
+                String param = parts[i].trim();
+                if (param.length() >= 2 && (param.charAt(0) == 'q' || param.charAt(0) == 'Q')
+                    && param.charAt(1) == '=') {
+                    try {
+                        q = Double.parseDouble(param.substring(2).trim());
+                    } catch (NumberFormatException e) {
+                        q = 0.0;
+                    }
+                    if (!(q >= 0.0 && q <= 1.0)) {
+                        q = 0.0;
+                    }
+                }
+            }
+            if ("gzip".equals(coding) || "x-gzip".equals(coding)) {
+                gzipQ = q;
+            } else if ("*".equals(coding)) {
+                wildcardQ = q;
+            }
+        }
+        if (gzipQ != null) {
+            return gzipQ > 0.0;
+        }
+        return wildcardQ != null && wildcardQ > 0.0;
     }
 
     static boolean etagMatches(String ifNoneMatch, String etag) {

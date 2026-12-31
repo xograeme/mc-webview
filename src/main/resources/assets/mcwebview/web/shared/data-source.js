@@ -189,6 +189,7 @@
     const headers = opts.headers && typeof opts.headers === "object"
       ? Object.assign({}, opts.headers)
       : {};
+    headers.Accept = "text/event-stream; profile=delta";
     const pollFn = typeof opts.pollFn === "function" ? opts.pollFn : null;
     const pollIntervalMs = nonNegativeOr(opts.pollIntervalMs, STREAM_DEFAULTS.pollIntervalMs);
     const staleTimeoutMs = nonNegativeOr(opts.staleTimeoutMs, STREAM_DEFAULTS.staleTimeoutMs);
@@ -264,23 +265,6 @@
       emit(onTransportChange, next);
     }
 
-    function matchEvent(name) {
-      return name === eventName || name === "message";
-    }
-
-    function parseAndDeliver(event) {
-      if (!matchEvent(event.event)) return;
-      let parsed;
-      try {
-        parsed = JSON.parse(event.data);
-      } catch (err) {
-        emit(onError, err);
-        return;
-      }
-      if (stopped || !onData) return;
-      emit(onData, parsed, "sse");
-    }
-
     function armStaleWatchdog(token, mode) {
       clearStaleTimer();
       if (stopped || token !== sseToken || !(staleTimeoutMs > 0)) return;
@@ -303,7 +287,7 @@
       pollInFlight = true;
       let result;
       try {
-        result = pollFn();
+        result = pollFn(() => !stopped && token === pollToken && transport === "polling");
       } catch (err) {
         pollInFlight = false;
         if (!stopped && token === pollToken) emit(onError, err);
@@ -376,7 +360,27 @@
         handleStreamLoss(token, ac, mode);
         return;
       }
-      const parser = createSseParser(parseAndDeliver, {
+      // A reconnect always needs its own full snapshot. Deltas replace whole fields.
+      let snapshot = null;
+      const parser = createSseParser((event) => {
+        if (stopped || token !== sseToken) return;
+        const delta = event.event === eventName + "-delta";
+        if (!delta && event.event !== eventName && event.event !== "message") return;
+        const data = JSON.parse(event.data);
+        if (!data || typeof data !== "object" || Array.isArray(data) || (delta && !snapshot)) {
+          throw new Error("Invalid SSE snapshot or missing delta base");
+        }
+        snapshot = delta ? { ...snapshot, ...data } : data;
+        if (mode === "retry") {
+          mode = "sse";
+          clearAllTimers();
+          pollInFlight = false;
+          setTransport("sse");
+          armStaleWatchdog(token, mode);
+        }
+        pollToken++; // Supersede manual refreshes started before this frame.
+        emit(onData, snapshot, "sse");
+      }, {
         onComment: () => {
           if (!stopped && token === sseToken) armStaleWatchdog(token, mode);
         },
@@ -491,12 +495,8 @@
         scheduleRetry();
         return;
       }
-      clearAllTimers();
-      pollToken++;
-      pollInFlight = false;
-      setTransport("sse");
-      armStaleWatchdog(token, "sse");
-      await readSseStream(response, token, ac, "sse");
+      // Keep polling until the retry actually delivers a valid frame.
+      await readSseStream(response, token, ac, "retry");
     }
 
     function start() {
@@ -525,8 +525,10 @@
         runPollOnce(pollToken);
         return Promise.resolve();
       }
+      const token = ++pollToken;
+      const isCurrent = () => !stopped && token === pollToken;
       try {
-        const result = pollFn();
+        const result = pollFn(isCurrent);
         if (result && typeof result.then === "function") {
           return Promise.resolve(result).catch((err) => {
             if (!stopped) emit(onError, err);
@@ -758,18 +760,17 @@
       staleTimeoutMs,
       retrySseMs,
     } = {}) {
-      let subscriptionRef = null;
       const subscription = createStreamSubscription({
         url: "/api/stream",
         headers: {},
         eventName: "status",
-        pollFn: async () => {
+        pollFn: async (isCurrent) => {
           const response = await fetchStatus();
           if (!response || !response.ok) {
             throw new Error(`HTTP ${response ? response.status : "error"}`);
           }
           const data = typeof response.json === "function" ? await response.json() : response;
-          if (!subscriptionRef || subscriptionRef.getTransport() === "stopped") return;
+          if (!isCurrent()) return;
           if (typeof onData === "function") onData(data, "polling");
         },
         pollIntervalMs,
@@ -780,7 +781,6 @@
         onError,
         onTransportChange,
       });
-      subscriptionRef = subscription;
       return subscription;
     }
 
@@ -852,7 +852,6 @@
       staleTimeoutMs,
       retrySseMs,
     } = {}) {
-      let subscriptionRef = null;
       const token = readToken();
       const headers = token ? { "X-Admin-Token": token } : {};
       const effectivePollInterval = pollIntervalMs === undefined || pollIntervalMs === null
@@ -862,19 +861,20 @@
         url: "/api/admin/stream",
         headers,
         eventName: "admin",
-        pollFn: async () => {
-          if (!subscriptionRef || subscriptionRef.getTransport() === "stopped") return;
+        pollFn: async (isCurrent) => {
+          if (!isCurrent()) return;
           const [metricsResponse, playersResponse] = await Promise.all([
             adminFetch("/api/admin/metrics"),
             adminFetch("/api/admin/players"),
           ]);
+          if (!isCurrent()) return;
           if (metricsResponse && isAuthStatus(metricsResponse.status)) {
-            if (subscriptionRef) subscriptionRef.stop();
+            subscription.stop();
             if (typeof onAuthError === "function") onAuthError(metricsResponse.status);
             return;
           }
           if (playersResponse && isAuthStatus(playersResponse.status)) {
-            if (subscriptionRef) subscriptionRef.stop();
+            subscription.stop();
             if (typeof onAuthError === "function") onAuthError(playersResponse.status);
             return;
           }
@@ -887,7 +887,7 @@
             typeof metricsResponse.json === "function" ? metricsResponse.json() : metricsResponse,
             typeof playersResponse.json === "function" ? playersResponse.json() : playersResponse,
           ]);
-          if (!subscriptionRef || subscriptionRef.getTransport() === "stopped") return;
+          if (!isCurrent()) return;
           const players = Array.isArray(playersRaw)
             ? playersRaw
             : (playersRaw && Array.isArray(playersRaw.players) ? playersRaw.players : []);
@@ -904,7 +904,6 @@
         onError,
         onTransportChange,
       });
-      subscriptionRef = subscription;
       return subscription;
     }
 

@@ -99,6 +99,34 @@ class SseStreamTest {
         return new String(frame, StandardCharsets.UTF_8);
     }
 
+    @Test
+    void optedInSubscribersGetFullThenPatchAndResetOnRemoval() throws Exception {
+        SseStreamHub hub = new SseStreamHub(5000, 5000, 180);
+        FakeSink sink = new FakeSink();
+        String initial = "{\"pins\":[1,2,3],\"n\":1,\"updatedAt\":1}";
+        AtomicReference<String> payload = new AtomicReference<>(initial);
+        try {
+            hub.start();
+            assertTrue(hub.register(SseStreamHub.Channel.PUBLIC, sink, payload::get, true));
+            assertTrue(frameText(sink.frames.poll(2, TimeUnit.SECONDS)).contains("data: " + initial));
+            payload.set(initial.replace("At\":1", "At\":2"));
+            hub.notifyPublicChanged();
+            assertArrayEquals(SseStreamHub.KEEPALIVE_FRAME, sink.frames.poll(2, TimeUnit.SECONDS));
+            payload.set("{\"pins\":[1,2,3],\"n\":2,\"updatedAt\":3}");
+            hub.notifyPublicChanged();
+            String patch = frameText(sink.frames.poll(2, TimeUnit.SECONDS));
+            assertTrue(patch.startsWith("event: status-delta\n"));
+            assertTrue(patch.contains("data: {\"n\":2,\"updatedAt\":3}"));
+            payload.set("{\"n\":3}");
+            hub.notifyPublicChanged();
+            String reset = frameText(sink.frames.poll(2, TimeUnit.SECONDS));
+            assertTrue(reset.startsWith("event: status\n"));
+            assertTrue(reset.contains("data: {\"n\":3}"));
+        } finally {
+            hub.closeAll();
+        }
+    }
+
     private static long parseId(String frame) {
         for (String line : frame.split("\n")) {
             if (line.startsWith("id: ")) {

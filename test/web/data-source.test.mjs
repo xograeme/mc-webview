@@ -706,3 +706,101 @@ test("createLiveAdminAdapter attaches token and maps backup/download helpers", a
   }).downloadBackup();
   assert.deepEqual(authFail, { authError: 401 });
 });
+
+test("SSE deltas replace complete fields and reset the base on reconnect", async () => {
+  const streams = [makeStream(), makeStream(), makeStream()];
+  const received = [];
+  let calls = 0;
+  const subscription = DataSource.createStreamSubscription({
+    url: "/api/stream",
+    eventName: "status",
+    fetchImpl: async (url, init) => {
+      assert.equal(init.headers.Accept, "text/event-stream; profile=delta");
+      const handle = streams[calls++];
+      attachAbortClose(init.signal, handle);
+      return sseResponse(handle.stream);
+    },
+    onData: data => received.push(data),
+    retrySseMs: 15,
+    staleTimeoutMs: 2000,
+  });
+  subscription.start();
+  try {
+    streams[0].enqueue('event: status\ndata: {"pins":[1],"stats":{"x":1,"y":2}}\n\n');
+    streams[0].enqueue('event: status-delta\ndata: {"stats":{"x":3},"added":null}\n\n');
+    await waitFor(() => received.length === 2);
+    assert.deepEqual(received[0].stats, { x: 1, y: 2 });
+    assert.deepEqual(received[1], { pins: [1], stats: { x: 3 }, added: null });
+    streams[0].enqueue("event: status-delta\ndata: {bad}\n\n");
+    await waitFor(() => calls === 2);
+    assert.equal(subscription.getTransport(), "polling");
+    streams[1].enqueue('event: status-delta\ndata: {"pins":[2]}\n\n');
+    await waitFor(() => calls === 3);
+    assert.equal(received.length, 2);
+    streams[2].enqueue('event: status\ndata: {"pins":[]}\n\n');
+    await waitFor(() => received.length === 3);
+    assert.deepEqual(received[2], { pins: [] });
+    assert.equal(subscription.getTransport(), "sse");
+  } finally {
+    subscription.stop();
+  }
+});
+
+test("a pending status poll cannot overwrite a reconnected SSE snapshot", async () => {
+  const handle = makeStream();
+  const received = [];
+  let finishPoll;
+  let attempts = 0;
+  const adapter = DataSource.createLiveMapAdapter({
+    fetchImpl: async (url, init) => {
+      if (url === "/api/status") return new Promise(resolve => { finishPoll = resolve; });
+      if (++attempts === 1) return { status: 503, ok: false };
+      attachAbortClose(init.signal, handle);
+      return sseResponse(handle.stream);
+    },
+  });
+  const sub = adapter.subscribeStatus({ retrySseMs: 15, onData: data => received.push(data) });
+  sub.start();
+  try {
+    await waitFor(() => attempts === 2 && finishPoll);
+    assert.equal(sub.getTransport(), "polling");
+    handle.enqueue('event: status\ndata: {"n":2}\n\n');
+    await waitFor(() => received.length === 1);
+    finishPoll({ ok: true, json: async () => ({ n: 1 }) });
+    await sleep(15);
+    assert.deepEqual(received, [{ n: 2 }]);
+  } finally {
+    sub.stop();
+  }
+});
+
+test("explicit refresh works on a live stream and yields to the next frame", async () => {
+  const handle = makeStream();
+  const received = [];
+  let resolveStatus;
+  const adapter = DataSource.createLiveMapAdapter({
+    fetchImpl: async (url, init) => {
+      if (url === "/api/status") return new Promise(resolve => { resolveStatus = resolve; });
+      attachAbortClose(init.signal, handle);
+      return sseResponse(handle.stream);
+    },
+  });
+  const sub = adapter.subscribeStatus({ onData: data => received.push(data.n) });
+  sub.start();
+  try {
+    handle.enqueue('event: status\ndata: {"n":1}\n\n');
+    await waitFor(() => received.length === 1);
+    const first = sub.triggerPoll();
+    resolveStatus({ ok: true, json: async () => ({ n: 2 }) });
+    await first;
+    assert.deepEqual(received, [1, 2]);
+    const pending = sub.triggerPoll();
+    handle.enqueue('event: status-delta\ndata: {"n":4}\n\n');
+    await waitFor(() => received.length === 3);
+    resolveStatus({ ok: true, json: async () => ({ n: 3 }) });
+    await pending;
+    assert.deepEqual(received, [1, 2, 4]);
+  } finally {
+    sub.stop();
+  }
+});

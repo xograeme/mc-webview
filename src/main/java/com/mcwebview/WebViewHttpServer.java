@@ -181,7 +181,8 @@ public final class WebViewHttpServer {
                         }
                     }
                 };
-                if (router.sseHub().register(stream.channel(), sink, stream.supplier())) {
+                boolean deltas = "text/event-stream; profile=delta".equalsIgnoreCase(req.header("Accept"));
+                if (router.sseHub().register(stream.channel(), sink, stream.supplier(), deltas)) {
                     keepOpen = true;
                     return;
                 }

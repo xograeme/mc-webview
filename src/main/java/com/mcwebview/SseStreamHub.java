@@ -52,6 +52,8 @@ final class SseStreamHub {
         return value.replace('\r', ' ').replace('\n', ' ');
     }
 
+    private final SseDelta.Cache publicDeltas = new SseDelta.Cache();
+    private final SseDelta.Cache adminDeltas = new SseDelta.Cache();
     private final long publicPollMillis;
     private final long adminPollMillis;
     private final long keepaliveMillis;
@@ -94,10 +96,14 @@ final class SseStreamHub {
     }
 
     boolean register(Channel channel, Sink sink, PayloadSupplier supplier) {
+        return register(channel, sink, supplier, false);
+    }
+
+    boolean register(Channel channel, Sink sink, PayloadSupplier supplier, boolean deltas) {
         if (channel == null || sink == null || supplier == null) {
             return false;
         }
-        Client client = new Client(channel, sink, supplier);
+        Client client = new Client(channel, sink, supplier, deltas);
         Set<Client> clients = clientsFor(channel);
         synchronized (lock) {
             if (closed) {
@@ -148,6 +154,8 @@ final class SseStreamHub {
             }
             client.closeSink();
         }
+        publicDeltas.clear();
+        adminDeltas.clear();
     }
 
     long nextEventId() {
@@ -175,7 +183,10 @@ final class SseStreamHub {
         private final AtomicBoolean sinkClosed = new AtomicBoolean();
         private volatile Thread thread;
 
-        private Client(Channel channel, Sink sink, PayloadSupplier supplier) {
+        private final boolean deltas;
+
+        private Client(Channel channel, Sink sink, PayloadSupplier supplier, boolean deltas) {
+            this.deltas = deltas;
             this.channel = channel;
             this.sink = sink;
             this.supplier = supplier;
@@ -183,6 +194,7 @@ final class SseStreamHub {
 
         @Override
         public void run() {
+            SseDelta.Cache deltaCache = channel == Channel.PUBLIC ? publicDeltas : adminDeltas;
             String eventName = channel == Channel.PUBLIC ? "status" : "admin";
             long pollMillis = channel == Channel.PUBLIC ? publicPollMillis : adminPollMillis;
             long keepaliveNanos = keepaliveMillis * 1_000_000L;
@@ -205,10 +217,16 @@ final class SseStreamHub {
                     String payload = fetchPayload();
                     long now = System.nanoTime();
                     if (payload != null && !payload.equals(lastPayload)) {
-                        sink.send(formatEvent(eventName, eventIds.incrementAndGet(), payload));
-                        lastPayload = payload;
-                        lastSendNanos = System.nanoTime();
-                    } else if (now - lastSendNanos >= keepaliveNanos) {
+                        String patch = deltas ? deltaCache.between(lastPayload, payload) : null;
+                        if (patch == null || !patch.isEmpty()) {
+                            sink.send(formatEvent(patch == null ? eventName : eventName + "-delta",
+                                eventIds.incrementAndGet(), patch == null ? payload : patch));
+                            lastPayload = payload;
+                            lastSendNanos = System.nanoTime();
+                            continue;
+                        }
+                    }
+                    if (now - lastSendNanos >= keepaliveNanos) {
                         sink.send(KEEPALIVE_FRAME);
                         lastSendNanos = System.nanoTime();
                     }

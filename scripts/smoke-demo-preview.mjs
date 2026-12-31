@@ -273,7 +273,7 @@ async function waitFor(fn, label, timeoutMs = 10000, intervalMs = 100) {
     await new Promise((r) => setTimeout(r, intervalMs));
   }
   const suffix = lastError ? ` (${lastError.message || lastError})` : "";
-  throw new Error(`Timed out waiting for: ${label}${suffix}`);
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for: ${label}${suffix}`);
 }
 
 async function evaluateJson(cdp, sessionId, expression) {
@@ -287,6 +287,38 @@ async function evaluateJson(cdp, sessionId, expression) {
     throw new Error(`JS evaluation failed: ${desc}`);
   }
   return res.result?.value;
+}
+
+async function waitForDemoReady(client, sid, kind) {
+  const admin = kind === "admin";
+  await waitFor(
+    () => evaluateJson(client, sid, admin ? `(() => {
+      const dash = document.getElementById("adminDashboard");
+      const pill = document.getElementById("adminConnPill");
+      const label = document.getElementById("adminConnLabel");
+      return Boolean(
+        window.McWebViewAdminDemoAdapter && window.McWebViewAtlasDomain
+        && document.querySelector('button[data-view="community"]')
+        && dash && !dash.classList.contains("hidden")
+        && pill && pill.classList.contains("demo")
+        && label && label.textContent === "DEMO"
+        && document.getElementById("commandPalette")
+      );
+    })()` : `(() => {
+      const pill = document.getElementById("connectionPill");
+      const name = document.getElementById("serverName");
+      return Boolean(
+        window.McWebViewMapDemoAdapter && window.McWebViewAtlasDomain
+        && pill && pill.classList.contains("demo")
+        && name && name.textContent.includes("Demo Preview")
+        && document.getElementById("mapCanvas")
+        && document.getElementById("commandPalette")
+      );
+    })()`),
+    admin
+      ? "Admin Demo Preview ready (dashboard, DEMO pill, command palette)"
+      : "Map Demo Preview ready (DEMO pill, demo server name, command palette)",
+  );
 }
 
 async function assertNoHorizontalOverflow(cdp, sessionId, label) {
@@ -380,7 +412,16 @@ async function checkEmbed(client, sid) {
       iframe.style.cssText = "display:block;position:fixed;inset:0;border:0;width:${width}px;height:${height}px;z-index:9999";
       document.body.append(iframe);
     })()`);
-    await waitFor(() => frame("win.document.getElementById('pinCard')?.offsetWidth > 0"), "Embedded pin at " + width);
+    await waitFor(() => frame(`(() => {
+      const doc = win.document;
+      const pill = doc.getElementById("connectionPill");
+      const name = doc.getElementById("serverName");
+      return Boolean(
+        pill && pill.classList.contains("demo")
+        && name && name.textContent.includes("Demo Preview")
+        && doc.getElementById("pinCard")?.offsetWidth > 0
+      );
+    })()`), "Embedded Demo Preview ready at " + width);
     if (!await frame(`win.document.body.dataset.theme === "${theme}" && win.innerWidth === ${width} && win.innerHeight === ${height}
       && win.document.documentElement.scrollWidth === win.innerWidth && win.document.documentElement.scrollHeight === win.innerHeight
       && win.pinCard.scrollWidth <= win.pinCard.clientWidth && win.pinCard.getBoundingClientRect().bottom <= win.innerHeight
@@ -417,7 +458,7 @@ async function checkRoutePack(client, sid) {
   const read = expression => evaluateJson(client, sid, expression);
   const keys = ["mcwebview_route_v1_demo", "mcwebview_route_library_v1_demo"];
   const readStorage = () => read(`${JSON.stringify(keys)}.map(key => localStorage.getItem(key))`);
-  await waitFor(() => read("document.getElementById('connectionPill')?.classList.contains('demo')"), "Demo ready");
+  await waitForDemoReady(client, sid, "map");
   const original = await readStorage();
   try {
     await read(`(() => {
@@ -482,7 +523,10 @@ async function runPageScenario(cdp, { label, url, apiRequests, checkFn, checkVie
     if (sid !== sessionId) return;
     const detail = params.exceptionDetails || {};
     const text = detail.exception?.description || detail.text || "Uncaught exception";
-    exceptions.push(text);
+    const where = detail.url
+      ? ` (${detail.url}:${(detail.lineNumber ?? 0) + 1}:${(detail.columnNumber ?? 0) + 1})`
+      : "";
+    exceptions.push(text + where);
   };
   const onLogEntry = (params, sid) => {
     if (sid !== sessionId) return;
@@ -523,6 +567,18 @@ async function runPageScenario(cdp, { label, url, apiRequests, checkFn, checkVie
       throw new Error(`${label}: browser error log(s): ${logErrors.join(" | ")}`);
     }
     console.log(`PASS ${label} (${Date.now() - t0} ms)`);
+  } catch (err) {
+    const message = String(err?.message || err);
+    const prefix = message.startsWith(`${label}:`) ? "" : `${label}: `;
+    const details = [];
+    if (exceptions.length > 0 && !message.includes("uncaught JS exception")) {
+      details.push(`browser exceptions: ${exceptions.join(" | ")}`);
+    }
+    if (logErrors.length > 0 && !message.includes("browser error log")) {
+      details.push(`browser error logs: ${logErrors.join(" | ")}`);
+    }
+    const full = `${prefix}${message}${details.length > 0 ? `\n${details.join("\n")}` : ""}`;
+    throw new Error(full, err instanceof Error ? { cause: err } : undefined);
   } finally {
     const removeHandler = (method, handler) => {
       const list = cdp.listeners.get(method);
@@ -640,15 +696,7 @@ async function main() {
       url: `${origin}/admin.html?demo=1`,
       apiRequests,
       checkFn: async (client, sid) => {
-        await waitFor(
-          () => evaluateJson(client, sid, `(() => {
-            const dash = document.getElementById("adminDashboard");
-            const tab = document.querySelector('button[data-view="community"]');
-            return Boolean(window.McWebViewAtlasDomain && dash && !dash.classList.contains("hidden") && tab);
-          })()`),
-          "window.McWebViewAtlasDomain + #adminDashboard visible",
-        );
-
+        await waitForDemoReady(client, sid, "admin");
         await evaluateJson(client, sid, `(() => {
           document.querySelector('button[data-view="community"]').click();
           return true;
@@ -693,6 +741,7 @@ async function main() {
       apiRequests,
       checkFn: async (client, sid) => {
         const read = expression => evaluateJson(client, sid, expression);
+        await waitForDemoReady(client, sid, "admin");
         await waitFor(() => read('document.getElementById("serverChecksRunBtn")?.offsetWidth > 0'), "Server checks ready");
         if (await read('document.querySelector("#serverChecksBody [data-store]") !== null')) throw new Error("Checks ran before click");
         for (let n = 0; n < 2; n++) {
@@ -716,7 +765,7 @@ async function main() {
       apiRequests,
       checkFn: async (client, sid) => {
         const read = expression => evaluateJson(client, sid, expression);
-        await waitFor(() => read('document.getElementById("adminDashboard")?.offsetWidth > 0'), "Ops ready");
+        await waitForDemoReady(client, sid, "admin");
         await read('document.querySelector("button[data-view=experiments]").click()');
         const tps = 'document.querySelector("#tuningForm [name=alertTpsThreshold]")';
         await waitFor(() => read(tps + '?.value === "18"'), "Tuning defaults");
@@ -741,7 +790,7 @@ async function main() {
         url: origin + (admin ? "/admin" : "/") + "?demo=1",
         apiRequests,
         checkFn: async (client, sid) => {
-          await waitFor(() => evaluateJson(client, sid, "Boolean(document.getElementById('commandPalette'))"), "Command palette ready");
+          await waitForDemoReady(client, sid, admin ? "admin" : "map");
           await checkCommands(client, sid, admin);
         },
       });
@@ -752,7 +801,7 @@ async function main() {
       apiRequests,
       checkViewports: false,
       checkFn: async (client, sid) => {
-        await waitFor(() => evaluateJson(client, sid, "Boolean(document.getElementById('commandPalette'))"), "Host ready");
+        await waitForDemoReady(client, sid, "map");
         await checkEmbed(client, sid);
       },
     });
@@ -794,5 +843,9 @@ async function main() {
 
 main().catch((err) => {
   console.error(`FAIL: ${err.message || err}`);
+  if (process.env.GITHUB_ACTIONS === "true") {
+    const message = String(err.message || err).replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+    console.error("::error title=Demo Preview smoke check::" + message);
+  }
   process.exit(1);
 });

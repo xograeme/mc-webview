@@ -295,8 +295,10 @@ Requests to `/api/admin/*` require the configured `X-Admin-Token` header. A blan
 
 ### Administration endpoints
 
-- `GET /api/stream` streams live public status deltas (`text/event-stream`, event `status`, `: keepalive` every 15s, capped at 64 clients) and falls back automatically to polling if blocked or buffered by a reverse proxy.
-- `GET /api/admin/stream` requires the `X-Admin-Token` header (never query parameters) and streams redacted `{metrics, players}` deltas (`text/event-stream`, event `admin`, capped at 16 clients) with automatic polling fallback.
+- `GET /api/stream` sends public `status` snapshots to up to 64 clients.
+- `GET /api/admin/stream` sends redacted `admin` snapshots containing `{metrics, players}` to up to 16 clients. Supply `X-Admin-Token` in a header. Query parameters cannot authenticate this request.
+- Both endpoints use `text/event-stream` and send a keepalive comment after 15 seconds of silence. Every connection starts with a full snapshot. Clients that send `Accept: text/event-stream; profile=delta` may also receive `status-delta` or `admin-delta` events. Replace each supplied top-level field in full, including arrays, objects and null values. A full event replaces the entire snapshot. Discard the old snapshot on reconnect.
+- The dashboard falls back to polling if a proxy blocks or stalls the stream. It retries after 30 seconds and keeps polling until a valid snapshot arrives. Disable proxy buffering for both stream paths. The server only offers gzip for JavaScript and CSS.
 - `GET /api/admin/doctor` requires admin authentication. Returns runtime versions, redacted storage metadata and optional management discovery results. An overlapping check returns HTTP 429. The response excludes file contents, host paths, management URLs and credentials.
 - `GET /api/admin/backup` requires admin authentication. Returns a redacted World Atlas ZIP archive (`application/zip`, `Cache-Control: no-store`) containing `manifest.json` and the allowlisted world/experiment files, strictly excluding `config/mcwebview.json`, tokens, webhooks and host paths.
 - In-game tour commands also include `/tour hint [event]` (spoiler-free next stop or active hunt clue) and `/tour compass [on|actionbar|bossbar|off]` (live ActionBar or optional BossBar guidance).
