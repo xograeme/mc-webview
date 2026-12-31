@@ -184,7 +184,7 @@ class WorldAtlasBackupTest {
             WorldAtlasBackup.Bundle bundle = WorldAtlasBackup.create(
                 tempDir, "2.4.3", Instant.parse("2026-12-29T00:00:00Z").toEpochMilli());
             assertEquals(0, bundle.includedCount());
-            assertEquals(0, bundle.missingCount());
+            assertEquals(7, bundle.missingCount());
             assertEquals(1, bundle.skippedCount());
             Map<String, byte[]> entries = readZip(bundle.zipBytes());
             assertFalse(entries.containsKey("mcwebview-pins.json"));

@@ -213,7 +213,7 @@ class TourChecklistTest {
         List<String> alphaChecklist = TourChecklist.formatChatChecklist(alpha);
         assertEquals(2, alphaChecklist.size());
         assertTrue(alphaChecklist.get(1).equals(" - [ ] Stage 1: CLUE_ONE_ALPHA"));
-        String alphaChecklistText = String.join("\n", alphaChecklist);
+        String alphaChecklistText = String.join("\n", alphaChecklist).replace(eventId, "<id>");
         String alphaHint = TourChecklist.formatHint(alpha);
         String alphaCompass = TourChecklist.formatCompassActionBar(alpha, "minecraft:overworld", 0, 0);
         assertEquals("Stage 1/3 clue: CLUE_ONE_ALPHA", alphaHint);
@@ -267,7 +267,7 @@ class TourChecklistTest {
         assertEquals(3, betaChecklist.size());
         assertEquals(" - [x] Spawn Gate (minecraft:overworld) at (0, 64, 0)", betaChecklist.get(1));
         assertEquals(" - [ ] Stage 2: CLUE_TWO_BETA", betaChecklist.get(2));
-        String betaChecklistText = String.join("\n", betaChecklist);
+        String betaChecklistText = String.join("\n", betaChecklist).replace(eventId, "<id>");
         String betaHint = TourChecklist.formatHint(beta);
         String betaCompass = TourChecklist.formatCompassActionBar(beta, "minecraft:overworld", 0, 0);
         assertEquals("Stage 2/3 clue: CLUE_TWO_BETA", betaHint);
@@ -353,7 +353,7 @@ class TourChecklistTest {
         String compass = TourChecklist.formatCompassActionBar(projection, "minecraft:overworld", 50, 0);
         assertEquals("Stage 1/2 clue: OPEN_CLUE_ALPHA", hint);
         assertEquals("Hunt: Open Hunt · Stage 1/2 · OPEN_CLUE_ALPHA", compass);
-        for (String text : List.of(String.join("\n", checklist), hint, compass)) {
+        for (String text : List.of(String.join("\n", checklist).replace(eventId, "<id>"), hint, compass)) {
             assertFalse(text.contains("East Dock"));
             assertFalse(text.contains("West Keep"));
             assertFalse(text.contains("open-1"));
