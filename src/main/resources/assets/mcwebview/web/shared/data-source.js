@@ -718,11 +718,24 @@
       return fetchTracked("/api/inspect?" + query, {}, signal);
     }
 
-    function getTileUrl(dim, rx, rz, rev) {
-      return "/api/tiles?dim=" + encodeURIComponent(String(dim ?? ""))
+    function getTileUrl(dim, rx, rz, rev, layerOrOptions, scaleArg) {
+      let layer = layerOrOptions;
+      let scale = scaleArg;
+      if (layerOrOptions && typeof layerOrOptions === "object") {
+        layer = layerOrOptions.layer;
+        scale = layerOrOptions.scale;
+      }
+      let url = "/api/tiles?dim=" + encodeURIComponent(String(dim ?? ""))
         + "&x=" + encodeURIComponent(String(rx ?? ""))
         + "&z=" + encodeURIComponent(String(rz ?? ""))
         + "&v=" + encodeURIComponent(String(rev ?? ""));
+      if (layer !== undefined && layer !== null && layer !== "") {
+        url += "&layer=" + encodeURIComponent(String(layer));
+      }
+      if (scale !== undefined && scale !== null && scale !== "") {
+        url += "&scale=" + encodeURIComponent(String(scale));
+      }
+      return url;
     }
 
     function savePin({ id, payload } = {}) {

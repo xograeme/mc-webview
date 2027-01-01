@@ -292,6 +292,11 @@
           </div>
         </div>
 
+        <div id="biomeLegend" class="elevation-legend biome-legend hidden" aria-label="Biome map legend">
+          <span>Hover or tap to identify a biome.</span>
+        </div>
+
+
         <div id="coordDock" class="coord-dock">
           <div class="coord-dock-primary">
             <div class="coord-dock-coords-group">
@@ -481,6 +486,17 @@
                   <path d="M2 21h20"></path>
                 </svg>
                 <span>Elevation</span>
+              </span>
+              <span class="layer-switch" aria-hidden="true"></span>
+            </button>
+            <button id="toggleBiomeBtn" class="layer-item" type="button" role="menuitemcheckbox" aria-checked="false">
+              <span class="layer-item-left">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 21c-4.5-2-7-5.5-7-10a7 7 0 0 1 14 0c0 4.5-2.5 8-7 10z"></path>
+                  <path d="M12 21V9"></path>
+                  <path d="M12 13l3-3M12 16l-3-3"></path>
+                </svg>
+                <span>Biome Map</span>
               </span>
               <span class="layer-switch" aria-hidden="true"></span>
             </button>

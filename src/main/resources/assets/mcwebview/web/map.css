@@ -1260,7 +1260,8 @@ a.community-event-btn {
 }
 
 /* Selected Player & Pin Cards */
-body.elevation-active {
+body.elevation-active,
+body.biome-active {
   --hud-elev-h: 48px;
 }
 
@@ -1588,6 +1589,11 @@ body.elevation-active {
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
+
+.biome-legend {
+  width: 224px;
+}
+
 
 .coord-dock {
   pointer-events: auto;

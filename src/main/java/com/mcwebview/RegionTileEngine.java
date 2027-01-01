@@ -12,17 +12,20 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -39,6 +42,12 @@ final class RegionTileEngine implements AutoCloseable {
     private static final int MAX_INSPECT_META_CACHE = 64;
     private static final int MAX_OPEN_REGIONS = 48;
     private static final int MAX_PNG_CACHE = 96;
+    private static final int MAX_DERIVED_CACHE_ENTRIES = 128;
+    private static final long MAX_DERIVED_CACHE_BYTES = 32L * 1024L * 1024L;
+    private static final int MAX_CONCURRENT_DERIVED_BUILDS = 2;
+    static final String LAYER_TERRAIN = "terrain";
+    static final String LAYER_ELEVATION = "elevation";
+    static final String LAYER_BIOME = "biome";
     static final short VOID_HEIGHT = Short.MIN_VALUE;
     // Top 2 bits of baseColors entries: bit 31 = opaque, bit 30 = skip hillshading (also naturally set on 0xFF disk PNG pixels)
     static final int FLAG_OPAQUE = 1 << 31;
@@ -56,6 +65,8 @@ final class RegionTileEngine implements AutoCloseable {
     };
 
     private record RegionKey(String dimId, int rx, int rz) {}
+    private record DerivedKey(String dimId, String layer, int scale, int rx, int rz) {}
+    private record BiomeMeta(short[] grid, String[] palette) {}
     record ChunkPixels(String dimId, int cx, int cz, int[] colors, short[] heights, short[] biomes) {}
 
     private static final class RegionBuffer {
@@ -126,33 +137,31 @@ final class RegionTileEngine implements AutoCloseable {
         }
     };
 
-    // Thread-safe LRU cache of encoded PNG bytes for fast HTTP responses
-    private final Map<RegionKey, byte[]> pngCache = Collections.synchronizedMap(
-        new LinkedHashMap<>(128, 0.75f, true) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<RegionKey, byte[]> eldest) {
-                return size() > MAX_PNG_CACHE;
-            }
+    // All in-memory caches and dimension mutation versions share one lock so
+    // cache updates and invalidations stay ordered with respect to flush/reset.
+    private final Object cacheLock = new Object();
+    private final Map<RegionKey, byte[]> pngCache = new LinkedHashMap<>(128, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<RegionKey, byte[]> eldest) {
+            return size() > MAX_PNG_CACHE;
         }
-    );
-
-    private final Map<RegionKey, byte[]> elevationPngCache = Collections.synchronizedMap(
-        new LinkedHashMap<>(128, 0.75f, true) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<RegionKey, byte[]> eldest) {
-                return size() > MAX_PNG_CACHE;
-            }
+    };
+    private final Map<RegionKey, byte[]> elevationPngCache = new LinkedHashMap<>(128, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<RegionKey, byte[]> eldest) {
+            return size() > MAX_PNG_CACHE;
         }
-    );
-
-    private final Map<RegionKey, RegionInspectMeta> inspectMetaCache = Collections.synchronizedMap(
-        new LinkedHashMap<>(96, 0.75f, true) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<RegionKey, RegionInspectMeta> eldest) {
-                return size() > MAX_INSPECT_META_CACHE;
-            }
+    };
+    private final Map<RegionKey, RegionInspectMeta> inspectMetaCache = new LinkedHashMap<>(96, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<RegionKey, RegionInspectMeta> eldest) {
+            return size() > MAX_INSPECT_META_CACHE;
         }
-    );
+    };
+    private final Map<DerivedKey, byte[]> derivedCache = new LinkedHashMap<>(128, 0.75f, true);
+    private long derivedCacheBytes = 0L;
+    private final AtomicLong cacheGeneration = new AtomicLong();
+    private final Semaphore derivedBuildPermits = new Semaphore(MAX_CONCURRENT_DERIVED_BUILDS);
 
     private final Path tilesRootDir;
 
@@ -182,6 +191,13 @@ final class RegionTileEngine implements AutoCloseable {
         flushAllDirtyRegions();
         openRegions.clear();
         inspectRegions.clear();
+        synchronized (cacheLock) {
+            pngCache.clear();
+            elevationPngCache.clear();
+            inspectMetaCache.clear();
+            derivedCache.clear();
+            derivedCacheBytes = 0L;
+        }
     }
 
     /**
@@ -207,15 +223,6 @@ final class RegionTileEngine implements AutoCloseable {
         }
 
         tileRevisions.remove(trimmed);
-        synchronized (pngCache) {
-            pngCache.keySet().removeIf(k -> k.dimId.equals(trimmed));
-        }
-        synchronized (elevationPngCache) {
-            elevationPngCache.keySet().removeIf(k -> k.dimId.equals(trimmed));
-        }
-        synchronized (inspectMetaCache) {
-            inspectMetaCache.keySet().removeIf(k -> k.dimId.equals(trimmed));
-        }
         inspectRegions.keySet().removeIf(k -> k.dimId.equals(trimmed));
 
         openRegions.entrySet().removeIf(entry -> {
@@ -240,6 +247,13 @@ final class RegionTileEngine implements AutoCloseable {
             } catch (IOException e) {
                 LOGGER.warn("Failed clearing cached tiles in {}", dimDir, e);
             }
+        }
+        synchronized (cacheLock) {
+            cacheGeneration.incrementAndGet();
+            pngCache.keySet().removeIf(k -> k.dimId.equals(trimmed));
+            elevationPngCache.keySet().removeIf(k -> k.dimId.equals(trimmed));
+            inspectMetaCache.keySet().removeIf(k -> k.dimId.equals(trimmed));
+            clearDerivedForDimLocked(trimmed);
         }
         return deleted;
     }
@@ -357,8 +371,6 @@ final class RegionTileEngine implements AutoCloseable {
             Files.write(tmp, pngBytes);
             replaceFile(tmp, file, Files::move);
 
-            pngCache.put(region.key, pngBytes);
-
             ByteArrayOutputStream elevBaos = new ByteArrayOutputStream(32 * 1024);
             ImageIO.write(region.elevationImage, "PNG", elevBaos);
             byte[] elevPngBytes = elevBaos.toByteArray();
@@ -366,8 +378,6 @@ final class RegionTileEngine implements AutoCloseable {
             Path elevTmp = elevFile.resolveSibling(elevFile.getFileName() + ".tmp");
             Files.write(elevTmp, elevPngBytes);
             replaceFile(elevTmp, elevFile, Files::move);
-
-            elevationPngCache.put(region.key, elevPngBytes);
 
             List<String> localPalette = new ArrayList<>();
             Map<Short, Short> globalToLocal = new HashMap<>();
@@ -387,7 +397,13 @@ final class RegionTileEngine implements AutoCloseable {
                 localBiomes[i] = lIdx;
             }
             writeInspectMeta(metaFile, region.heights, localBiomes, localPalette);
-            inspectMetaCache.remove(region.key);
+            synchronized (cacheLock) {
+                cacheGeneration.incrementAndGet();
+                pngCache.put(region.key, pngBytes);
+                elevationPngCache.put(region.key, elevPngBytes);
+                inspectMetaCache.remove(region.key);
+                invalidateDerivedGroupsLocked(region.key);
+            }
             region.dirty = false;
 
             long rev = System.currentTimeMillis();
@@ -400,7 +416,10 @@ final class RegionTileEngine implements AutoCloseable {
     }
 
     private BufferedImage loadRegionImageFromDisk(RegionKey key) {
-        byte[] cached = pngCache.get(key);
+        byte[] cached;
+        synchronized (cacheLock) {
+            cached = pngCache.get(key);
+        }
         if (cached != null) {
             try {
                 return ImageIO.read(new ByteArrayInputStream(cached));
@@ -421,7 +440,10 @@ final class RegionTileEngine implements AutoCloseable {
     }
 
     private BufferedImage loadElevationImageFromDisk(RegionKey key) {
-        byte[] cached = elevationPngCache.get(key);
+        byte[] cached;
+        synchronized (cacheLock) {
+            cached = elevationPngCache.get(key);
+        }
         if (cached != null) {
             try {
                 return ImageIO.read(new ByteArrayInputStream(cached));
@@ -483,13 +505,16 @@ final class RegionTileEngine implements AutoCloseable {
     }
 
     public byte[] getTilePng(String dimId, int rx, int rz) {
-        if (tilesRootDir == null) {
+        if (tilesRootDir == null || dimId == null) {
             return null;
         }
         RegionKey key = new RegionKey(dimId, rx, rz);
-        byte[] cached = pngCache.get(key);
-        if (cached != null) {
-            return cached;
+        long version = cacheGeneration.get();
+        synchronized (cacheLock) {
+            byte[] cached = pngCache.get(key);
+            if (cached != null) {
+                return cached;
+            }
         }
         Path file = getRegionFilePath(key);
         if (file == null || !Files.exists(file)) {
@@ -497,7 +522,11 @@ final class RegionTileEngine implements AutoCloseable {
         }
         try {
             byte[] bytes = Files.readAllBytes(file);
-            pngCache.put(key, bytes);
+            synchronized (cacheLock) {
+                if (cacheGeneration.get() == version) {
+                    pngCache.put(key, bytes);
+                }
+            }
             return bytes;
         } catch (IOException e) {
             LOGGER.warn("Failed reading terrain tile {}", file, e);
@@ -506,13 +535,16 @@ final class RegionTileEngine implements AutoCloseable {
     }
 
     public byte[] getElevationTilePng(String dimId, int rx, int rz) {
-        if (tilesRootDir == null) {
+        if (tilesRootDir == null || dimId == null) {
             return null;
         }
         RegionKey key = new RegionKey(dimId, rx, rz);
-        byte[] cached = elevationPngCache.get(key);
-        if (cached != null) {
-            return cached;
+        long version = cacheGeneration.get();
+        synchronized (cacheLock) {
+            byte[] cached = elevationPngCache.get(key);
+            if (cached != null) {
+                return cached;
+            }
         }
         Path file = getElevationFilePath(key);
         if (file == null || !Files.exists(file)) {
@@ -520,11 +552,283 @@ final class RegionTileEngine implements AutoCloseable {
         }
         try {
             byte[] bytes = Files.readAllBytes(file);
-            elevationPngCache.put(key, bytes);
+            synchronized (cacheLock) {
+                if (cacheGeneration.get() == version) {
+                    elevationPngCache.put(key, bytes);
+                }
+            }
             return bytes;
         } catch (IOException e) {
             LOGGER.warn("Failed reading elevation tile {}", file, e);
             return null;
+        }
+    }
+
+    public byte[] getTilePng(String dimId, int rx, int rz, int scale) {
+        if (scale == 1) {
+            return getTilePng(dimId, rx, rz);
+        }
+        return getDerivedTilePng(dimId, LAYER_TERRAIN, rx, rz, scale);
+    }
+
+    public byte[] getElevationTilePng(String dimId, int rx, int rz, int scale) {
+        if (scale == 1) {
+            return getElevationTilePng(dimId, rx, rz);
+        }
+        return getDerivedTilePng(dimId, LAYER_ELEVATION, rx, rz, scale);
+    }
+
+    public byte[] getBiomeTilePng(String dimId, int rx, int rz) {
+        return getDerivedTilePng(dimId, LAYER_BIOME, rx, rz, 1);
+    }
+
+    public byte[] getBiomeTilePng(String dimId, int rx, int rz, int scale) {
+        return getDerivedTilePng(dimId, LAYER_BIOME, rx, rz, scale);
+    }
+
+    public byte[] getTilePng(String dimId, String layer, int rx, int rz, int scale) {
+        if (LAYER_BIOME.equals(layer)) {
+            return getBiomeTilePng(dimId, rx, rz, scale);
+        }
+        if (LAYER_ELEVATION.equals(layer)) {
+            return getElevationTilePng(dimId, rx, rz, scale);
+        }
+        if (LAYER_TERRAIN.equals(layer)) {
+            return getTilePng(dimId, rx, rz, scale);
+        }
+        return null;
+    }
+
+    public byte[] getDerivedTilePng(String dimId, String layer, int rx, int rz, int scale) {
+        if (tilesRootDir == null || dimId == null || dimId.isBlank()) {
+            return null;
+        }
+        if (scale != 1 && scale != 4 && scale != 16) {
+            return null;
+        }
+        if (!LAYER_TERRAIN.equals(layer) && !LAYER_ELEVATION.equals(layer) && !LAYER_BIOME.equals(layer)) {
+            return null;
+        }
+        if (scale == 1 && LAYER_TERRAIN.equals(layer)) {
+            return getTilePng(dimId, rx, rz);
+        }
+        if (scale == 1 && LAYER_ELEVATION.equals(layer)) {
+            return getElevationTilePng(dimId, rx, rz);
+        }
+        if (!validSupertileRange(rx, scale) || !validSupertileRange(rz, scale)) {
+            return null;
+        }
+        DerivedKey key = new DerivedKey(dimId, layer, scale, rx, rz);
+        synchronized (cacheLock) {
+            byte[] cached = derivedCache.get(key);
+            if (cached != null) return cached;
+        }
+        if (!derivedBuildPermits.tryAcquire()) throw new TileBusyException();
+        try {
+            long generation = cacheGeneration.get();
+            byte[] png = buildDerivedTile(dimId, layer, rx, rz, scale);
+            synchronized (cacheLock) {
+                if (generation != cacheGeneration.get()) throw new TileBusyException();
+                if (png != null) putDerivedCacheLocked(key, png);
+                return png;
+            }
+        } finally {
+            derivedBuildPermits.release();
+        }
+    }
+
+    static final class TileBusyException extends RuntimeException {}
+
+    private byte[] buildDerivedTile(String dimId, String layer, int gx, int gz, int scale) {
+        boolean biomeLayer = LAYER_BIOME.equals(layer);
+        int outSize = biomeLayer ? 128 : TILE_SIZE;
+        int blockSize = outSize / scale;
+        int[] output = new int[outSize * outSize];
+        boolean anySource = false;
+
+        if (biomeLayer) {
+            for (int iz = 0; iz < scale; iz++) {
+                int regionZ = gz * scale + iz;
+                int outBaseZ = iz * blockSize;
+                for (int ix = 0; ix < scale; ix++) {
+                    int regionX = gx * scale + ix;
+                    RegionKey regionKey = new RegionKey(dimId, regionX, regionZ);
+                    BiomeMeta meta = loadBiomeMetaFromDisk(regionKey);
+                    if (meta == null) {
+                        continue;
+                    }
+                    anySource = true;
+                    int[] paletteColors = new int[meta.palette().length];
+                    for (int i = 0; i < paletteColors.length; i++) {
+                        paletteColors[i] = biomeColor(meta.palette()[i]);
+                    }
+                    int outBaseX = ix * blockSize;
+                    short[] grid = meta.grid();
+                    for (int dy = 0; dy < blockSize; dy++) {
+                        int cellY = dy * scale;
+                        int gridRow = cellY * 128;
+                        int outRow = (outBaseZ + dy) * 128 + outBaseX;
+                        for (int dx = 0; dx < blockSize; dx++) {
+                            int cellX = dx * scale;
+                            short idx = grid[gridRow + cellX];
+                            if (idx >= 0 && idx < paletteColors.length) {
+                                output[outRow + dx] = paletteColors[idx];
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            boolean elevationLayer = LAYER_ELEVATION.equals(layer);
+            int[] sourcePixels = new int[TILE_SIZE * TILE_SIZE];
+            for (int iz = 0; iz < scale; iz++) {
+                int regionZ = gz * scale + iz;
+                int outBaseZ = iz * blockSize;
+                for (int ix = 0; ix < scale; ix++) {
+                    int regionX = gx * scale + ix;
+                    RegionKey regionKey = new RegionKey(dimId, regionX, regionZ);
+                    BufferedImage source = loadDerivedSourceImage(regionKey, elevationLayer);
+                    if (source == null) {
+                        continue;
+                    }
+                    anySource = true;
+                    source.getRGB(0, 0, TILE_SIZE, TILE_SIZE, sourcePixels, 0, TILE_SIZE);
+                    int outBaseX = ix * blockSize;
+                    for (int dy = 0; dy < blockSize; dy++) {
+                        int sourceY = dy * scale;
+                        int sourceRow = sourceY * TILE_SIZE;
+                        int outRow = (outBaseZ + dy) * TILE_SIZE + outBaseX;
+                        for (int dx = 0; dx < blockSize; dx++) {
+                            int sourceX = dx * scale;
+                            int argb = sourcePixels[sourceRow + sourceX];
+                            output[outRow + dx] = (argb & 0xFF000000) == 0 ? 0 : argb;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!anySource) {
+            return null;
+        }
+        try {
+            BufferedImage image = new BufferedImage(outSize, outSize, BufferedImage.TYPE_INT_ARGB);
+            int[] destination = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
+            System.arraycopy(output, 0, destination, 0, output.length);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(biomeLayer ? 8 * 1024 : 32 * 1024);
+            ImageIO.write(image, "PNG", baos);
+            return baos.toByteArray();
+        } catch (IOException e) {
+            LOGGER.warn("Failed encoding derived {} tile for {} at {},{} scale {}", layer, dimId, gx, gz, scale, e);
+            return null;
+        }
+    }
+
+    private BufferedImage loadDerivedSourceImage(RegionKey key, boolean elevation) {
+        Path file = elevation ? getElevationFilePath(key) : getRegionFilePath(key);
+        if (file == null || !Files.exists(file)) {
+            return null;
+        }
+        try {
+            byte[] bytes = Files.readAllBytes(file);
+            BufferedImage image = ImageIO.read(new ByteArrayInputStream(bytes));
+            if (image == null || image.getWidth() != TILE_SIZE || image.getHeight() != TILE_SIZE) {
+                return null;
+            }
+            return image;
+        } catch (IOException e) {
+            LOGGER.warn("Could not read persisted tile {}, skipping", file, e);
+            return null;
+        }
+    }
+
+    private BiomeMeta loadBiomeMetaFromDisk(RegionKey key) {
+        Path file = getMetaFilePath(key);
+        if (file == null || !Files.exists(file)) {
+            return null;
+        }
+        try (DataInputStream in = new DataInputStream(new GZIPInputStream(Files.newInputStream(file)))) {
+            int magic = in.readInt();
+            if (magic != META_MAGIC) {
+                return null;
+            }
+            int paletteSize = in.readInt();
+            if (paletteSize < 0 || paletteSize > Short.MAX_VALUE) {
+                return null;
+            }
+            String[] palette = new String[paletteSize];
+            for (int i = 0; i < paletteSize; i++) {
+                palette[i] = in.readUTF();
+            }
+            in.skipNBytes((long) TILE_SIZE * TILE_SIZE * 2L);
+            short[] grid = new short[128 * 128];
+            for (int i = 0; i < grid.length; i++) {
+                grid[i] = in.readShort();
+            }
+            return new BiomeMeta(grid, palette);
+        } catch (IOException e) {
+            LOGGER.warn("Failed reading biome metadata {}", file, e);
+            return null;
+        }
+    }
+
+    private static boolean validSupertileRange(int supertile, int scale) {
+        long low = (long) supertile * scale;
+        long high = low + scale - 1L;
+        return low >= Integer.MIN_VALUE && high <= Integer.MAX_VALUE;
+    }
+
+    private void putDerivedCacheLocked(DerivedKey key, byte[] bytes) {
+        byte[] previous = derivedCache.put(key, bytes);
+        if (previous != null) {
+            derivedCacheBytes -= previous.length;
+        }
+        derivedCacheBytes += bytes.length;
+        Iterator<Map.Entry<DerivedKey, byte[]>> iterator = derivedCache.entrySet().iterator();
+        while (iterator.hasNext() && (derivedCache.size() > MAX_DERIVED_CACHE_ENTRIES
+            || (derivedCacheBytes > MAX_DERIVED_CACHE_BYTES && derivedCache.size() > 1))) {
+            Map.Entry<DerivedKey, byte[]> eldest = iterator.next();
+            if (eldest.getKey().equals(key) && derivedCache.size() == 1) {
+                break;
+            }
+            derivedCacheBytes -= eldest.getValue().length;
+            iterator.remove();
+        }
+        if (derivedCacheBytes < 0L) {
+            derivedCacheBytes = 0L;
+        }
+    }
+
+    private void invalidateDerivedGroupsLocked(RegionKey region) {
+        Iterator<Map.Entry<DerivedKey, byte[]>> iterator = derivedCache.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<DerivedKey, byte[]> entry = iterator.next();
+            DerivedKey key = entry.getKey();
+            if (!key.dimId.equals(region.dimId)) {
+                continue;
+            }
+            if (Math.floorDiv(region.rx, key.scale) == key.rx
+                && Math.floorDiv(region.rz, key.scale) == key.rz) {
+                derivedCacheBytes -= entry.getValue().length;
+                iterator.remove();
+            }
+        }
+        if (derivedCacheBytes < 0L) {
+            derivedCacheBytes = 0L;
+        }
+    }
+
+    private void clearDerivedForDimLocked(String dimId) {
+        Iterator<Map.Entry<DerivedKey, byte[]>> iterator = derivedCache.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<DerivedKey, byte[]> entry = iterator.next();
+            if (entry.getKey().dimId.equals(dimId)) {
+                derivedCacheBytes -= entry.getValue().length;
+                iterator.remove();
+            }
+        }
+        if (derivedCacheBytes < 0L) {
+            derivedCacheBytes = 0L;
         }
     }
 
@@ -550,11 +854,19 @@ final class RegionTileEngine implements AutoCloseable {
         if (tilesRootDir == null) {
             return new InspectResult(worldX, worldZ, null, null);
         }
-        RegionInspectMeta meta = inspectMetaCache.get(key);
+        long version = cacheGeneration.get();
+        RegionInspectMeta meta;
+        synchronized (cacheLock) {
+            meta = inspectMetaCache.get(key);
+        }
         if (meta == null) {
             meta = loadInspectMetaFromDisk(key);
             if (meta != null) {
-                inspectMetaCache.put(key, meta);
+                synchronized (cacheLock) {
+                    if (cacheGeneration.get() == version) {
+                        inspectMetaCache.put(key, meta);
+                    }
+                }
             }
         }
         if (meta == null) {
@@ -746,6 +1058,51 @@ final class RegionTileEngine implements AutoCloseable {
             return folder.substring(0, idx) + ":" + folder.substring(idx + 1);
         }
         return folder;
+    }
+
+    static int biomeColor(String biomeId) {
+        if (biomeId == null) {
+            return 0xFF808080;
+        }
+        long hash = 0xcbf29ce484222325L;
+        for (byte b : biomeId.getBytes(StandardCharsets.UTF_8)) {
+            hash ^= (b & 0xFFL);
+            hash *= 0x100000001b3L;
+        }
+        hash ^= hash >>> 33;
+        hash *= 0xff51afd7ed558ccdL;
+        hash ^= hash >>> 33;
+        hash *= 0xc4ceb9fe1a85ec53L;
+        hash ^= hash >>> 33;
+        int hue = (int) ((hash & 0xFFFFL) % 360L);
+        int saturation = 45 + (int) (((hash >>> 16) & 0xFFL) % 31L);
+        int value = 55 + (int) (((hash >>> 24) & 0xFFL) % 31L);
+        return 0xFF000000 | hsvToRgb(hue, saturation, value);
+    }
+
+    private static int hsvToRgb(int hue, int saturationPercent, int valuePercent) {
+        double h = ((hue % 360) + 360) % 360 / 60.0;
+        double s = saturationPercent / 100.0;
+        double v = valuePercent / 100.0;
+        double c = v * s;
+        double x = c * (1.0 - Math.abs((h % 2.0) - 1.0));
+        double r = 0.0;
+        double g = 0.0;
+        double b = 0.0;
+        int sector = (int) Math.floor(h) % 6;
+        switch (sector) {
+            case 0 -> { r = c; g = x; }
+            case 1 -> { r = x; g = c; }
+            case 2 -> { g = c; b = x; }
+            case 3 -> { g = x; b = c; }
+            case 4 -> { r = x; b = c; }
+            default -> { r = c; b = x; }
+        }
+        double m = v - c;
+        int red = clampByte((int) Math.round((r + m) * 255.0));
+        int green = clampByte((int) Math.round((g + m) * 255.0));
+        int blue = clampByte((int) Math.round((b + m) * 255.0));
+        return (red << 16) | (green << 8) | blue;
     }
 
     private static int applyShade(int rgb, double shade) {

@@ -690,6 +690,22 @@ async function main() {
       checkFn: checkRoutePack,
     });
 
+    await runPageScenario(cdp, {
+      label: "Biome Map layer at overview and region zoom",
+      url: origin + "/?demo=1&atlas=1&layers=biome#minecraft:overworld/0/0/0.015",
+      apiRequests,
+      checkFn: async (client, sid) => {
+        const read = expression => evaluateJson(client, sid, expression);
+        await waitForDemoReady(client, sid, "map");
+        await waitFor(() => read('toggleBiomeBtn.getAttribute("aria-checked") === "true"'), "Shared biome layer");
+        await read('layersBtn.click(); toggleElevationBtn.click()');
+        assert.equal(await read('toggleBiomeBtn.getAttribute("aria-checked")'), "false");
+        await read('location.hash = "minecraft:overworld/0/0/1"; toggleBiomeBtn.click()');
+        assert.equal(await read('toggleElevationBtn.getAttribute("aria-checked")'), "false");
+        assert.equal(await read('toggleBiomeBtn.getAttribute("aria-checked")'), "true");
+      },
+    });
+
     // HTTP Admin Demo Preview + Community route import preview
     await runPageScenario(cdp, {
       label: "HTTP Admin Demo Preview (/admin.html?demo=1 + route import)",

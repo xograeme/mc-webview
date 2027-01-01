@@ -985,7 +985,21 @@ public final class TerrainTileManager {
 
     public JsonObject buildTileIndexJson() { return engine == null ? new JsonObject() : engine.buildTileIndexJson(); }
     public byte[] getTilePng(String dim, int rx, int rz) { return engine == null ? null : engine.getTilePng(dim, rx, rz); }
+    public byte[] getTilePng(String dim, int rx, int rz, int scale) { return engine == null ? null : engine.getTilePng(dim, rx, rz, scale); }
+    public byte[] getTilePng(String dim, String layer, int rx, int rz, int scale) {
+        return engine == null ? null : engine.getTilePng(dim, layer, rx, rz, scale);
+    }
     public byte[] getElevationTilePng(String dim, int rx, int rz) { return engine == null ? null : engine.getElevationTilePng(dim, rx, rz); }
+    public byte[] getElevationTilePng(String dim, int rx, int rz, int scale) {
+        return engine == null ? null : engine.getElevationTilePng(dim, rx, rz, scale);
+    }
+    public byte[] getBiomeTilePng(String dim, int rx, int rz) { return engine == null ? null : engine.getBiomeTilePng(dim, rx, rz); }
+    public byte[] getBiomeTilePng(String dim, int rx, int rz, int scale) {
+        return engine == null ? null : engine.getBiomeTilePng(dim, rx, rz, scale);
+    }
+    public byte[] getDerivedTilePng(String dim, String layer, int rx, int rz, int scale) {
+        return engine == null ? null : engine.getDerivedTilePng(dim, layer, rx, rz, scale);
+    }
     public InspectResult inspect(String dim, int x, int z) { return engine == null ? null : engine.inspect(dim, x, z); }
     public int getTotalTileCount() { return engine == null ? 0 : engine.getTotalTileCount(); }
     public static String sanitizeDimId(String dim) { return RegionTileEngine.sanitizeDimId(dim); }

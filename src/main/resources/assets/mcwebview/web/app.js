@@ -41,6 +41,7 @@
   const TRAIL_MAX_POINTS = 45;
   const DEATH_MARKER_TTL_MS = 60 * 60 * 1000;
   const AUTHOR_STORAGE_KEY = "mcwebview_author";
+  const MAP_LAYER_STORAGE_KEY = "mcwebview_map_layer_v1";
 
   const PIN_CATEGORIES = [
     { id: "base", label: "Base", color: "#22c55e" },
@@ -205,7 +206,17 @@
       return true;
     }
   }
+  function readStoredMapLayer() {
+    try {
+      const value = localStorage.getItem(MAP_LAYER_STORAGE_KEY);
+      return value === "elevation" || value === "biome" ? value : "terrain";
+    } catch {
+      return "terrain";
+    }
+  }
+  const storedMapLayer = readStoredMapLayer();
   const elevationLegendEl = document.getElementById("elevationLegend");
+  const biomeLegendEl = document.getElementById("biomeLegend");
   const portalHintEl = document.getElementById("portalHint");
   const scaleBarEl = document.getElementById("scaleBar");
   const scaleLabelEl = document.getElementById("scaleLabel");
@@ -293,6 +304,7 @@
   const layersPopoverEl = document.getElementById("layersPopover");
   const toggleTerrainBtn = document.getElementById("toggleTerrainBtn");
   const toggleElevationBtn = document.getElementById("toggleElevationBtn");
+  const toggleBiomeBtn = document.getElementById("toggleBiomeBtn");
   const toggleGridBtn = document.getElementById("toggleGridBtn");
   const toggleTrailsBtn = document.getElementById("toggleTrailsBtn");
   const togglePinsBtn = document.getElementById("togglePinsBtn");
@@ -327,7 +339,8 @@
     hoveredDeathId: null,
     following: false,
     showTerrain: true,
-    showElevation: false,
+    showElevation: storedMapLayer === "elevation",
+    showBiome: storedMapLayer === "biome",
     showGrid: true,
     showMist: prefersMist(),
     showTrails: true,
@@ -869,6 +882,8 @@
     resetCollections();
     state.trackedPlayers.clear();
     state.avatarCache.clear();
+    state.tileCache.clear();
+    state.tileScaleCap = 16;
     state.renderCache = { dimTabs: "", sidebar: "", pins: "", activity: "", leaderboards: "" };
     clearSelection();
     state.consecutiveFailures = 0;
@@ -3218,8 +3233,7 @@
     const spans = traceRouteLeg(from, to);
     if (!spans.length) return "charted";
     const dim = from.dimension;
-    const cache = state.tileCache;
-    const layers = state.showElevation ? ["|elev|", "|"] : ["|", "|elev|"];
+    const layers = getRouteTileLayerOrder();
     const dimTiles = state.data?.tiles?.[dim];
     let hasGap = false;
     let hasUnverified = false;
@@ -3235,15 +3249,14 @@
       const cacheRegionKey = `${dim}|${region}`;
       if (!checkedTiles.has(cacheRegionKey)) {
         const rev = dimTiles?.[region];
-        if (rev === undefined) {
+        if (rev === undefined || rev === null) {
           checkedTiles.set(cacheRegionKey, { status: "missing" });
         } else {
-          const entry = layers.map(layer => cache.get(dim + layer + region))
-            .find(tile => tile?.img && tile.revision === rev);
-          if (!entry) {
+          const found = getCachedRegionTile(dim, rx, rz, rev, layers);
+          if (!found) {
             checkedTiles.set(cacheRegionKey, { status: "unloaded" });
           } else {
-            const mask = routeMask(entry.img, size);
+            const mask = routeMask(found.entry.img, size, found.scale, found.subX, found.subZ);
             checkedTiles.set(cacheRegionKey, mask ? { status: "loaded", mask } : { status: "unloaded" });
           }
         }
@@ -3976,9 +3989,14 @@
     return spans;
   }
 
-  function routeMask(image, chunksPerTile) {
-    const cached = routeMaskCache.get(image);
-    if (cached?.size === chunksPerTile) return cached.data;
+  function routeMask(image, chunksPerTile, scale = 1, subX = 0, subZ = 0) {
+    let cache = routeMaskCache.get(image);
+    if (!(cache instanceof Map)) {
+      cache = new Map();
+      routeMaskCache.set(image, cache);
+    }
+    const key = `${chunksPerTile}|${scale}|${subX}|${subZ}`;
+    if (cache.has(key)) return cache.get(key);
     let data = null;
     try {
       routeMaskCanvas ||= document.createElement("canvas");
@@ -3988,12 +4006,20 @@
       const mask = routeMaskCanvas.getContext("2d", {willReadFrequently: true});
       mask.imageSmoothingEnabled = false;
       mask.clearRect(0, 0, chunksPerTile, chunksPerTile);
-      mask.drawImage(image, 0, 0, chunksPerTile, chunksPerTile);
-      data = mask.getImageData(0, 0, chunksPerTile, chunksPerTile).data;
+      const iw = image.naturalWidth || image.width || 0;
+      const ih = image.naturalHeight || image.height || 0;
+      const sw = iw / scale;
+      const sh = ih / scale;
+      const sx = subX * sw;
+      const sz = subZ * sh;
+      if (iw > 0 && ih > 0) {
+        mask.drawImage(image, sx, sz, sw, sh, 0, 0, chunksPerTile, chunksPerTile);
+        data = mask.getImageData(0, 0, chunksPerTile, chunksPerTile).data;
+      }
     } catch {
       // Unknown coverage stays dashed if a tile cannot be sampled.
     }
-    routeMaskCache.set(image, {size: chunksPerTile, data});
+    cache.set(key, data);
     return data;
   }
 
@@ -4005,11 +4031,12 @@
     const region = `${rx},${rz}`;
     if (!checkedTiles.has(region)) {
       const rev = state.data?.tiles?.[dim]?.[region];
-      const cache = state.tileCache;
-      const layers = state.showElevation ? ["|elev|", "|"] : ["|", "|elev|"];
-      const entry = rev === undefined ? null : layers.map(layer => cache.get(dim + layer + region))
-        .find(tile => tile?.img && tile.revision === rev);
-      checkedTiles.set(region, entry ? routeMask(entry.img, size) : null);
+      let mask = null;
+      if (rev !== undefined && rev !== null) {
+        const found = getCachedRegionTile(dim, rx, rz, rev, getRouteTileLayerOrder());
+        mask = found ? routeMask(found.entry.img, size, found.scale, found.subX, found.subZ) : null;
+      }
+      checkedTiles.set(region, mask);
     }
     const mask = checkedTiles.get(region);
     const x = cell.x - rx * size;
@@ -4136,7 +4163,7 @@
         openCrossingLeg.index,
         openCrossingLeg.fromId,
         openCrossingLeg.toId,
-        state.showElevation,
+        getActiveTileLayer(),
         validPairsSnapshot,
         coverageSnap,
       ];
@@ -5925,7 +5952,134 @@
     }, 180);
   }
 
-  const MAX_TILE_CACHE = 160;
+  const MAX_TILE_CACHE = 256;
+  const MAX_NEW_TILE_REQUESTS_PER_FRAME = 8;
+  const MAX_TILE_REQUESTS_IN_FLIGHT = 8;
+  const MAX_DERIVED_TILE_REQUESTS_IN_FLIGHT = 2;
+  let tileRequestsInFlight = 0;
+  let derivedTileRequestsInFlight = 0;
+  const MAX_VISIBLE_TILE_SPAN = 45;
+  const TILE_SCALE_16_MAX_BASE_PX = 32;
+  const TILE_SCALE_4_MAX_BASE_PX = 128;
+  const supertileGroupCache = new WeakMap();
+
+  function getActiveTileLayer() {
+    if (state.showElevation) return "elevation";
+    if (state.showBiome) return "biome";
+    return "terrain";
+  }
+
+  function getRouteTileLayerOrder() {
+    const active = getActiveTileLayer();
+    const order = [active];
+    for (const layer of ["terrain", "elevation", "biome"]) {
+      if (!order.includes(layer)) order.push(layer);
+    }
+    return order;
+  }
+
+  function chooseTileScale(zoom, tileSize) {
+    const baseTileScreenPx = tileSize * zoom;
+    if (baseTileScreenPx <= TILE_SCALE_16_MAX_BASE_PX) return 16;
+    if (baseTileScreenPx <= TILE_SCALE_4_MAX_BASE_PX) return 4;
+    return 1;
+  }
+
+  function getEffectiveTileScale(tileSize) {
+    return chooseTileScale(state.camera.zoom, tileSize);
+  }
+
+  function tileCacheKey(dimId, layer, scale, rx, rz, rev) {
+    const scope = dataSource?.scopeKey || "live";
+    return `${scope}|${dimId}|${layer}|${scale}|${rx},${rz}|${rev}`;
+  }
+
+  function clampTileSpan(min, max, limit) {
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+    const span = max - min + 1;
+    if (span <= limit) return { min, max };
+    const start = min + Math.floor((span - limit) / 2);
+    return { min: start, max: start + limit - 1 };
+  }
+
+  function hashGroupRevision(entries, scale) {
+    let h1 = (2166136261 ^ scale) >>> 0;
+    let h2 = 5381;
+    for (const [rx, rz, rev] of entries) {
+      const part = `${rx},${rz}:${rev};`;
+      for (let i = 0; i < part.length; i++) {
+        const code = part.charCodeAt(i);
+        h1 ^= code;
+        h1 = Math.imul(h1, 16777619);
+        h2 = Math.imul(h2, 33) + code;
+      }
+      h1 ^= 0x1f;
+      h1 = Math.imul(h1, 16777619);
+      h2 = Math.imul(h2, 33) + 0x1f;
+    }
+    return `m${scale}-${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}-${entries.length}`;
+  }
+
+  function buildSupertileGroups(dimTiles, scale) {
+    const groups = new Map();
+    const keys = Object.keys(dimTiles);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const comma = key.indexOf(",");
+      if (comma <= 0) continue;
+      const rx = Number(key.slice(0, comma));
+      const rz = Number(key.slice(comma + 1));
+      if (!Number.isInteger(rx) || !Number.isInteger(rz)) continue;
+      const rev = dimTiles[key];
+      if (rev === undefined || rev === null) continue;
+      const sx = Math.floor(rx / scale);
+      const sz = Math.floor(rz / scale);
+      const groupKey = `${sx},${sz}`;
+      let group = groups.get(groupKey);
+      if (!group) {
+        group = { sx, sz, entries: [] };
+        groups.set(groupKey, group);
+      }
+      group.entries.push([rx, rz, String(rev)]);
+    }
+    for (const group of groups.values()) {
+      group.entries.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+      group.revision = group.entries.length === 1
+        ? group.entries[0][2]
+        : hashGroupRevision(group.entries, scale);
+      delete group.entries;
+    }
+    return groups;
+  }
+
+  function getSupertileGroups(dimTiles, scale) {
+    let byScale = supertileGroupCache.get(dimTiles);
+    if (!byScale) {
+      byScale = new Map();
+      supertileGroupCache.set(dimTiles, byScale);
+    }
+    let groups = byScale.get(scale);
+    if (!groups) {
+      groups = buildSupertileGroups(dimTiles, scale);
+      byScale.set(scale, groups);
+    }
+    return groups;
+  }
+
+  function buildTileRequestUrl(dimId, rx, rz, rev, layer, scale) {
+    const tileUrl = dataSource.getTileUrl(dimId, rx, rz, rev, layer, scale);
+    const url = new URL(tileUrl, window.location.href);
+    url.searchParams.delete("x");
+    url.searchParams.delete("z");
+    url.searchParams.set("rx", String(rx));
+    url.searchParams.set("rz", String(rz));
+    url.searchParams.set("v", String(rev));
+    if (layer && layer !== "terrain") url.searchParams.set("layer", layer);
+    else url.searchParams.delete("layer");
+    if (scale && scale !== 1) url.searchParams.set("scale", String(scale));
+    else url.searchParams.delete("scale");
+    return url.pathname + url.search;
+  }
 
   function pruneTileCache() {
     if (state.tileCache.size <= MAX_TILE_CACHE) return;
@@ -5937,14 +6091,13 @@
     }
   }
 
-  function getOrFetchTile(dimId, rx, rz, rev) {
-    const elev = state.showElevation;
-    const cacheKey = elev ? `${dimId}|elev|${rx},${rz}` : `${dimId}|${rx},${rz}`;
+  function getOrFetchTile(dimId, rx, rz, rev, layer, scale, requestBudget) {
+    const cacheKey = tileCacheKey(dimId, layer, scale, rx, rz, rev);
     if (typeof dataSource.renderTile === "function") {
       let tile = state.tileCache.get(cacheKey);
       if (!tile || tile.revision !== rev) {
         tile = {
-          img: dataSource.renderTile(dimId, rx, rz, elev ? "elevation" : "terrain"),
+          img: dataSource.renderTile(dimId, rx, rz, layer, scale),
           revision: rev,
           retryAt: 0,
           lastUsedFrame: renderFrameSeq,
@@ -5959,7 +6112,15 @@
 
     let entry = state.tileCache.get(cacheKey);
     if (!entry) {
-      entry = { img: null, revision: -1, requestedRev: -1, pending: false, retryAt: 0, lastUsedFrame: renderFrameSeq };
+      if (requestBudget && requestBudget.remaining <= 0) return null;
+      entry = {
+        img: null,
+        revision: -1,
+        requestedRev: -1,
+        pending: false,
+        retryAt: 0,
+        lastUsedFrame: renderFrameSeq,
+      };
       state.tileCache.set(cacheKey, entry);
       pruneTileCache();
     } else {
@@ -5974,72 +6135,104 @@
       entry.pending = false;
     }
     if (entry.revision !== rev && !entry.pending && performance.now() >= entry.retryAt) {
+      if (requestBudget && requestBudget.remaining <= 0) return entry;
+      const derived = scale > 1 || layer === "biome";
+      if (tileRequestsInFlight >= MAX_TILE_REQUESTS_IN_FLIGHT
+          || (derived && derivedTileRequestsInFlight >= MAX_DERIVED_TILE_REQUESTS_IN_FLIGHT)) return entry;
+      if (requestBudget) requestBudget.remaining--;
+      tileRequestsInFlight++;
+      if (derived) derivedTileRequestsInFlight++;
+      const finishRequest = () => {
+        tileRequestsInFlight--;
+        if (derived) derivedTileRequestsInFlight--;
+      };
       entry.pending = true;
+      const requestDataSource = dataSource;
       const img = new Image();
       img.onload = () => {
-        if (entry.requestedRev !== rev) return;
+        finishRequest();
+        if (entry.requestedRev !== rev || dataSource !== requestDataSource) return;
         entry.pending = false;
         entry.img = img;
         entry.revision = rev;
         entry.retryAt = 0;
       };
       img.onerror = () => {
-        if (entry.requestedRev !== rev) return;
+        finishRequest();
+        if (entry.requestedRev !== rev || dataSource !== requestDataSource) return;
         entry.pending = false;
         entry.retryAt = performance.now() + 5000;
       };
-      const tileUrl = dataSource.getTileUrl(dimId, rx, rz, rev);
-      const url = new URL(tileUrl, window.location.href);
-      url.searchParams.delete("x");
-      url.searchParams.delete("z");
-      url.searchParams.set("rx", String(rx));
-      url.searchParams.set("rz", String(rz));
-      if (elev) url.searchParams.set("layer", "elevation");
-      img.src = url.pathname + url.search;
+      img.src = buildTileRequestUrl(dimId, rx, rz, rev, layer, scale);
     }
 
     return entry;
   }
 
+  function getCachedRegionTile(dim, rx, rz, rev, layers) {
+    for (const layer of layers) {
+      const baseEntry = state.tileCache.get(tileCacheKey(dim, layer, 1, rx, rz, rev));
+      if (baseEntry?.img && baseEntry.revision === rev) {
+        return { entry: baseEntry, scale: 1, subX: 0, subZ: 0 };
+      }
+    }
+    const dimTiles = state.data?.tiles?.[dim];
+    if (!dimTiles) return null;
+    for (const layer of layers) {
+      for (const scale of [4, 16]) {
+        const sx = Math.floor(rx / scale);
+        const sz = Math.floor(rz / scale);
+        const group = getSupertileGroups(dimTiles, scale).get(`${sx},${sz}`);
+        if (!group) continue;
+        const entry = state.tileCache.get(tileCacheKey(dim, layer, scale, sx, sz, group.revision));
+        if (entry?.img && entry.revision === group.revision) {
+          return { entry, scale, subX: rx - sx * scale, subZ: rz - sz * scale };
+        }
+      }
+    }
+    return null;
+  }
+
   function drawTerrain(width, height, dpr) {
-    const dimTiles = state.data?.tiles?.[state.activeDimension];
-    if (!dimTiles) return;
+    const dimId = state.activeDimension;
+    const dimTiles = state.data?.tiles?.[dimId];
+    if (!dimTiles || typeof dimTiles !== "object") return false;
 
     const tileSize = state.tileSize || 512;
+    const layer = getActiveTileLayer();
+    const scale = getEffectiveTileScale(tileSize);
+    const worldTileSize = tileSize * scale;
     const topLeft = screenToWorld(0, 0);
     const bottomRight = screenToWorld(width, height);
 
-    const minRx = Math.floor(topLeft.x / tileSize);
-    const maxRx = Math.floor(bottomRight.x / tileSize);
-    const minRz = Math.floor(topLeft.z / tileSize);
-    const maxRz = Math.floor(bottomRight.z / tileSize);
+    const rawMinX = Math.floor(topLeft.x / worldTileSize);
+    const rawMaxX = Math.floor(bottomRight.x / worldTileSize);
+    const rawMinZ = Math.floor(topLeft.z / worldTileSize);
+    const rawMaxZ = Math.floor(bottomRight.z / worldTileSize);
+    const xRange = clampTileSpan(rawMinX, rawMaxX, MAX_VISIBLE_TILE_SPAN);
+    const zRange = clampTileSpan(rawMinZ, rawMaxZ, MAX_VISIBLE_TILE_SPAN);
+    if (!xRange || !zRange) return false;
 
+    const groups = scale > 1 ? getSupertileGroups(dimTiles, scale) : null;
+    const requestBudget = { remaining: MAX_NEW_TILE_REQUESTS_PER_FRAME };
     // Collect drawable tiles first so we avoid unnecessary offscreen clears
     const drawList = [];
     let retrying = false;
-    const tileKeys = Object.keys(dimTiles);
-    const gridArea = (maxRx - minRx + 1) * (maxRz - minRz + 1);
-    if (gridArea > tileKeys.length) {
-      for (let i = 0; i < tileKeys.length; i++) {
-        const key = tileKeys[i];
-        const comma = key.indexOf(",");
-        if (comma === -1) continue;
-        const rx = Number(key.slice(0, comma));
-        const rz = Number(key.slice(comma + 1));
-        if (rx < minRx || rx > maxRx || rz < minRz || rz > maxRz) continue;
-        const tile = getOrFetchTile(state.activeDimension, rx, rz, dimTiles[key]);
+    for (let rz = zRange.min; rz <= zRange.max; rz++) {
+      for (let rx = xRange.min; rx <= xRange.max; rx++) {
+        let rev;
+        if (scale === 1) {
+          rev = dimTiles[`${rx},${rz}`];
+          if (rev === undefined || rev === null) continue;
+        } else {
+          const group = groups.get(`${rx},${rz}`);
+          if (!group) continue;
+          rev = group.revision;
+        }
+        const tile = getOrFetchTile(dimId, rx, rz, rev, layer, scale, requestBudget);
+        if (!tile) continue;
         if (tile.retryAt) retrying = true;
         if (tile.img) drawList.push({ rx, rz, tileDrawable: tile.img });
-      }
-    } else {
-      for (let rz = minRz; rz <= maxRz; rz++) {
-        for (let rx = minRx; rx <= maxRx; rx++) {
-          const rev = dimTiles[`${rx},${rz}`];
-          if (rev === undefined) continue;
-          const tile = getOrFetchTile(state.activeDimension, rx, rz, rev);
-          if (tile.retryAt) retrying = true;
-          if (tile.img) drawList.push({ rx, rz, tileDrawable: tile.img });
-        }
       }
     }
     if (drawList.length === 0) return retrying;
@@ -6065,9 +6258,9 @@
     terrainCtx.scale(dpr, dpr);
     terrainCtx.imageSmoothingEnabled = state.camera.zoom < 1.5;
 
-    const drawSize = tileSize * state.camera.zoom;
+    const drawSize = worldTileSize * state.camera.zoom;
     for (const item of drawList) {
-      const screenPos = worldToScreen(item.rx * tileSize, item.rz * tileSize);
+      const screenPos = worldToScreen(item.rx * worldTileSize, item.rz * worldTileSize);
       terrainCtx.drawImage(item.tileDrawable, screenPos.x, screenPos.y, drawSize + 0.5, drawSize + 0.5);
     }
     terrainCtx.restore();
@@ -7151,6 +7344,7 @@
   const ATLAS_LAYERS = [
     ["elevation", "showElevation", toggleElevationBtn],
     ["terrain", "showTerrain", toggleTerrainBtn],
+    ["biome", "showBiome", toggleBiomeBtn],
     ["grid", "showGrid", toggleGridBtn],
     ["trails", "showTrails", toggleTrailsBtn],
     ["pins", "showPins", togglePinsBtn],
@@ -7161,9 +7355,27 @@
     ["snow", "showSnow", toggleSnowBtn],
   ];
 
+  function syncLayerButtons() {
+    syncLayerButton(toggleTerrainBtn, state.showTerrain);
+    syncLayerButton(toggleElevationBtn, state.showElevation);
+    syncLayerButton(toggleBiomeBtn, state.showBiome);
+    syncElevationLayer();
+  }
+
+  function persistMapLayer() {
+    const layer = state.showElevation ? "elevation" : state.showBiome ? "biome" : "terrain";
+    try {
+      localStorage.setItem(MAP_LAYER_STORAGE_KEY, layer);
+    } catch {
+      // Keep the current session preference.
+    }
+  }
+
   function syncElevationLayer() {
     elevationLegendEl.classList.toggle("hidden", !state.showElevation);
+    biomeLegendEl.classList.toggle("hidden", !state.showBiome);
     document.body.classList.toggle("elevation-active", state.showElevation);
+    document.body.classList.toggle("biome-active", state.showBiome);
   }
 
   function setAtlasViewNotice(message) {
@@ -7300,12 +7512,20 @@
       snowUserOverride = true;
       const layers = new Set(parsed.layers);
       for (const [name, property, button] of ATLAS_LAYERS) {
+        if (property === "showElevation" || property === "showBiome") continue;
         state[property] = layers.has(name);
         syncLayerButton(button, state[property]);
       }
+      const wantsElevation = layers.has("elevation");
+      const wantsBiome = layers.has("biome") && !wantsElevation;
+      state.showElevation = wantsElevation;
+      state.showBiome = wantsBiome;
+      // Legacy terrain/elevation links that omit "terrain" still show the map.
+      if (wantsElevation || wantsBiome) state.showTerrain = true;
+      syncLayerButtons();
       state.showMist = layers.has("mist");
       unchartedValue.textContent = state.showMist ? "Mist" : "Classic";
-      syncElevationLayer();
+      if (wantsElevation || wantsBiome) persistMapLayer();
       if (layers.has("coverage")) setCoverageOpen(true, false);
     }
 
@@ -7846,17 +8066,31 @@
 
   toggleTerrainBtn.addEventListener("click", () => {
     state.showTerrain = !state.showTerrain;
-    syncLayerButton(toggleTerrainBtn, state.showTerrain);
+    syncLayerButtons();
   });
 
   toggleElevationBtn.addEventListener("click", () => {
-    state.showElevation = !state.showElevation;
-    if (state.showElevation && !state.showTerrain) {
+    if (state.showElevation) {
+      state.showElevation = false;
+    } else {
+      state.showElevation = true;
+      state.showBiome = false;
       state.showTerrain = true;
-      syncLayerButton(toggleTerrainBtn, true);
     }
-    syncLayerButton(toggleElevationBtn, state.showElevation);
-    syncElevationLayer();
+    syncLayerButtons();
+    persistMapLayer();
+  });
+
+  toggleBiomeBtn.addEventListener("click", () => {
+    if (state.showBiome) {
+      state.showBiome = false;
+    } else {
+      state.showBiome = true;
+      state.showElevation = false;
+      state.showTerrain = true;
+    }
+    syncLayerButtons();
+    persistMapLayer();
   });
 
   toggleTrailsBtn.addEventListener("click", () => {
@@ -8322,6 +8556,7 @@
     }
     if (embedded) setupEmbed();
     restoreAtlasView();
+    syncLayerButtons();
     WebCore.installCommands({
       embedded,
       commands: mapCommands,

@@ -680,10 +680,46 @@ final class HttpRouter {
         } catch (NumberFormatException e) {
             return withCommon(text(400, "Invalid rx or rz integer"));
         }
-        String layer = params.get("layer");
-        byte[] png = "elevation".equalsIgnoreCase(layer)
-            ? tileManager.getElevationTilePng(dim, rx, rz)
-            : tileManager.getTilePng(dim, rx, rz);
+        String layerParam = params.get("layer");
+        String layer;
+        if (layerParam == null || layerParam.isBlank()
+            || "terrain".equalsIgnoreCase(layerParam) || "base".equalsIgnoreCase(layerParam)) {
+            layer = RegionTileEngine.LAYER_TERRAIN;
+        } else if ("elevation".equalsIgnoreCase(layerParam)) {
+            layer = RegionTileEngine.LAYER_ELEVATION;
+        } else if ("biome".equalsIgnoreCase(layerParam)) {
+            layer = RegionTileEngine.LAYER_BIOME;
+        } else {
+            return withCommon(text(400, "Invalid layer"));
+        }
+        int scale = 1;
+        String scaleParam = params.get("scale");
+        if (scaleParam != null) {
+            try {
+                scale = Integer.parseInt(scaleParam);
+            } catch (NumberFormatException e) {
+                return withCommon(text(400, "Invalid scale"));
+            }
+            if (scale != 1 && scale != 4 && scale != 16) {
+                return withCommon(text(400, "Invalid scale"));
+            }
+        }
+        if (scale > 1) {
+            long lowRx = (long) rx * scale;
+            long highRx = lowRx + scale - 1L;
+            long lowRz = (long) rz * scale;
+            long highRz = lowRz + scale - 1L;
+            if (lowRx < Integer.MIN_VALUE || highRx > Integer.MAX_VALUE
+                || lowRz < Integer.MIN_VALUE || highRz > Integer.MAX_VALUE) {
+                return withCommon(text(400, "Tile coordinate out of range"));
+            }
+        }
+        byte[] png;
+        try {
+            png = tileManager.getTilePng(dim, layer, rx, rz, scale);
+        } catch (RegionTileEngine.TileBusyException busy) {
+            return withCommon(text(503, "Tile generation busy. Retry shortly."));
+        }
         if (png == null) {
             return withCommon(text(404, "Tile not rendered yet"));
         }
@@ -695,7 +731,7 @@ final class HttpRouter {
         );
         res.headers().put(
             "Cache-Control",
-            (rev != null && !rev.isBlank()) ? "public, max-age=31536000, immutable" : "public, max-age=10"
+            (scale == 1 && !"biome".equals(layer) && rev != null && !rev.isBlank()) ? "public, max-age=31536000, immutable" : "public, max-age=10"
         );
         return withCommon(res);
     }

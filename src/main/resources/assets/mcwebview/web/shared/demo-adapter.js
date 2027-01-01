@@ -639,8 +639,16 @@
     return [last[1], last[2], last[3]];
   }
 
-  function buildDemoElevationTile(doc, dimId, rx, rz, tileSize) {
-    const size = 128;
+  function normalizeDemoTileScale(scale) {
+    const n = Number(scale);
+    return n === 4 || n === 16 ? n : 1;
+  }
+
+  function buildDemoElevationTile(doc, dimId, rx, rz, tileSize, scale = 1) {
+    const size = scale > 1 ? 256 : 128;
+    const tileSpan = tileSize * scale;
+    const originX = rx * tileSpan;
+    const originZ = rz * tileSpan;
     const c = doc.createElement("canvas");
     c.width = size;
     c.height = size;
@@ -648,12 +656,12 @@
     const imgData = tctx.createImageData(size, size);
     const data = imgData.data;
     const heights = new Array(size * size);
-    const scale = tileSize / size;
+    const step = tileSpan / size;
 
     for (let py = 0; py < size; py++) {
-      const wz = rz * tileSize + py * scale;
+      const wz = originZ + py * step;
       for (let px = 0; px < size; px++) {
-        const wx = rx * tileSize + px * scale;
+        const wx = originX + px * step;
         heights[py * size + px] = sampleDemoSurface(dimId, wx, wz).y;
       }
     }
@@ -686,8 +694,11 @@
     return c;
   }
 
-  function buildDemoTerrainTile(doc, dimId, rx, rz, tileSize) {
-    const size = 128;
+  function buildDemoTerrainTile(doc, dimId, rx, rz, tileSize, scale = 1) {
+    const size = scale > 1 ? 256 : 128;
+    const tileSpan = tileSize * scale;
+    const originX = rx * tileSpan;
+    const originZ = rz * tileSpan;
     const c = doc.createElement("canvas");
     c.width = size;
     c.height = size;
@@ -695,11 +706,11 @@
     const imgData = tctx.createImageData(size, size);
     const data = imgData.data;
 
-    const scale = tileSize / size;
+    const step = tileSpan / size;
     for (let py = 0; py < size; py++) {
-      const wz = rz * tileSize + py * scale;
+      const wz = originZ + py * step;
       for (let px = 0; px < size; px++) {
-        const wx = rx * tileSize + px * scale;
+        const wx = originX + px * step;
         const idx = (py * size + px) * 4;
 
         if (!isDemoChunkExplored(dimId, wx, wz)) {
@@ -767,6 +778,77 @@
           data[idx + 2] = Math.max(0, Math.min(255, Math.round(b * shade)));
           data[idx + 3] = 255;
         }
+      }
+    }
+    tctx.putImageData(imgData, 0, 0);
+    return c;
+  }
+
+  const DEMO_BIOME_COLORS = Object.freeze({
+    "minecraft:deep_ocean": [30, 72, 142],
+    "minecraft:ocean": [46, 104, 180],
+    "minecraft:beach": [224, 208, 152],
+    "minecraft:plains": [130, 178, 92],
+    "minecraft:desert": [224, 194, 112],
+    "minecraft:forest": [58, 112, 70],
+    "terralith:shield": [72, 128, 82],
+    "terralith:alpine_highlands": [150, 152, 140],
+    "terralith:glacial_chasm": [232, 244, 252],
+    "minecraft:the_end": [214, 208, 156],
+    "minecraft:end_highlands": [166, 138, 186],
+    "minecraft:nether_wastes": [128, 62, 56],
+    "minecraft:crimson_forest": [154, 40, 58],
+    "minecraft:soul_sand_valley": [92, 74, 62],
+  });
+
+  const DEMO_BIOME_FALLBACK_COLORS = [
+    [84, 148, 111],
+    [177, 154, 86],
+    [122, 112, 168],
+    [178, 104, 84],
+    [92, 142, 170],
+    [142, 160, 92],
+  ];
+
+  function demoBiomeColorRgb(biomeId) {
+    const key = String(biomeId || "");
+    if (DEMO_BIOME_COLORS[key]) return DEMO_BIOME_COLORS[key];
+    let hash = 0;
+    for (let i = 0; i < key.length; i++) {
+      hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+    }
+    return DEMO_BIOME_FALLBACK_COLORS[(hash >>> 0) % DEMO_BIOME_FALLBACK_COLORS.length];
+  }
+
+  function buildDemoBiomeTile(doc, dimId, rx, rz, tileSize, scale = 1) {
+    const size = scale > 1 ? 256 : 128;
+    const tileSpan = tileSize * scale;
+    const originX = rx * tileSpan;
+    const originZ = rz * tileSpan;
+    const c = doc.createElement("canvas");
+    c.width = size;
+    c.height = size;
+    const tctx = c.getContext("2d");
+    const imgData = tctx.createImageData(size, size);
+    const data = imgData.data;
+    const step = tileSpan / size;
+
+    for (let py = 0; py < size; py++) {
+      const wz = originZ + py * step;
+      for (let px = 0; px < size; px++) {
+        const wx = originX + px * step;
+        const idx = (py * size + px) * 4;
+        const sample = sampleDemoSurface(dimId, wx, wz);
+        if (!sample || sample.y === null || !sample.biome) {
+          data[idx + 3] = 0;
+          continue;
+        }
+        const [r, g, b] = demoBiomeColorRgb(sample.biome);
+        const shade = 0.9 + 0.1 * Math.sin(wx * 0.013 + wz * 0.017);
+        data[idx] = Math.max(0, Math.min(255, Math.round(r * shade)));
+        data[idx + 1] = Math.max(0, Math.min(255, Math.round(g * shade)));
+        data[idx + 2] = Math.max(0, Math.min(255, Math.round(b * shade)));
+        data[idx + 3] = 255;
       }
     }
     tctx.putImageData(imgData, 0, 0);
@@ -856,12 +938,18 @@
       return Promise.resolve(responseLike(200, sampleDemoSurface(dim, rx, rz)));
     }
 
-    function renderTile(dim, rx, rz, kind) {
+    function renderTile(dim, rx, rz, kind, scale) {
       const tileSize = latestSnapshot?.tileStats?.tileSize || 512;
-      const elev = kind === "elevation" || kind === "elev" || kind === true;
-      return elev
-        ? buildDemoElevationTile(doc, dim, rx, rz, tileSize)
-        : buildDemoTerrainTile(doc, dim, rx, rz, tileSize);
+      const layer = kind === "elevation" || kind === "elev" || kind === true
+        ? "elevation"
+        : kind === "biome" ? "biome" : "terrain";
+      const tileScale = normalizeDemoTileScale(scale);
+      if (layer === "biome") {
+        return buildDemoBiomeTile(doc, dim, rx, rz, tileSize, tileScale);
+      }
+      return layer === "elevation"
+        ? buildDemoElevationTile(doc, dim, rx, rz, tileSize, tileScale)
+        : buildDemoTerrainTile(doc, dim, rx, rz, tileSize, tileScale);
     }
 
     function savePin({ id, payload } = {}) {

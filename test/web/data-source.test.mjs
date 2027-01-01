@@ -593,6 +593,10 @@ test("createLiveMapAdapter exposes capabilities, URLs, mutations, and abortAll",
     adapter.getTileUrl("minecraft:the_nether", 1, -2, 7),
     "/api/tiles?dim=minecraft%3Athe_nether&x=1&z=-2&v=7",
   );
+  const lod = new URL(adapter.getTileUrl("minecraft:the_nether", -1, 2, 7, "biome", 16), "http://localhost");
+  assert.equal(lod.searchParams.get("layer"), "biome");
+  assert.equal(lod.searchParams.get("scale"), "16");
+  assert.equal(lod.searchParams.get("rx") ?? lod.searchParams.get("x"), "-1");
   assert.equal(adapter.getEventIcsUrl("event 1"), "/api/community/event.ics?id=event%201");
 
   const aborted = adapter.fetchStatus();
