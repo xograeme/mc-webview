@@ -421,6 +421,13 @@
           </div>
           <p class="route-legend"><span>Solid · Rendered coverage</span><span>Dashed · Uncharted or unverified</span></p>
           <p class="route-note">Straight-line estimates. Add both endpoints of a confirmed portal pair to connect dimensions.</p>
+          <p id="routeMeasurements" class="route-note"></p>
+          <div class="route-pack-bar" aria-label="Poster export">
+            <button id="posterExport2Btn" class="action-btn" type="button">Download 2× PNG</button>
+            <button id="posterExport4Btn" class="action-btn" type="button">Download 4× PNG</button>
+          </div>
+          <p class="route-note">Exports the current view with terrain and route lines. Player markers and pin labels are omitted.</p>
+          <p id="posterStatus" class="route-status" role="status"></p>
         </section>
         <button id="coverageBtn" class="map-ctrl-btn map-ctrl-labeled" type="button" aria-label="Exploration coverage" aria-expanded="false" aria-controls="coveragePanel" title="Exploration coverage">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h18v18H3z"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>
@@ -464,6 +471,7 @@
 
           <div id="layersPopover" class="layers-popover hidden" role="menu" aria-label="Map layers">
             <div class="layers-popover-title">Map Layers</div>
+            <button id="overlayEditBtn" class="layer-item" type="button" role="menuitem" aria-haspopup="dialog">Custom overlays</button>
             <button id="unchartedStyle" class="layer-item" type="button" role="menuitem" title="Switch between Mist and Classic">
               <span>Uncharted style</span>
               <span id="unchartedValue">Mist</span>
@@ -805,6 +813,22 @@
   <script src="shared/core.js"></script>
   <script src="shared/data-source.js"></script>
   <script src="shared/atlas-domain.js"></script>
+  <dialog id="overlayEditor" class="atlas-overlay-editor" aria-labelledby="overlayTitle">
+    <form method="dialog" id="overlayForm">
+      <h2 id="overlayTitle">Custom overlays</h2>
+      <p id="overlayHelp">Paste a JSON array of polygon, claim, or border outlines. Changes apply to this map session.</p>
+      <label for="overlayInput">Overlay JSON</label>
+      <textarea id="overlayInput" rows="7" maxlength="65536" spellcheck="false" aria-describedby="overlayHelp overlayStatus" placeholder='[{"type":"polygon","dimension":"minecraft:overworld","vertices":[{"x":0,"z":0},{"x":100,"z":0},{"x":0,"z":100}]}]'></textarea>
+      <p id="overlayStatus" role="status"></p>
+      <div class="route-pack-actions">
+        <button class="action-btn" type="submit" value="cancel">Cancel</button>
+        <button class="action-btn primary" type="submit" value="apply">Apply</button>
+      </div>
+    </form>
+  </dialog>
+  <script src="shared/map-renderer.js"></script>
+  <script src="shared/map-overlays.js"></script>
+  <script src="shared/map-poster.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

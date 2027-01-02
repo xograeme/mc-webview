@@ -3585,3 +3585,23 @@ body[data-theme="high-contrast"] :is(.card-dim, .row-dim-pill, .pin-cat-badge) {
   text-decoration: none;
 }
 #openFullMap:hover { text-decoration: underline; }
+.atlas-overlay-editor {
+  width: min(32rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.atlas-overlay-editor::backdrop {
+  background: rgb(0 0 0 / 60%);
+}
+
+.atlas-overlay-editor textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-block: 0.4rem;
+}

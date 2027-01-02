@@ -17,6 +17,16 @@ Choose **Dark**, **Daylight** or **High contrast**. The browser remembers your c
 
 Packs contain route names and ordered waypoint IDs. If a waypoint has been deleted, importing the pack cannot restore it.
 
+### Exporting a map poster
+
+The route planner also summarizes elevation changes between stops and Overworld-equivalent distance. Nether walking legs count at eight times their length for that comparison. Portal transitions and open connections do not contribute. Elevation uses stop heights and does not sample the terrain between them.
+
+Open **Route** and choose **Download 2× PNG** or **Download 4× PNG**. The poster includes loaded terrain from the current viewport, route lines for the current dimension, a scale bar, and a legend. It omits players, pin labels, and imported overlays. Wait for the tiles to finish loading before exporting. Large viewports can exceed the 4× size limit, so choose 2× or resize the window.
+
+### Adding local map overlays
+
+Open **Layers → Custom overlays** and paste a JSON array of outlines. Each outline uses `type` (`polygon`, `claim`, or `border`), `dimension`, and a `vertices` array of block coordinates written as `{"x":0,"z":0}`. Optional fields are `label` and a six-digit hex `color`. Paste `[]` to clear the overlays. The map keeps overlays for the current session. Claim and border outlines come from the JSON you supply.
+
 ## Embedding a map
 
 Copy a map link with **Link** and add `embed=1` to the query before the `#`. Keep any existing atlas parameters and coordinates. For a wiki, replace the example host with your public map address.

@@ -1239,7 +1239,35 @@
     };
   }
 
+  function measureRouteLegs(legs) {
+    let ascent = 0;
+    let descent = 0;
+    let elevationLegs = 0;
+    let equivalentDistance = 0;
+    let equivalentLegs = 0;
+    let walkingLegs = 0;
+    for (const leg of legs) {
+      if (leg?.kind !== "walk" || !leg.from || !leg.to
+        || leg.from.dimension !== leg.to.dimension) continue;
+      walkingLegs++;
+      if (Number.isFinite(leg.from.y) && Number.isFinite(leg.to.y)) {
+        const rise = leg.to.y - leg.from.y;
+        ascent += Math.max(0, rise);
+        descent += Math.max(0, -rise);
+        elevationLegs++;
+      }
+      const factor = leg.from.dimension === "minecraft:the_nether" ? 8
+        : leg.from.dimension === "minecraft:overworld" ? 1 : 0;
+      if (factor && Number.isFinite(leg.distance) && leg.distance >= 0) {
+        equivalentDistance += leg.distance * factor;
+        equivalentLegs++;
+      }
+    }
+    return { ascent, descent, elevationLegs, equivalentDistance, equivalentLegs, walkingLegs };
+  }
+
   const AtlasDomain = Object.freeze({
+    measureRouteLegs,
     ATLAS_VIEW_VERSION,
     ATLAS_QUERY_KEYS,
     ROUTE_STOP_LIMIT,

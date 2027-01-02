@@ -23,6 +23,7 @@
 
   const WebCore = globalThis.McWebViewCore;
   const DataSource = globalThis.McWebViewDataSource;
+  const MapRenderer = globalThis.McWebViewMapRenderer;
   const embedded = new URLSearchParams(location.search).get("embed") === "1";
   const initialDemoRequested = new URLSearchParams(window.location.search).get("demo") === "1"
     || window.location.protocol === "file:";
@@ -39,7 +40,7 @@
   const POLL_INTERVAL_MS = 1000;
   const COMMUNITY_REFRESH_MS = 5000;
   const TRAIL_MAX_POINTS = 45;
-  const DEATH_MARKER_TTL_MS = 60 * 60 * 1000;
+  const DEATH_MARKER_TTL_MS = MapRenderer.DEFAULT_DEATH_MARKER_TTL_MS;
   const AUTHOR_STORAGE_KEY = "mcwebview_author";
   const MAP_LAYER_STORAGE_KEY = "mcwebview_map_layer_v1";
 
@@ -123,16 +124,13 @@
     };
   }
 
-  // Reusable offscreen compositing buffers (allocated once to avoid per-frame GC)
-  const terrainCanvas = document.createElement("canvas");
-  const terrainCtx = terrainCanvas.getContext("2d");
-  const haloCanvas = document.createElement("canvas");
-  const haloCtx = haloCanvas.getContext("2d");
+  // Reusable text/drafting pattern cache; terrain/halo buffers live in mapRenderer.
   const bedPatternCache = new Map();
 
   // DOM Elements
   const canvas = document.getElementById("mapCanvas");
-  const ctx = canvas.getContext("2d");
+  const liveCtx = canvas.getContext("2d");
+  let ctx = liveCtx;
   const serverNameEl = document.getElementById("serverName");
   const serverVersionEl = document.getElementById("serverVersion");
   const connectionPillEl = document.getElementById("connectionPill");
@@ -423,7 +421,6 @@
       activity: "",
       leaderboards: "",
     },
-    lastFrameTime: performance.now(),
     modal: {
       open: false,
       mode: "add", // add | edit
@@ -492,10 +489,12 @@
         entry.src = url;
         entry.rev = rev || entry.rev;
         refreshAvatarSurfaces();
+        mapRenderer.invalidate();
       }
     };
     realImg.onerror = () => {
       entry.failed = true;
+      mapRenderer.invalidate();
     };
     realImg.src = url;
   }
@@ -518,7 +517,9 @@
 
     const fallbackSrc = makeFallbackAvatar(cleanName || "?");
     const fallbackImg = new Image();
-    fallbackImg.src = fallbackSrc;
+    fallbackImg.onload = () => {
+      if (entry && entry.img === fallbackImg) mapRenderer.invalidate();
+    };
     entry = {
       img: fallbackImg,
       loaded: false,
@@ -529,6 +530,7 @@
       loadingRev: "",
     };
     state.avatarCache.set(key, entry);
+    fallbackImg.src = fallbackSrc;
 
     if (canLoadRemoteAvatars() && (hasUuid || cleanName)) {
       loadAvatarIntoEntry(entry, buildAvatarUrl(hasUuid ? cleanUuid : "", cleanName, effectiveRev), effectiveRev);
@@ -600,7 +602,95 @@
     return Promise.resolve();
   }
 
+  function canvasStateSignature() {
+    const data = state.data;
+    const dim = state.activeDimension;
+    const players = [];
+    for (const p of state.trackedPlayers.values()) {
+      players.push([
+        p.uuid,
+        p.dimension,
+        p.x,
+        p.z,
+        p.y,
+        p.yaw,
+        p.name || "",
+        p.avatarRev || "",
+        p.trail ? p.trail.map(pt => [pt.x, pt.z]) : null,
+        p.voice ? [Boolean(p.voice.speaking), Boolean(p.voice.muted)] : null,
+      ]);
+    }
+    const pins = (state.pins || []).map(pin => pin ? [
+      pin.id,
+      pin.dimension,
+      pin.x,
+      pin.y,
+      pin.z,
+      pin.radius || 0,
+      pin.name || "",
+      pin.category || "",
+      pin.color || "",
+      pin.locked ? 1 : 0,
+    ] : null);
+    const offline = state.showOffline
+      ? (state.offlinePlayers || []).map(p => p ? [
+          p.uuid,
+          p.dimension,
+          p.x,
+          p.z,
+          p.name || "",
+          p.avatarRev || "",
+          p.lastSeen || 0,
+        ] : null)
+      : null;
+    const deaths = state.showDeaths
+      ? (state.activity || [])
+          .filter(ev => ev && ev.type === "death")
+          .map(ev => [
+            ev.id,
+            ev.dimension,
+            ev.x,
+            ev.z,
+            ev.player || "",
+            ev.timestamp || 0,
+          ])
+      : null;
+    const collectionView = visibleCollectionPins
+      ? Array.from(visibleCollectionPins).sort()
+      : null;
+    return JSON.stringify([
+      dim,
+      state.selectedUuid || "",
+      state.selectedPinId || "",
+      state.selectedDeathId || "",
+      state.following ? 1 : 0,
+      data?.spawn?.x || 0,
+      data?.spawn?.z || 0,
+      data?.tiles?.[dim] || null,
+      state.tileSize,
+      state.showDayNight ? [data?.worldTime ?? 0, data?.weather || "clear"] : null,
+      state.showMist ? 1 : 0,
+      state.showTerrain ? 1 : 0,
+      state.showGrid ? 1 : 0,
+      state.showTrails ? 1 : 0,
+      state.showPins ? 1 : 0,
+      state.showDeaths ? 1 : 0,
+      state.showAreas ? 1 : 0,
+      state.showOffline ? 1 : 0,
+      state.showSnow ? 1 : 0,
+      state.showElevation ? 1 : 0,
+      state.showBiome ? 1 : 0,
+      state.holidayMode ? 1 : 0,
+      players,
+      pins,
+      offline,
+      deaths,
+      collectionView,
+    ]);
+  }
+
   function ingestSnapshot(snapshot, mode) {
+    const canvasSigBefore = canvasStateSignature();
     state.data = snapshot;
     state.pins = Array.isArray(snapshot.pins) ? snapshot.pins : [];
     state.portalPairs = Array.isArray(snapshot.portalPairs) ? snapshot.portalPairs : [];
@@ -754,6 +844,9 @@
     updateSelectedPlayerCard();
     updateSelectedPinCard();
     updateSelectedDeathCard();
+    if (canvasStateSignature() !== canvasSigBefore) {
+      mapRenderer.invalidate();
+    }
   }
 
   function getAvailableDimensions(snapshot) {
@@ -785,6 +878,7 @@
     if (!state.sidebarOpen && sidebarEl.contains(document.activeElement)) {
       document.activeElement.blur();
     }
+    mapRenderer.invalidate();
   }
 
   function closeSidebarOnMobile() {
@@ -823,6 +917,7 @@
       document.head.append(link);
     }
     const wasActive = state.holidayMode === true;
+    const hadSnow = state.showSnow;
     state.holidayMode = active;
     document.body.classList.toggle("holiday-mode", active);
     if (holidayOverlayEl) {
@@ -849,6 +944,9 @@
       }
       state.showSnow = savedSnow;
       syncLayerButton(toggleSnowBtn, savedSnow);
+    }
+    if (wasActive !== active || state.showSnow !== hadSnow) {
+      mapRenderer.invalidate();
     }
   }
 
@@ -883,11 +981,15 @@
     state.trackedPlayers.clear();
     state.avatarCache.clear();
     state.tileCache.clear();
+    tileVisualRevision++;
+    terrainComposite = null;
+    cachedRoutePaths = null;
     state.tileScaleCap = 16;
     state.renderCache = { dimTabs: "", sidebar: "", pins: "", activity: "", leaderboards: "" };
     clearSelection();
     state.consecutiveFailures = 0;
     syncDemoTourBar();
+    mapRenderer.invalidate();
   }
 
   async function enterDemoMode() {
@@ -929,6 +1031,7 @@
     if (h !== state.noticesOffset) {
       state.noticesOffset = h;
       document.documentElement.style.setProperty("--hud-notices-h", `${h}px`);
+      mapRenderer.invalidate();
     }
   }
 
@@ -1056,6 +1159,7 @@
     if (!skipHashSync) {
       scheduleHashSync();
     }
+    mapRenderer.invalidate();
   }
 
   function setSidebarTab(tab) {
@@ -1097,14 +1201,8 @@
     renderFeedPanel();
   }
 
-  function formatRelativeTime(ts) {
-    if (!ts) return "";
-    const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-    if (diff < 10) return "just now";
-    if (diff < 60) return `${diff}s ago`;
-    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-    return `${Math.floor(diff / 86400)}d ago`;
+  function formatRelativeTime(ts, now = Date.now()) {
+    return MapRenderer.formatRelativeTimeAt(ts, now);
   }
 
   function formatPlaytime(seconds) {
@@ -1197,6 +1295,7 @@
             state.camera.targetZ = ev.z;
             if (state.camera.targetZoom < 1.0) state.camera.targetZoom = 1.25;
             scheduleHashSync();
+            mapRenderer.invalidate();
           }
           closeSidebarOnMobile();
         });
@@ -1391,6 +1490,7 @@
     state.measureStart = null;
     state.measureEnd = null;
     syncModeBanner();
+    mapRenderer.invalidate();
   }
 
   function setMeasureMode(enabled) {
@@ -1414,6 +1514,7 @@
     measureModeBtn.setAttribute("aria-pressed", String(enabled));
     canvas.classList.toggle("crosshair", state.addPinMode || state.measureMode);
     syncModeBanner();
+    mapRenderer.invalidate();
   }
 
   function setAddPinMode(enabled) {
@@ -1430,6 +1531,7 @@
     addPinModeBtn.setAttribute("aria-pressed", String(enabled));
     canvas.classList.toggle("crosshair", state.addPinMode || state.measureMode);
     syncModeBanner();
+    mapRenderer.invalidate();
   }
 
   function renderPinCategoryChips() {
@@ -1449,6 +1551,7 @@
         state.pinCategoryFilter = item.id;
         renderPinCategoryChips();
         renderPinsSidebar();
+        mapRenderer.invalidate();
       });
       pinCategoryChipsEl.appendChild(btn);
     }
@@ -1898,6 +2001,7 @@
   let collectionEditor = null;
 
   function resetCollections() {
+    const hadVisibleFilter = visibleCollectionPins !== null;
     collectionRequest?.abort();
     collectionRequest = null;
     collections = [];
@@ -1909,6 +2013,7 @@
     collectionRefreshAt = 0;
     collectionSignature = "";
     collectionStatus.textContent = "";
+    if (hadVisibleFilter) mapRenderer.invalidate();
   }
 
   function inCollectionView(pin) {
@@ -1916,6 +2021,7 @@
   }
 
   function syncCollectionFilter() {
+    const prevVisible = visibleCollectionPins ? JSON.stringify(Array.from(visibleCollectionPins).sort()) : null;
     const active = collections.filter(group => selectedCollections.has(group.id));
     selectedCollections = new Set(active.map(group => group.id));
     visibleCollectionPins = active.length ? new Set(active.flatMap(group => group.pinIds)) : null;
@@ -1927,6 +2033,8 @@
     document.getElementById("collectionClear").disabled = !active.length;
     if (state.selectedPinId && visibleCollectionPins && !visibleCollectionPins.has(state.selectedPinId)) clearSelection();
     renderPinsSidebar();
+    const nextVisible = visibleCollectionPins ? JSON.stringify(Array.from(visibleCollectionPins).sort()) : null;
+    if (nextVisible !== prevVisible) mapRenderer.invalidate();
   }
 
   function acceptCollections(groups) {
@@ -3101,6 +3209,104 @@
   const coverageAreaSelect = document.getElementById("coverageArea");
   const coverageSummaryEl = document.getElementById("coverageSummary");
   const coverageDetailEl = document.getElementById("coverageDetail");
+  let customOverlays = [];
+  const overlayEditor = document.getElementById("overlayEditor");
+  const overlayInput = document.getElementById("overlayInput");
+  const overlayStatus = document.getElementById("overlayStatus");
+  document.getElementById("overlayEditBtn").addEventListener("click", () => {
+    document.getElementById("overlayEditBtn").focus();
+    overlayStatus.textContent = "";
+    overlayInput.value = customOverlays.length ? JSON.stringify(customOverlays, null, 2) : "[]";
+    overlayEditor.showModal();
+  });
+  document.getElementById("overlayForm").addEventListener("submit", event => {
+    if (event.submitter?.value === "cancel") return;
+    event.preventDefault();
+    try {
+      customOverlays = globalThis.McWebViewMapOverlays.parseOverlays(overlayInput.value);
+      overlayStatus.textContent = "";
+      overlayEditor.close();
+      setLayersOpen(false);
+      layersBtn.focus();
+      mapRenderer.invalidate();
+    } catch (error) {
+      overlayStatus.textContent = error.message;
+      overlayInput.focus();
+    }
+  });
+  function drawCustomOverlays() {
+    globalThis.McWebViewMapOverlays.drawOverlays(ctx, customOverlays, state.activeDimension, worldToScreen);
+  }
+
+  const posterStatus = document.getElementById("posterStatus");
+  const poster2 = document.getElementById("posterExport2Btn");
+  const poster4 = document.getElementById("posterExport4Btn");
+  poster2.addEventListener("click", () => void savePoster(2));
+  poster4.addEventListener("click", () => void savePoster(4));
+
+  async function savePoster(scale) {
+    if (poster2.disabled) return;
+    poster2.disabled = poster4.disabled = true;
+    posterStatus.textContent = "Preparing PNG…";
+    try {
+      const dimension = state.activeDimension;
+      const width = Math.round(state.viewW);
+      const height = Math.round(state.viewH);
+      const zoom = state.camera.zoom;
+      const route = routeVisible.checked ? routeLegs.flatMap(leg => {
+        if (leg.kind !== "walk" || leg.from.dimension !== dimension) return [];
+        return [worldToScreen(leg.from.x, leg.from.z), worldToScreen(leg.to.x, leg.to.z), null];
+      }) : [];
+      const tiles = state.showTerrain ? collectPosterTiles(width, height) : [];
+      const blob = await globalThis.McWebViewMapPoster.renderToOffscreen({
+        width, height, scale, dimension, zoom, route,
+        paintTerrain: target => {
+          target.imageSmoothingEnabled = zoom < 1.5;
+          for (const tile of tiles) target.drawImage(tile.image, tile.x, tile.y, tile.size, tile.size);
+        },
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "mc-webview-poster.png";
+      document.body.append(link);
+      try { link.click(); } finally {
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      posterStatus.textContent = "Poster downloaded.";
+    } catch (error) {
+      posterStatus.textContent = error.message || "Could not export poster.";
+    } finally {
+      poster2.disabled = poster4.disabled = false;
+    }
+  }
+
+  function collectPosterTiles(width, height) {
+    const dimension = state.activeDimension;
+    const tiles = state.data?.tiles?.[dimension];
+    if (!tiles) return [];
+    const layer = getActiveTileLayer();
+    const scale = getEffectiveTileScale(state.tileSize || 512);
+    const blockSize = (state.tileSize || 512) * scale;
+    const size = blockSize * state.camera.zoom;
+    const a = screenToWorld(0, 0);
+    const b = screenToWorld(width, height);
+    const xs = clampTileSpan(Math.floor(a.x / blockSize), Math.floor(b.x / blockSize), MAX_VISIBLE_TILE_SPAN);
+    const zs = clampTileSpan(Math.floor(a.z / blockSize), Math.floor(b.z / blockSize), MAX_VISIBLE_TILE_SPAN);
+    if (!xs || !zs) return [];
+    const groups = scale > 1 ? getSupertileGroups(tiles, scale) : null;
+    const result = [];
+    for (let rz = zs.min; rz <= zs.max; rz++) {
+      for (let rx = xs.min; rx <= xs.max; rx++) {
+        const rev = groups ? groups.get(rx + "," + rz)?.revision : tiles[rx + "," + rz];
+        if (rev == null) continue;
+        const image = state.tileCache.get(tileCacheKey(dimension, layer, scale, rx, rz, rev))?.img;
+        if (image) result.push({ image, size, ...worldToScreen(rx * blockSize, rz * blockSize) });
+      }
+    }
+    return result;
+  }
   const routeBtn = document.getElementById("routePlannerBtn");
   const routePanel = document.getElementById("routePlanner");
   const routeSearch = document.getElementById("routeSearch");
@@ -4047,25 +4253,34 @@
   function drawRoute(width, height) {
     if (!routeVisible.checked || !routeStops.length) return;
     const dim = state.activeDimension;
-    const checkedTiles = new Map();
-    const charted = new Path2D();
-    const uncharted = new Path2D();
-    for (const leg of routeLegs) {
-      if (leg.kind !== "walk" || leg.from.dimension !== dim) continue;
-      const a = worldToScreen(leg.from.x, leg.from.z);
-      const b = worldToScreen(leg.to.x, leg.to.z);
-      if (Math.max(a.x, b.x) < 0 || Math.min(a.x, b.x) > width
-        || Math.max(a.y, b.y) < 0 || Math.min(a.y, b.y) > height) continue;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      let currentPath = null;
-      for (const span of leg.spans) {
-        const path = routeCellCharted(dim, span.cell, checkedTiles) ? charted : uncharted;
-        if (path !== currentPath) path.moveTo(a.x + span.start * dx, a.y + span.start * dy);
-        path.lineTo(a.x + span.end * dx, a.y + span.end * dy);
-        currentPath = path;
+    const camera = state.camera;
+    const key = [dim, width, height, camera.x, camera.z, camera.zoom, state.tileSize,
+      getActiveTileLayer(), routeGeometryKey, tileVisualRevision];
+    const tiles = state.data?.tiles?.[dim];
+    if (!cachedRoutePaths || cachedRoutePaths.tiles !== tiles
+      || key.some((value, i) => value !== cachedRoutePaths.key[i])) {
+      const checkedTiles = new Map();
+      const charted = new Path2D();
+      const uncharted = new Path2D();
+      for (const leg of routeLegs) {
+        if (leg.kind !== "walk" || leg.from.dimension !== dim) continue;
+        const a = worldToScreen(leg.from.x, leg.from.z);
+        const b = worldToScreen(leg.to.x, leg.to.z);
+        if (Math.max(a.x, b.x) < 0 || Math.min(a.x, b.x) > width
+          || Math.max(a.y, b.y) < 0 || Math.min(a.y, b.y) > height) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        let currentPath = null;
+        for (const span of leg.spans) {
+          const path = routeCellCharted(dim, span.cell, checkedTiles) ? charted : uncharted;
+          if (path !== currentPath) path.moveTo(a.x + span.start * dx, a.y + span.start * dy);
+          path.lineTo(a.x + span.end * dx, a.y + span.end * dy);
+          currentPath = path;
+        }
       }
+      cachedRoutePaths = { key, tiles, charted, uncharted };
     }
+    const { charted, uncharted } = cachedRoutePaths;
     ctx.save();
     ctx.lineCap = "round";
     for (const [path, color, dash] of [[charted, "#67e8f9", []], [uncharted, "#fbbf24", [8, 6]]]) {
@@ -4169,14 +4384,16 @@
       ];
     }
     const key = JSON.stringify([stops.map((pin, index) => pin
-      ? [pin.id, pin.name, pin.dimension, pin.category, pin.radius, pin.x, pin.z] : [routeIds[index]]),
+      ? [pin.id, pin.name, pin.dimension, pin.category, pin.radius, pin.x, pin.y, pin.z] : [routeIds[index]]),
     routeIds.map(id => portalRecord(id)),
     validPairsSnapshot,
-    crossingKey]);
+    crossingKey,
+    routeVisible.checked]);
     if (key !== routeGeometryKey) {
       routeGeometryKey = key;
       routeStops = stops;
       routeLegs = nextLegs;
+      mapRenderer.invalidate();
       const focus = routeStopList.contains(document.activeElement) ? document.activeElement.dataset.routeFocus : null;
       routeStopList.replaceChildren(...stops.map((pin, i) => renderRouteStop(pin, i)));
       if (focus) [...routeStopList.querySelectorAll("[data-route-focus]")]
@@ -4195,6 +4412,17 @@
         }
       }
       document.getElementById("routeTotal").textContent = `${Math.round(total).toLocaleString()} blocks${portals ? ` · ${portals} portal ${portals === 1 ? "hop" : "hops"}` : ""}${gaps ? ` · ${gaps} open ${gaps === 1 ? "leg" : "legs"}` : ""}`;
+      const stats = AtlasDomain.measureRouteLegs(routeLegs);
+      const measurements = [];
+      if (stats.elevationLegs) {
+        const partial = stats.elevationLegs < stats.walkingLegs ? " (known stops)" : "";
+        measurements.push(`Elevation at stops +${stats.ascent.toLocaleString()} / −${stats.descent.toLocaleString()} blocks${partial}`);
+      }
+      if (stats.equivalentLegs) {
+        const partial = stats.equivalentLegs < stats.walkingLegs ? " (Overworld and Nether legs only)" : "";
+        measurements.push(`${Math.round(stats.equivalentDistance).toLocaleString()} Overworld-equivalent blocks${partial}`);
+      }
+      document.getElementById("routeMeasurements").textContent = measurements.join(" · ");
       routeClear.disabled = !routeIds.length;
     }
     if (!routePanel.classList.contains("hidden")) renderRouteChoices();
@@ -4448,7 +4676,11 @@
       first.click();
     }
   });
-  routeVisible.addEventListener("change", saveRouteDraft);
+  routeVisible.addEventListener("change", () => {
+    saveRouteDraft();
+    syncRoute();
+    mapRenderer.invalidate();
+  });
   routeClear.addEventListener("click", () => {
     if (demoTourStep >= 0) {
       demoTourStep = -1;
@@ -4597,11 +4829,13 @@
 
   function resetCoverageData() {
     const coverage = state.coverage;
+    const hadOverlay = coverage.overlay !== null;
     clearTimeout(coverage.timer);
     coverage.request?.abort();
     coverage.request = null;
     coverage.key = "";
     coverage.overlay = null;
+    if (hadOverlay) mapRenderer.invalidate();
   }
 
   function coverageBounds(area, tileSize) {
@@ -4710,6 +4944,7 @@
       }
     }
     state.coverage.overlay = { canvas: overlay, tileSize, bounds, area };
+    mapRenderer.invalidate();
     const label = getDimMeta(dim).label + (area ? " · " + area.name : "");
     const queueCount = payload.queueTruncated ? "at least " + queuedCount : queuedCount;
     coverageSummaryEl.textContent = label + " · " + renderedCount + " of " + total + " tiles rendered"
@@ -4762,6 +4997,7 @@
       resetCoverageData();
       if (focusButton) coverageBtn.focus({ preventScroll: true });
     }
+    mapRenderer.invalidate();
   }
 
   coverageBtn.addEventListener("click", () => setCoverageOpen(!coverageOpen()));
@@ -4802,6 +5038,7 @@
       state.camera.targetZoom = clampZoom(Math.min(state.viewW, state.viewH) * 0.38 / area.radius);
     }
     updateCoverageWindow();
+    mapRenderer.invalidate();
   });
 
   function renderPinsSidebar() {
@@ -5011,6 +5248,7 @@
       renderSidebar(state.data);
       renderPinsSidebar();
     }
+    mapRenderer.invalidate();
   }
 
   function focusPin(pinId, centerCamera = true) {
@@ -5040,6 +5278,7 @@
       renderSidebar(state.data);
       renderPinsSidebar();
     }
+    mapRenderer.invalidate();
   }
 
   function clearSelection() {
@@ -5055,10 +5294,10 @@
       renderSidebar(state.data);
       renderPinsSidebar();
     }
+    mapRenderer.invalidate();
   }
 
-  function getVisibleDimensionDeaths(dimId = state.activeDimension) {
-    const now = Date.now();
+  function getVisibleDimensionDeaths(dimId = state.activeDimension, now = Date.now()) {
     const out = [];
     for (const ev of state.activity || []) {
       if (
@@ -5116,6 +5355,7 @@
       renderSidebar(state.data);
       renderPinsSidebar();
     }
+    mapRenderer.invalidate();
   }
 
   function updateSelectedDeathCard() {
@@ -5540,28 +5780,17 @@
     cardFollowBtn.classList.toggle("primary", state.following);
   }
 
-  // Coordinate Conversion
+  // Coordinate Conversion (shared renderer owns projection and active viewport)
   function worldToScreen(wx, wz) {
-    return {
-      x: state.viewW / 2 + (wx - state.camera.x) * state.camera.zoom,
-      y: state.viewH / 2 + (wz - state.camera.z) * state.camera.zoom,
-    };
+    return mapRenderer.worldToScreen(wx, wz);
   }
 
   function screenToWorld(sx, sy) {
-    return {
-      x: state.camera.x + (sx - state.viewW / 2) / state.camera.zoom,
-      z: state.camera.z + (sy - state.viewH / 2) / state.camera.zoom,
-    };
+    return mapRenderer.screenToWorld(sx, sy);
   }
 
   function pickGridStep(zoom) {
-    const steps = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384];
-    const minPx = 72;
-    for (const s of steps) {
-      if (s * zoom >= minPx) return s;
-    }
-    return 32768;
+    return mapRenderer.pickGridStep(zoom);
   }
 
   function updateScaleBar() {
@@ -5614,6 +5843,7 @@
       canvas.height = h;
     }
     updateNoticesOffset();
+    mapRenderer.invalidate();
   }
 
   function lerpAngleDeg(a, b, t) {
@@ -5808,90 +6038,207 @@
     ctx.restore();
   }
 
-  let renderFrameSeq = 0;
+  const motionPreference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 
-  function renderFrame(now) {
-    renderFrameSeq++;
-    const dt = Math.max(0, Math.min(0.1, (now - state.lastFrameTime) / 1000));
-    state.lastFrameTime = now;
+  function cameraNeedsFrame() {
+    const c = state.camera;
+    return Math.abs(c.x - c.targetX) > 0.01
+      || Math.abs(c.z - c.targetZ) > 0.01
+      || Math.abs(c.zoom - c.targetZoom) > 1e-4 * Math.max(1, Math.abs(c.targetZoom));
+  }
 
-    const dpr = window.devicePixelRatio || 1;
-    const width = state.viewW;
-    const height = state.viewH;
-
-    // Smoothly interpolate players
-    const playerSmooth = 1 - Math.exp(-dt * 7.5);
+  function playersNeedFrame() {
     for (const p of state.trackedPlayers.values()) {
-      p.renderX += (p.x - p.renderX) * playerSmooth;
-      p.renderZ += (p.z - p.renderZ) * playerSmooth;
-      p.renderYaw = lerpAngleDeg(p.renderYaw, p.yaw, playerSmooth);
+      if (Math.abs(p.renderX - p.x) > 0.01 || Math.abs(p.renderZ - p.z) > 0.01) return true;
+      const yawDiff = ((p.yaw - p.renderYaw + 540) % 360) - 180;
+      if (Math.abs(yawDiff) > 0.05) return true;
     }
+    return false;
+  }
 
-    // Follow locked player
-    if (state.following && state.selectedUuid) {
-      const target = state.trackedPlayers.get(state.selectedUuid);
-      if (target) {
-        if (target.dimension !== state.activeDimension) {
-          setActiveDimension(target.dimension);
+  // App integration point: shared renderer owns frame/context/deadline lifecycle.
+  // Existing painters are supplied as ordered dependency callbacks below.
+  function prepareMapFrame(frame) {
+    if (!frame.offscreen) {
+      const dt = frame.dt;
+      const playerSmooth = 1 - Math.exp(-dt * 7.5);
+      for (const p of state.trackedPlayers.values()) {
+        p.renderX += (p.x - p.renderX) * playerSmooth;
+        p.renderZ += (p.z - p.renderZ) * playerSmooth;
+        p.renderYaw = lerpAngleDeg(p.renderYaw, p.yaw, playerSmooth);
+      }
+
+      if (state.following && state.selectedUuid) {
+        const target = state.trackedPlayers.get(state.selectedUuid);
+        if (target) {
+          if (target.dimension !== state.activeDimension) {
+            setActiveDimension(target.dimension);
+          }
+          state.camera.targetX = target.renderX;
+          state.camera.targetZ = target.renderZ;
         }
-        state.camera.targetX = target.renderX;
-        state.camera.targetZ = target.renderZ;
+      }
+
+      const camSmooth = 1 - Math.exp(-dt * 12);
+      state.camera.x += (state.camera.targetX - state.camera.x) * camSmooth;
+      state.camera.z += (state.camera.targetZ - state.camera.z) * camSmooth;
+      state.camera.zoom += (state.camera.targetZoom - state.camera.zoom) * camSmooth;
+
+      scheduleHashSync();
+      updateScaleBar();
+    }
+    frame.dimMeta = mapPalette || getDimMeta(state.activeDimension);
+    frame.retrying = false;
+    return frame;
+  }
+
+  function expireTimedMarkerUi(frame) {
+    if (!frame || frame.offscreen) return;
+    const now = frame.wallNow;
+    if (state.selectedDeathId) {
+      const death = (state.activity || []).find(
+        ev => ev && ev.id === state.selectedDeathId && ev.type === "death"
+      );
+      if (!death || !MapRenderer.deathMarkerExpiryDeadline(death, now, DEATH_MARKER_TTL_MS)) {
+        state.selectedDeathId = null;
+        deathCardEl.classList.add("hidden");
       }
     }
-
-    // Smooth camera
-    const camSmooth = 1 - Math.exp(-dt * 12);
-    state.camera.x += (state.camera.targetX - state.camera.x) * camSmooth;
-    state.camera.z += (state.camera.targetZ - state.camera.z) * camSmooth;
-    state.camera.zoom += (state.camera.targetZoom - state.camera.zoom) * camSmooth;
-
-    scheduleHashSync();
-    updateScaleBar();
-
-    ctx.save();
-    ctx.scale(dpr, dpr);
-
-    const dimMeta = mapPalette || getDimMeta(state.activeDimension);
-    drawDraftingBed(width, height, dimMeta);
-
-    // Draw coordinate grid UNDER terrain so uncharted bed feels structured without cutting over land
-    if (state.showGrid) {
-      drawGrid(width, height, dimMeta);
+    if (state.hoveredDeathId) {
+      const death = (state.activity || []).find(
+        ev => ev && ev.id === state.hoveredDeathId && ev.type === "death"
+      );
+      if (!death || !MapRenderer.deathMarkerExpiryDeadline(death, now, DEATH_MARKER_TTL_MS)) {
+        state.hoveredDeathId = null;
+        canvas.classList.toggle("pointer", Boolean(state.hoveredUuid || state.hoveredPinId));
+      }
     }
-    const showingCoverage = coverageOpen();
-    const retrying = !showingCoverage && state.showTerrain && drawTerrain(width, height, dpr);
-    if (showingCoverage) drawCoverageOverlay();
-    tileRetryEl.classList.toggle("hidden", !retrying);
-    if (state.showDayNight) {
-      drawDayNightTint(width, height);
-    }
-    if (state.showAreas) {
-      drawAreas(width, height);
-    }
-    drawRoute(width, height);
-    if (state.showGrid) {
-      drawGridLabels(width, height);
-    }
-    drawOriginAndSpawn(width, height, dimMeta);
-    if (state.showPins) {
-      drawPins(width, height);
-    }
-    if (state.showDeaths) {
-      drawDeaths(width, height);
-    }
-    if (state.showOffline) {
-      drawOfflinePlayers(width, height);
-    }
-    drawPlayers(width, height, dimMeta);
-    drawMeasureRuler(width, height);
-    if (!embedded) drawCompass(width);
-    if (state.showSnow) {
-      drawSnow(width, height, dt);
-    }
-
-    ctx.restore();
-    requestAnimationFrame(renderFrame);
   }
+
+  function finishMapFrame(frame) {
+    tileRetryEl.classList.toggle("hidden", !frame.retrying);
+    expireTimedMarkerUi(frame);
+  }
+
+  function shouldContinueMapFrame() {
+    return cameraNeedsFrame()
+      || playersNeedFrame()
+      || (state.showSnow && !prefersReducedMotion());
+  }
+
+  const mapRenderer = MapRenderer.createMapRenderer({
+    requestFrame: cb => requestAnimationFrame(cb),
+    cancelFrame: id => cancelAnimationFrame(id),
+    setTimeout: (fn, delay) => setTimeout(fn, delay),
+    clearTimeout: id => clearTimeout(id),
+    createCanvas: () => document.createElement("canvas"),
+    getViewport: () => ({
+      width: state.viewW,
+      height: state.viewH,
+      camera: state.camera,
+    }),
+    getSurface: () => ({
+      ctx: liveCtx,
+      width: state.viewW,
+      height: state.viewH,
+      dpr: window.devicePixelRatio || 1,
+    }),
+    bindContext: (nextCtx) => {
+      const previousCtx = ctx;
+      ctx = nextCtx;
+      return () => {
+        ctx = previousCtx;
+      };
+    },
+    beginFrame: prepareMapFrame,
+    afterFrame: finishMapFrame,
+    shouldAnimate: shouldContinueMapFrame,
+    layers: [
+      {
+        name: "draftingBed",
+        draw: frame => drawDraftingBed(frame.width, frame.height, frame.dimMeta),
+      },
+      {
+        name: "grid",
+        enabled: () => state.showGrid,
+        draw: frame => drawGrid(frame.width, frame.height, frame.dimMeta),
+      },
+      {
+        name: "terrain",
+        enabled: () => !coverageOpen() && state.showTerrain,
+        draw: frame => {
+          frame.retrying = drawTerrain(frame.width, frame.height, frame.dpr, frame);
+        },
+      },
+      {
+        name: "coverage",
+        enabled: () => coverageOpen(),
+        draw: frame => drawCoverageOverlay(frame),
+      },
+      {
+        name: "dayNight",
+        enabled: () => state.showDayNight,
+        draw: frame => drawDayNightTint(frame.width, frame.height),
+      },
+      {
+        name: "areas",
+        enabled: () => state.showAreas,
+        draw: frame => drawAreas(frame.width, frame.height),
+      },
+      {
+        name: "customOverlays",
+        enabled: () => customOverlays.length > 0,
+        draw: drawCustomOverlays,
+      },
+      {
+        name: "route",
+        draw: frame => drawRoute(frame.width, frame.height),
+      },
+      {
+        name: "gridLabels",
+        enabled: () => state.showGrid,
+        draw: frame => drawGridLabels(frame.width, frame.height),
+      },
+      {
+        name: "origin",
+        draw: frame => drawOriginAndSpawn(frame.width, frame.height, frame.dimMeta),
+      },
+      {
+        name: "pins",
+        enabled: () => state.showPins,
+        draw: drawPinLayer,
+      },
+      {
+        name: "deaths",
+        enabled: () => state.showDeaths,
+        draw: frame => drawDeaths(frame.width, frame.height, frame),
+      },
+      {
+        name: "offline",
+        enabled: () => state.showOffline,
+        draw: frame => drawOfflinePlayers(frame.width, frame.height, frame),
+      },
+      {
+        name: "players",
+        draw: frame => drawPlayers(frame.width, frame.height, frame.dimMeta),
+      },
+      {
+        name: "measure",
+        draw: frame => drawMeasureRuler(frame.width, frame.height),
+      },
+      {
+        name: "compass",
+        enabled: () => !embedded,
+        draw: frame => drawCompass(frame.width),
+      },
+      {
+        name: "snow",
+        enabled: () => state.showSnow,
+        draw: frame => drawSnow(frame.width, frame.height, frame.dt),
+      },
+    ],
+  });
+  motionPreference?.addEventListener?.("change", () => mapRenderer.invalidate());
 
   function formatVoiceBadge(voice) {
     if (!voice || !voice.connected) return null;
@@ -5952,16 +6299,16 @@
     }, 180);
   }
 
-  const MAX_TILE_CACHE = 256;
+  const MAX_TILE_CACHE = 160;
+  let tileVisualRevision = 0;
+  let terrainComposite = null;
+  let cachedRoutePaths = null;
   const MAX_NEW_TILE_REQUESTS_PER_FRAME = 8;
   const MAX_TILE_REQUESTS_IN_FLIGHT = 8;
   const MAX_DERIVED_TILE_REQUESTS_IN_FLIGHT = 2;
   let tileRequestsInFlight = 0;
   let derivedTileRequestsInFlight = 0;
-  const MAX_VISIBLE_TILE_SPAN = 45;
-  const TILE_SCALE_16_MAX_BASE_PX = 32;
-  const TILE_SCALE_4_MAX_BASE_PX = 128;
-  const supertileGroupCache = new WeakMap();
+  const MAX_VISIBLE_TILE_SPAN = MapRenderer.MAX_VISIBLE_TILE_SPAN;
 
   function getActiveTileLayer() {
     if (state.showElevation) return "elevation";
@@ -5979,10 +6326,7 @@
   }
 
   function chooseTileScale(zoom, tileSize) {
-    const baseTileScreenPx = tileSize * zoom;
-    if (baseTileScreenPx <= TILE_SCALE_16_MAX_BASE_PX) return 16;
-    if (baseTileScreenPx <= TILE_SCALE_4_MAX_BASE_PX) return 4;
-    return 1;
+    return mapRenderer.chooseTileScale(zoom, tileSize);
   }
 
   function getEffectiveTileScale(tileSize) {
@@ -5991,79 +6335,15 @@
 
   function tileCacheKey(dimId, layer, scale, rx, rz, rev) {
     const scope = dataSource?.scopeKey || "live";
-    return `${scope}|${dimId}|${layer}|${scale}|${rx},${rz}|${rev}`;
+    return mapRenderer.tileCacheKey(scope, dimId, layer, scale, rx, rz, rev);
   }
 
   function clampTileSpan(min, max, limit) {
-    if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
-    const span = max - min + 1;
-    if (span <= limit) return { min, max };
-    const start = min + Math.floor((span - limit) / 2);
-    return { min: start, max: start + limit - 1 };
-  }
-
-  function hashGroupRevision(entries, scale) {
-    let h1 = (2166136261 ^ scale) >>> 0;
-    let h2 = 5381;
-    for (const [rx, rz, rev] of entries) {
-      const part = `${rx},${rz}:${rev};`;
-      for (let i = 0; i < part.length; i++) {
-        const code = part.charCodeAt(i);
-        h1 ^= code;
-        h1 = Math.imul(h1, 16777619);
-        h2 = Math.imul(h2, 33) + code;
-      }
-      h1 ^= 0x1f;
-      h1 = Math.imul(h1, 16777619);
-      h2 = Math.imul(h2, 33) + 0x1f;
-    }
-    return `m${scale}-${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}-${entries.length}`;
-  }
-
-  function buildSupertileGroups(dimTiles, scale) {
-    const groups = new Map();
-    const keys = Object.keys(dimTiles);
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i];
-      const comma = key.indexOf(",");
-      if (comma <= 0) continue;
-      const rx = Number(key.slice(0, comma));
-      const rz = Number(key.slice(comma + 1));
-      if (!Number.isInteger(rx) || !Number.isInteger(rz)) continue;
-      const rev = dimTiles[key];
-      if (rev === undefined || rev === null) continue;
-      const sx = Math.floor(rx / scale);
-      const sz = Math.floor(rz / scale);
-      const groupKey = `${sx},${sz}`;
-      let group = groups.get(groupKey);
-      if (!group) {
-        group = { sx, sz, entries: [] };
-        groups.set(groupKey, group);
-      }
-      group.entries.push([rx, rz, String(rev)]);
-    }
-    for (const group of groups.values()) {
-      group.entries.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
-      group.revision = group.entries.length === 1
-        ? group.entries[0][2]
-        : hashGroupRevision(group.entries, scale);
-      delete group.entries;
-    }
-    return groups;
+    return mapRenderer.clampTileSpan(min, max, limit);
   }
 
   function getSupertileGroups(dimTiles, scale) {
-    let byScale = supertileGroupCache.get(dimTiles);
-    if (!byScale) {
-      byScale = new Map();
-      supertileGroupCache.set(dimTiles, byScale);
-    }
-    let groups = byScale.get(scale);
-    if (!groups) {
-      groups = buildSupertileGroups(dimTiles, scale);
-      byScale.set(scale, groups);
-    }
-    return groups;
+    return mapRenderer.getSupertileGroups(dimTiles, scale);
   }
 
   function buildTileRequestUrl(dimId, rx, rz, rev, layer, scale) {
@@ -6082,13 +6362,7 @@
   }
 
   function pruneTileCache() {
-    if (state.tileCache.size <= MAX_TILE_CACHE) return;
-    for (const [key, entry] of state.tileCache) {
-      if (state.tileCache.size <= MAX_TILE_CACHE) break;
-      if (!entry.pending && entry.lastUsedFrame < renderFrameSeq - 1) {
-        state.tileCache.delete(key);
-      }
-    }
+    if (mapRenderer.pruneTileCache(state.tileCache, MAX_TILE_CACHE)) tileVisualRevision++;
   }
 
   function getOrFetchTile(dimId, rx, rz, rev, layer, scale, requestBudget) {
@@ -6100,12 +6374,15 @@
           img: dataSource.renderTile(dimId, rx, rz, layer, scale),
           revision: rev,
           retryAt: 0,
-          lastUsedFrame: renderFrameSeq,
+          lastUsedFrame: mapRenderer.frameSeq,
         };
         state.tileCache.set(cacheKey, tile);
+        tileVisualRevision++;
         pruneTileCache();
       } else {
-        tile.lastUsedFrame = renderFrameSeq;
+        tile.lastUsedFrame = mapRenderer.frameSeq;
+        state.tileCache.delete(cacheKey);
+        state.tileCache.set(cacheKey, tile);
       }
       return tile;
     }
@@ -6119,12 +6396,12 @@
         requestedRev: -1,
         pending: false,
         retryAt: 0,
-        lastUsedFrame: renderFrameSeq,
+        lastUsedFrame: mapRenderer.frameSeq,
       };
       state.tileCache.set(cacheKey, entry);
       pruneTileCache();
     } else {
-      entry.lastUsedFrame = renderFrameSeq;
+      entry.lastUsedFrame = mapRenderer.frameSeq;
       state.tileCache.delete(cacheKey);
       state.tileCache.set(cacheKey, entry);
     }
@@ -6145,6 +6422,7 @@
       const finishRequest = () => {
         tileRequestsInFlight--;
         if (derived) derivedTileRequestsInFlight--;
+        mapRenderer.invalidate();
       };
       entry.pending = true;
       const requestDataSource = dataSource;
@@ -6154,6 +6432,7 @@
         if (entry.requestedRev !== rev || dataSource !== requestDataSource) return;
         entry.pending = false;
         entry.img = img;
+        tileVisualRevision++;
         entry.revision = rev;
         entry.retryAt = 0;
       };
@@ -6193,7 +6472,7 @@
     return null;
   }
 
-  function drawTerrain(width, height, dpr) {
+  function drawTerrain(width, height, dpr, frame) {
     const dimId = state.activeDimension;
     const dimTiles = state.data?.tiles?.[dimId];
     if (!dimTiles || typeof dimTiles !== "object") return false;
@@ -6215,9 +6494,11 @@
 
     const groups = scale > 1 ? getSupertileGroups(dimTiles, scale) : null;
     const requestBudget = { remaining: MAX_NEW_TILE_REQUESTS_PER_FRAME };
+    const now = frame?.perfNow ?? performance.now();
     // Collect drawable tiles first so we avoid unnecessary offscreen clears
     const drawList = [];
     let retrying = false;
+    let retryDeadline = 0;
     for (let rz = zRange.min; rz <= zRange.max; rz++) {
       for (let rx = xRange.min; rx <= xRange.max; rx++) {
         let rev;
@@ -6231,72 +6512,101 @@
         }
         const tile = getOrFetchTile(dimId, rx, rz, rev, layer, scale, requestBudget);
         if (!tile) continue;
-        if (tile.retryAt) retrying = true;
+        if (tile.retryAt) {
+          retrying = true;
+          if (tile.retryAt > now) {
+            retryDeadline = retryDeadline
+              ? Math.min(retryDeadline, tile.retryAt)
+              : tile.retryAt;
+          }
+        }
         if (tile.img) drawList.push({ rx, rz, tileDrawable: tile.img });
       }
     }
+    if (frame && retryDeadline) frame.noteDeadline(retryDeadline);
     if (drawList.length === 0) return retrying;
 
-    // Resize reusable offscreen buffers only when viewport changes
-    const cw = Math.max(1, Math.floor(width * dpr));
-    const ch = Math.max(1, Math.floor(height * dpr));
-    if (terrainCanvas.width !== cw || terrainCanvas.height !== ch) {
-      terrainCanvas.width = cw;
-      terrainCanvas.height = ch;
+    // Reusable offscreen buffers are owned by the shared renderer cache.
+    const margin = 96;
+    const bufferWidth = width + margin * 2;
+    const bufferHeight = height + margin * 2;
+    const cw = Math.max(1, Math.floor(bufferWidth * dpr));
+    const ch = Math.max(1, Math.floor(bufferHeight * dpr));
+    const hw = Math.max(1, Math.round(bufferWidth / 8));
+    const hh = Math.max(1, Math.round(bufferHeight / 8));
+    const terrainBuffer = mapRenderer.getBuffer("terrain", cw, ch);
+    const terrainCanvas = terrainBuffer.canvas;
+    const terrainCtx = terrainBuffer.ctx;
+    const haloBuffer = mapRenderer.getBuffer("halo", hw, hh);
+    const haloCanvas = haloBuffer.canvas;
+    const haloCtx = haloBuffer.ctx;
+    const bleedBuffer = mapRenderer.getBuffer("halo-bleed", hw, hh);
+
+    const camera = state.camera;
+    const key = [cw, ch, hw, hh, dpr, width, height, dimId, layer, scale, worldTileSize,
+      camera.zoom, state.showMist, getDimMeta(dimId).mist];
+    if (!terrainComposite || key.some((value, i) => value !== terrainComposite.key[i])
+      || Math.abs(camera.x - terrainComposite.x) * camera.zoom > margin - 16
+      || Math.abs(camera.z - terrainComposite.z) * camera.zoom > margin - 16
+      || drawList.length !== terrainComposite.tiles.length
+      || drawList.some((tile, i) => tile.tileDrawable !== terrainComposite.tiles[i].tileDrawable
+        || tile.rx !== terrainComposite.tiles[i].rx || tile.rz !== terrainComposite.tiles[i].rz)) {
+      // 1. Composite all visible tiles onto single terrainCanvas (eliminates tile seam artifacts)
+      terrainCtx.save();
+      terrainCtx.setTransform(1, 0, 0, 1, 0, 0);
+      terrainCtx.clearRect(0, 0, cw, ch);
+      terrainCtx.scale(dpr, dpr);
+      terrainCtx.imageSmoothingEnabled = state.camera.zoom < 1.5;
+
+      const drawSize = worldTileSize * state.camera.zoom;
+      for (const item of drawList) {
+        const screenPos = worldToScreen(item.rx * worldTileSize, item.rz * worldTileSize);
+        terrainCtx.drawImage(item.tileDrawable, screenPos.x + margin, screenPos.y + margin, drawSize + 0.5, drawSize + 0.5);
+      }
+      terrainCtx.restore();
+
+      // 2. Downscale composite onto ~1/8-res haloCanvas for soft biome-tinted fog-of-war mist
+      haloCtx.clearRect(0, 0, hw, hh);
+      haloCtx.imageSmoothingEnabled = true;
+      haloCtx.drawImage(terrainCanvas, 0, 0, cw, ch, 0, 0, hw, hh);
+      if (state.showMist) {
+        haloCtx.save();
+        haloCtx.globalCompositeOperation = "source-atop";
+        haloCtx.globalAlpha = 0.7;
+        haloCtx.fillStyle = getDimMeta(state.activeDimension).mist;
+        haloCtx.fillRect(0, 0, hw, hh);
+        haloCtx.restore();
+      }
+
+      // Blend the halo at its native resolution before drawing it to the map.
+      const bleed = bleedBuffer.ctx;
+      const spread = Math.max(4, Math.min(13, 5 + camera.zoom * 3.2));
+      const x = spread * hw / bufferWidth;
+      const y = spread * hh / bufferHeight;
+      const alpha = Math.max(0.22, Math.min(0.35, 0.36 - camera.zoom * 0.02));
+      bleed.clearRect(0, 0, hw, hh);
+      bleed.save();
+      bleed.globalAlpha = alpha * 0.34;
+      bleed.drawImage(haloCanvas, -x, -y);
+      bleed.drawImage(haloCanvas, x, -y);
+      bleed.drawImage(haloCanvas, -x, y);
+      bleed.drawImage(haloCanvas, x, y);
+      bleed.globalAlpha = alpha * 0.45;
+      bleed.drawImage(haloCanvas, 0, 0);
+      bleed.restore();
+      terrainComposite = { key, tiles: drawList, x: camera.x, z: camera.z };
     }
-    const hw = Math.max(1, Math.round(width / 8));
-    const hh = Math.max(1, Math.round(height / 8));
-    if (haloCanvas.width !== hw || haloCanvas.height !== hh) {
-      haloCanvas.width = hw;
-      haloCanvas.height = hh;
-    }
 
-    // 1. Composite all visible tiles onto single terrainCanvas (eliminates tile seam artifacts)
-    terrainCtx.save();
-    terrainCtx.setTransform(1, 0, 0, 1, 0, 0);
-    terrainCtx.clearRect(0, 0, cw, ch);
-    terrainCtx.scale(dpr, dpr);
-    terrainCtx.imageSmoothingEnabled = state.camera.zoom < 1.5;
-
-    const drawSize = worldTileSize * state.camera.zoom;
-    for (const item of drawList) {
-      const screenPos = worldToScreen(item.rx * worldTileSize, item.rz * worldTileSize);
-      terrainCtx.drawImage(item.tileDrawable, screenPos.x, screenPos.y, drawSize + 0.5, drawSize + 0.5);
-    }
-    terrainCtx.restore();
-
-    // 2. Downscale composite onto ~1/8-res haloCanvas for soft biome-tinted fog-of-war mist
-    haloCtx.clearRect(0, 0, hw, hh);
-    haloCtx.imageSmoothingEnabled = true;
-    haloCtx.drawImage(terrainCanvas, 0, 0, cw, ch, 0, 0, hw, hh);
-    if (state.showMist) {
-      haloCtx.save();
-      haloCtx.globalCompositeOperation = "source-atop";
-      haloCtx.globalAlpha = 0.7;
-      haloCtx.fillStyle = getDimMeta(state.activeDimension).mist;
-      haloCtx.fillRect(0, 0, hw, hh);
-      haloCtx.restore();
-    }
-
-    // 3. Paint soft darkened halo BEHIND crisp terrain with uniform multi-directional bleed
-    const spread = Math.max(4, Math.min(13, 5 + state.camera.zoom * 3.2));
-    const haloAlpha = Math.max(0.22, Math.min(0.35, 0.36 - state.camera.zoom * 0.02));
-    const passAlpha = haloAlpha * 0.34;
-
+    const offsetX = (terrainComposite.x - camera.x) * camera.zoom - margin;
+    const offsetY = (terrainComposite.z - camera.z) * camera.zoom - margin;
     ctx.save();
     ctx.imageSmoothingEnabled = true;
-    ctx.globalAlpha = passAlpha;
-    ctx.drawImage(haloCanvas, 0, 0, hw, hh, -spread, -spread, width, height);
-    ctx.drawImage(haloCanvas, 0, 0, hw, hh, spread, -spread, width, height);
-    ctx.drawImage(haloCanvas, 0, 0, hw, hh, -spread, spread, width, height);
-    ctx.drawImage(haloCanvas, 0, 0, hw, hh, spread, spread, width, height);
-    ctx.globalAlpha = haloAlpha * 0.45;
-    ctx.drawImage(haloCanvas, 0, 0, hw, hh, 0, 0, width, height);
+    ctx.drawImage(bleedBuffer.canvas, offsetX, offsetY, bufferWidth, bufferHeight);
 
     // 4. Composite crisp full-resolution terrain directly on top
     ctx.globalAlpha = 1;
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(terrainCanvas, 0, 0, cw, ch, 0, 0, width, height);
+    ctx.drawImage(terrainCanvas, 0, 0, cw, ch, offsetX, offsetY, bufferWidth, bufferHeight);
     ctx.restore();
     return retrying;
   }
@@ -6361,8 +6671,9 @@
     }
   }
 
-  function drawOfflinePlayers(width, height) {
+  function drawOfflinePlayers(width, height, frame) {
     const dimMeta = getDimMeta(state.activeDimension);
+    const wallNow = frame ? frame.wallNow : Date.now();
     for (const p of state.offlinePlayers || []) {
       if (!p || p.dimension !== state.activeDimension) continue;
       if (state.trackedPlayers.has(p.uuid)) continue;
@@ -6396,7 +6707,10 @@
       ctx.setLineDash([]);
 
       if (state.camera.zoom >= 0.45) {
-        const ago = p.lastSeen ? formatRelativeTime(p.lastSeen) : "offline";
+        if (p.lastSeen && frame) {
+          frame.noteWallDeadline(MapRenderer.nextRelativeLabelDeadline(p.lastSeen, wallNow));
+        }
+        const ago = p.lastSeen ? formatRelativeTime(p.lastSeen, wallNow) : "offline";
         const label = `${p.name || "Player"} · ${ago}`;
         ctx.font = '500 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
         const tw = ctx.measureText(label).width;
@@ -6732,9 +7046,113 @@
     return sprite;
   }
 
+  const MAX_PIN_LABELS = 512;
+  const MAX_PIN_LABEL_BYTES = 16 * 1024 * 1024;
+  const PIN_LABEL_FONT = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  const pinLabelCache = new Map();
+  let pinLabelBytes = 0;
+
+  function getPinLabel(label, selectedColor) {
+    const key = JSON.stringify([label, selectedColor]);
+    let sprite = pinLabelCache.get(key);
+    if (sprite) {
+      pinLabelCache.delete(key);
+      pinLabelCache.set(key, sprite);
+      return sprite;
+    }
+    const surface = document.createElement("canvas");
+    const painter = surface.getContext("2d");
+    painter.font = PIN_LABEL_FONT;
+    const pillWidth = Math.ceil(painter.measureText(label).width + 13);
+    const width = pillWidth + 2;
+    const height = 20;
+    surface.width = width * 2;
+    surface.height = height * 2;
+    painter.scale(2, 2);
+    painter.fillStyle = selectedColor ? "rgba(15, 23, 35, 0.94)" : "rgba(10, 13, 18, 0.82)";
+    painter.strokeStyle = selectedColor || "rgba(255, 255, 255, 0.14)";
+    roundRectPath(painter, 1, 1, pillWidth, 18, 4.5);
+    painter.fill();
+    painter.stroke();
+    painter.font = PIN_LABEL_FONT;
+    painter.textBaseline = "middle";
+    painter.textAlign = "center";
+    painter.fillStyle = "#f1f5f9";
+    painter.fillText(label, width / 2, 10.5);
+    const bytes = surface.width * surface.height * 4;
+    while (pinLabelCache.size && (pinLabelCache.size >= MAX_PIN_LABELS || pinLabelBytes + bytes > MAX_PIN_LABEL_BYTES)) {
+      const [oldKey, old] = pinLabelCache.entries().next().value;
+      pinLabelCache.delete(oldKey);
+      pinLabelBytes -= old.bytes;
+    }
+    sprite = { surface, width, height, bytes };
+    if (bytes <= MAX_PIN_LABEL_BYTES) {
+      pinLabelCache.set(key, sprite);
+      pinLabelBytes += bytes;
+    }
+    return sprite;
+  }
+
+  let pinLayer = null;
+
+  function drawPinLayer(frame) {
+    const { width, height, dpr } = frame;
+    if (frame.offscreen || state.pins.length <= 80) {
+      drawPins(width, height);
+      return;
+    }
+    const margin = 96;
+    const layerWidth = width + margin * 2;
+    const layerHeight = height + margin * 2;
+    const { x, z, zoom } = state.camera;
+    const key = [width, height, dpr, zoom, state.activeDimension, state.pins,
+      visibleCollectionPins, state.pinCategoryFilter, state.selectedPinId, state.hoveredPinId];
+    const buffer = mapRenderer.getBuffer("dense-pins", layerWidth * dpr, layerHeight * dpr);
+    if (!pinLayer || key.some((value, i) => value !== pinLayer.key[i])
+      || Math.abs(x - pinLayer.x) * zoom > margin - 10
+      || Math.abs(z - pinLayer.z) * zoom > margin - 10) {
+      const screenCtx = ctx;
+      ctx = buffer.ctx;
+      ctx.save();
+      try {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, buffer.canvas.width, buffer.canvas.height);
+        ctx.scale(dpr, dpr);
+        ctx.translate(margin, margin);
+        drawPins(width, height);
+      } finally {
+        ctx.restore();
+        ctx = screenCtx;
+      }
+      pinLayer = { key, x, z };
+    }
+    ctx.drawImage(buffer.canvas, (pinLayer.x - x) * zoom - margin,
+      (pinLayer.z - z) * zoom - margin, layerWidth, layerHeight);
+  }
+
   function drawPins(width, height) {
     const dimPins = getVisibleDimensionPins();
     if (dimPins.length === 0) return;
+
+    // In dense views, leave room around labels while keeping all pin heads visible.
+    const occupied = dimPins.length > 80 ? new Set() : null;
+    function claimLabel(x, y, width, height) {
+      if (!occupied) return true;
+      const fromX = Math.floor((x - 2) / 24);
+      const toX = Math.floor((x + width + 2) / 24);
+      const fromY = Math.floor((y - 1) / 12);
+      const toY = Math.floor((y + height + 1) / 12);
+      const cells = [];
+      for (let row = fromY; row <= toY; row++) {
+        for (let col = fromX; col <= toX; col++) {
+          const key = row * 65536 + col;
+          if (occupied.has(key)) return false;
+          cells.push(key);
+        }
+      }
+      for (const cell of cells) occupied.add(cell);
+      return true;
+    }
 
     // Draw selected pin last so it sits on top
     dimPins.sort((a, b) => (a.id === state.selectedPinId ? 1 : b.id === state.selectedPinId ? -1 : 0));
@@ -6753,12 +7171,12 @@
       const headY = -(headR + 7);
       const sprite = getPinSprite(pin.category, color, isSelected, isHovered);
 
-      ctx.save();
-      ctx.translate(pos.x, pos.y);
-      ctx.drawImage(sprite.canvas, -sprite.anchorX, -sprite.anchorY, sprite.w, sprite.h);
+      ctx.drawImage(sprite.canvas, pos.x - sprite.anchorX, pos.y - sprite.anchorY, sprite.w, sprite.h);
 
       // Small lock indicator badge if locked
       if (pin.locked) {
+        ctx.save();
+        ctx.translate(pos.x, pos.y);
         const lx = headR * 0.72;
         const ly = headY - headR * 0.72;
         ctx.fillStyle = "#11161f";
@@ -6777,30 +7195,15 @@
         ctx.beginPath();
         ctx.arc(lx, ly - 0.8, 1.8, Math.PI, 0, false);
         ctx.stroke();
+        ctx.restore();
       }
 
-      // Name pill below anchor point
-      const label = pin.name || "Pin";
-      ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      const textW = ctx.measureText(label).width;
-      const padX = 6.5;
-      const pillW = textW + padX * 2;
-      const pillH = 18;
-      const pillY = 5;
-
-      ctx.fillStyle = isSelected ? "rgba(15, 23, 35, 0.94)" : "rgba(10, 13, 18, 0.82)";
-      ctx.strokeStyle = isSelected ? color : "rgba(255, 255, 255, 0.14)";
-      ctx.lineWidth = 1;
-      roundRectPath(ctx, -pillW / 2, pillY, pillW, pillH, 4.5);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.textBaseline = "middle";
-      ctx.textAlign = "center";
-      ctx.fillStyle = "#f1f5f9";
-      ctx.fillText(label, 0, pillY + pillH / 2 + 0.5);
-
-      ctx.restore();
+      const label = getPinLabel(pin.name || "Pin", isSelected ? color : null);
+      const x = pos.x - label.width / 2;
+      const y = pos.y + 4;
+      if (isSelected || isHovered || claimLabel(x, y, label.width, label.height)) {
+        ctx.drawImage(label.surface, x, y, label.width, label.height);
+      }
     }
   }
 
@@ -6954,8 +7357,9 @@
     }
   }
 
-  function drawDeaths(width, height) {
-    const dimDeaths = getVisibleDimensionDeaths();
+  function drawDeaths(width, height, frame) {
+    const wallNow = frame ? frame.wallNow : Date.now();
+    const dimDeaths = getVisibleDimensionDeaths(state.activeDimension, wallNow);
     if (dimDeaths.length === 0) return;
 
     dimDeaths.sort((a, b) => (a.id === state.selectedDeathId ? 1 : b.id === state.selectedDeathId ? -1 : 0));
@@ -6964,6 +7368,12 @@
       const pos = worldToScreen(d.x, d.z);
       if (pos.x < -80 || pos.x > width + 80 || pos.y < -80 || pos.y > height + 80) {
         continue;
+      }
+
+      if (frame) {
+        frame.noteWallDeadline(
+          MapRenderer.deathMarkerExpiryDeadline(d, wallNow, DEATH_MARKER_TTL_MS)
+        );
       }
 
       const isSelected = d.id === state.selectedDeathId;
@@ -7014,7 +7424,12 @@
       ctx.fill();
 
       if (isSelected || isHovered || state.camera.zoom >= 0.45) {
-        const ago = formatRelativeTime(d.timestamp);
+        if (frame && d.timestamp) {
+          frame.noteWallDeadline(
+            MapRenderer.nextRelativeLabelDeadline(d.timestamp, wallNow)
+          );
+        }
+        const ago = formatRelativeTime(d.timestamp, wallNow);
         const label = `${d.player || "Player"} · ${ago}`;
         ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
         const textW = ctx.measureText(label).width;
@@ -7278,53 +7693,19 @@
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
-  // Hit-testing player & pin markers
+  // Hit-testing player & pin markers (shared renderer owns pure hit tests)
   function hitTestPlayer(sx, sy) {
-    let closest = null;
-    let bestDist = 22;
-    for (const p of state.trackedPlayers.values()) {
-      if (p.dimension !== state.activeDimension) continue;
-      const pos = worldToScreen(p.renderX, p.renderZ);
-      const d = Math.hypot(pos.x - sx, pos.y - sy);
-      if (d < bestDist) {
-        bestDist = d;
-        closest = p;
-      }
-    }
-    return closest;
+    return mapRenderer.hitTestPlayers(sx, sy, state.trackedPlayers.values(), state.activeDimension);
   }
 
   function hitTestPin(sx, sy) {
     if (!state.showPins) return null;
-    let closest = null;
-    let bestDist = 20;
-    const dimPins = getVisibleDimensionPins();
-    for (const pin of dimPins) {
-      const pos = worldToScreen(pin.x, pin.z);
-      const headDist = Math.hypot(pos.x - sx, pos.y - 19 - sy);
-      const tipDist = Math.hypot(pos.x - sx, pos.y - sy);
-      const d = Math.min(headDist, tipDist + 4);
-      if (d < bestDist) {
-        bestDist = d;
-        closest = pin;
-      }
-    }
-    return closest;
+    return mapRenderer.hitTestPins(sx, sy, getVisibleDimensionPins());
   }
 
   function hitTestDeath(sx, sy) {
     if (!state.showDeaths) return null;
-    let closest = null;
-    let bestDist = 18;
-    for (const d of getVisibleDimensionDeaths()) {
-      const pos = worldToScreen(d.x, d.z);
-      const dist = Math.hypot(pos.x - sx, pos.y - sy);
-      if (dist < bestDist) {
-        bestDist = dist;
-        closest = d;
-      }
-    }
-    return closest;
+    return mapRenderer.hitTestDeaths(sx, sy, getVisibleDimensionDeaths());
   }
 
   // Camera Actions & Shareable Map Deep-Links
@@ -7360,6 +7741,7 @@
     syncLayerButton(toggleElevationBtn, state.showElevation);
     syncLayerButton(toggleBiomeBtn, state.showBiome);
     syncElevationLayer();
+    mapRenderer.invalidate();
   }
 
   function persistMapLayer() {
@@ -7406,6 +7788,7 @@
           state.camera.targetX = area.x;
           state.camera.targetZ = area.z;
           state.camera.targetZoom = clampZoom(Math.min(state.viewW, state.viewH) * 0.38 / area.radius);
+          mapRenderer.invalidate();
         }
         updateCoverageWindow();
       } else {
@@ -7527,6 +7910,7 @@
       unchartedValue.textContent = state.showMist ? "Mist" : "Classic";
       if (wantsElevation || wantsBiome) persistMapLayer();
       if (layers.has("coverage")) setCoverageOpen(true, false);
+      mapRenderer.invalidate();
     }
 
     if (!parsed.routeStops.some(Boolean)) return;
@@ -7623,6 +8007,7 @@
     } catch {
       // Ignore restricted history environments
     }
+    mapRenderer.invalidate();
     return true;
   }
 
@@ -7638,6 +8023,7 @@
       state.camera.targetX = before.x - (screenX - state.viewW / 2) / nextZoom;
       state.camera.targetZ = before.z - (screenY - state.viewH / 2) / nextZoom;
     }
+    mapRenderer.invalidate();
   }
 
   function fitOrCenterSpawn() {
@@ -7681,6 +8067,7 @@
     state.camera.targetX = targetX;
     state.camera.targetZ = targetZ;
     state.camera.targetZoom = targetZoom;
+    mapRenderer.invalidate();
   }
 
   function centerOnSpawn() {
@@ -7692,6 +8079,7 @@
     state.camera.targetX = sp.x;
     state.camera.targetZ = sp.z;
     state.camera.targetZoom = 1.0;
+    mapRenderer.invalidate();
   }
 
   // Apple fluid physics helpers (exponential momentum projection + soft rubber-banding)
@@ -7704,7 +8092,7 @@
   }
 
   function prefersReducedMotion() {
-    return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    return Boolean(motionPreference?.matches);
   }
 
   // Pointer & Wheel Interactions
@@ -7772,9 +8160,12 @@
       lastPinchMidX = null;
       lastPinchMidY = null;
     }
+    mapRenderer.invalidate();
   });
 
   canvas.addEventListener("pointermove", (e) => {
+    const prevHover = `${state.hoveredUuid}|${state.hoveredPinId}|${state.hoveredDeathId}`;
+    const prevCamera = `${state.camera.x}|${state.camera.z}|${state.camera.zoom}|${state.camera.targetX}|${state.camera.targetZ}|${state.camera.targetZoom}`;
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -7814,6 +8205,7 @@
       lastPinchDist = dist;
       lastPinchMidX = midX;
       lastPinchMidY = midY;
+      mapRenderer.invalidate();
       return;
     }
 
@@ -7856,6 +8248,11 @@
         state.hoveredPinId = hitPin ? hitPin.id : null;
         canvas.classList.toggle("pointer", Boolean(hitPlayer || hitDeath || hitPin));
       }
+    }
+    const nextHover = `${state.hoveredUuid}|${state.hoveredPinId}|${state.hoveredDeathId}`;
+    const nextCamera = `${state.camera.x}|${state.camera.z}|${state.camera.zoom}|${state.camera.targetX}|${state.camera.targetZ}|${state.camera.targetZoom}`;
+    if (nextHover !== prevHover || nextCamera !== prevCamera || state.measureMode) {
+      mapRenderer.invalidate();
     }
   });
 
@@ -7942,6 +8339,7 @@
       isDragging = false;
       canvas.classList.remove("dragging");
     }
+    mapRenderer.invalidate();
   }
 
   // Swipe-to-dismiss sidebar drawer (1:1 tracking, rubber-band left pull, momentum release)
@@ -8025,6 +8423,7 @@
   canvas.addEventListener("pointercancel", endPointer);
   canvas.addEventListener("pointerleave", () => {
     state.hasHoverCursor = false;
+    if (state.measureMode) mapRenderer.invalidate();
   });
 
   canvas.addEventListener(
@@ -8096,6 +8495,7 @@
   toggleTrailsBtn.addEventListener("click", () => {
     state.showTrails = !state.showTrails;
     syncLayerButton(toggleTrailsBtn, state.showTrails);
+    mapRenderer.invalidate();
   });
 
   unchartedValue.textContent = state.showMist ? "Mist" : "Classic";
@@ -8105,16 +8505,19 @@
     try {
       localStorage.setItem(STYLE_KEY, unchartedValue.textContent);
     } catch { /* Keep the current session preference. */ }
+    mapRenderer.invalidate();
   });
 
   toggleGridBtn.addEventListener("click", () => {
     state.showGrid = !state.showGrid;
     syncLayerButton(toggleGridBtn, state.showGrid);
+    mapRenderer.invalidate();
   });
 
   togglePinsBtn.addEventListener("click", () => {
     state.showPins = !state.showPins;
     syncLayerButton(togglePinsBtn, state.showPins);
+    mapRenderer.invalidate();
   });
 
   toggleDeathsBtn.addEventListener("click", () => {
@@ -8124,21 +8527,25 @@
       state.selectedDeathId = null;
       updateSelectedDeathCard();
     }
+    mapRenderer.invalidate();
   });
 
   toggleDayNightBtn.addEventListener("click", () => {
     state.showDayNight = !state.showDayNight;
     syncLayerButton(toggleDayNightBtn, state.showDayNight);
+    mapRenderer.invalidate();
   });
 
   toggleAreasBtn.addEventListener("click", () => {
     state.showAreas = !state.showAreas;
     syncLayerButton(toggleAreasBtn, state.showAreas);
+    mapRenderer.invalidate();
   });
 
   toggleOfflineBtn.addEventListener("click", () => {
     state.showOffline = !state.showOffline;
     syncLayerButton(toggleOfflineBtn, state.showOffline);
+    mapRenderer.invalidate();
   });
 
   syncLayerButton(toggleSnowBtn, state.showSnow);
@@ -8149,6 +8556,7 @@
     try {
       localStorage.setItem("mcwebview_snow_v1", state.showSnow ? "1" : "0");
     } catch { /* Keep the current session preference. */ }
+    mapRenderer.invalidate();
   });
 
   measureModeBtn.addEventListener("click", () => {
@@ -8362,6 +8770,7 @@
     if (!state.selectedUuid) return;
     state.following = !state.following;
     updateSelectedPlayerCard();
+    mapRenderer.invalidate();
   });
 
   cardCopyTpBtn.addEventListener("click", () => {
@@ -8474,9 +8883,13 @@
     applyDeepLink(dl, false);
   });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
-      requestStatusRefresh();
+    if (document.hidden) {
+      mapRenderer.pause();
+      return;
     }
+    mapRenderer.resume();
+    mapRenderer.invalidate();
+    requestStatusRefresh();
   });
 
   function mapCommands() {
@@ -8528,6 +8941,7 @@
       state.camera.targetX += direction[0] * step;
       state.camera.targetZ += direction[1] * step;
       scheduleHashSync();
+      mapRenderer.invalidate();
     });
   }
 
@@ -8573,6 +8987,7 @@
           color: daylight ? "#00664d" : "#ffdf36",
         } : null;
         syncHolidayMode();
+        mapRenderer.invalidate();
       },
     });
     setSidebarOpen(state.sidebarOpen);
@@ -8589,7 +9004,8 @@
     } else {
       maybeRefreshCommunity({ allowConnecting: true });
     }
-    requestAnimationFrame(renderFrame);
+    mapRenderer.invalidate();
+    if (document.hidden) mapRenderer.pause();
   }
 
   boot().catch((error) => {

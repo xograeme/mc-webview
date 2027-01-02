@@ -22,6 +22,21 @@ const atlasDomainPath = path.resolve(
 const require = createRequire(import.meta.url);
 const AtlasDomain = require(atlasDomainPath);
 
+test("measures elevation at stops and Overworld-equivalent walking distance", () => {
+  const leg = (dimension, fromY, toY, distance) => ({
+    kind: "walk", from: { dimension, y: fromY }, to: { dimension, y: toY }, distance,
+  });
+  assert.deepEqual(AtlasDomain.measureRouteLegs([
+    leg("minecraft:overworld", 64, 72, 20),
+    { kind: "portal", from: { y: 72 }, to: { y: 10 }, distance: 999 },
+    leg("minecraft:the_nether", 72, 68, 5),
+    leg("minecraft:the_end", null, 70, 9),
+    leg("minecraft:overworld", 0, 5, 0),
+  ]), {
+    ascent: 13, descent: 4, elevationLegs: 3, equivalentDistance: 60, equivalentLegs: 3, walkingLegs: 4,
+  });
+});
+
 test("exports frozen McWebViewAtlasDomain on globalThis and CommonJS", () => {
   assert.equal(globalThis.McWebViewAtlasDomain, AtlasDomain);
   assert.equal(Object.isFrozen(AtlasDomain), true);

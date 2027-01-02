@@ -33,6 +33,12 @@ const STATIC_ROUTES = new Map([
   ["/shared/core.js", { file: "shared/core.js", type: "application/javascript; charset=utf-8" }],
   ["/app.js", { file: "app.js", type: "application/javascript; charset=utf-8" }],
   ["/admin.js", { file: "admin.js", type: "application/javascript; charset=utf-8" }],
+  ["/shared/map-overlays.js", { file: "shared/map-overlays.js", type: "application/javascript; charset=utf-8" }],
+  ["/web/shared/map-overlays.js", { file: "shared/map-overlays.js", type: "application/javascript; charset=utf-8" }],
+  ["/shared/map-poster.js", { file: "shared/map-poster.js", type: "application/javascript; charset=utf-8" }],
+  ["/web/shared/map-poster.js", { file: "shared/map-poster.js", type: "application/javascript; charset=utf-8" }],
+  ["/shared/map-renderer.js", { file: "shared/map-renderer.js", type: "application/javascript; charset=utf-8" }],
+  ["/web/shared/map-renderer.js", { file: "shared/map-renderer.js", type: "application/javascript; charset=utf-8" }],
   ["/shared/atlas-domain.js", { file: "shared/atlas-domain.js", type: "application/javascript; charset=utf-8" }],
   ["/web/shared/atlas-domain.js", { file: "shared/atlas-domain.js", type: "application/javascript; charset=utf-8" }],
   ["/shared/data-source.js", { file: "shared/data-source.js", type: "application/javascript; charset=utf-8" }],
@@ -703,6 +709,79 @@ async function main() {
         await read('location.hash = "minecraft:overworld/0/0/1"; toggleBiomeBtn.click()');
         assert.equal(await read('toggleElevationBtn.getAttribute("aria-checked")'), "false");
         assert.equal(await read('toggleBiomeBtn.getAttribute("aria-checked")'), "true");
+      },
+    });
+
+    await runPageScenario(cdp, {
+      label: "Map frame scheduler pauses and resumes with visibility",
+      url: origin + "/?demo=1",
+      apiRequests,
+      checkFn: async (client, sid) => {
+        const read = expression => evaluateJson(client, sid, expression);
+        await waitForDemoReady(client, sid, "map");
+        try {
+          await read(`(() => {
+            const request = window.requestAnimationFrame.bind(window);
+            window.mcwebviewFrameTest = { count: 0, request };
+            window.requestAnimationFrame = callback => {
+              window.mcwebviewFrameTest.count++;
+              return request(callback);
+            };
+          })()`);
+          await read('document.getElementById("toggleGridBtn").click()');
+          await waitFor(() => read("window.mcwebviewFrameTest.count >= 1"), "Layer change wakes the map");
+          await read(`Object.defineProperty(document, "hidden", { configurable: true, value: true });
+            document.dispatchEvent(new Event("visibilitychange"))`);
+          const pausedCount = await read("window.mcwebviewFrameTest.count");
+          await new Promise(resolve => setTimeout(resolve, 200));
+          assert.equal(await read("window.mcwebviewFrameTest.count"), pausedCount);
+          await read(`delete document.hidden; document.dispatchEvent(new Event("visibilitychange"))`);
+          await waitFor(() => read("window.mcwebviewFrameTest.count > " + pausedCount), "Resumed frame requests");
+        } finally {
+          await read(`delete document.hidden;
+            if (window.mcwebviewFrameTest) window.requestAnimationFrame = window.mcwebviewFrameTest.request;
+            delete window.mcwebviewFrameTest`);
+        }
+      },
+    });
+
+    await runPageScenario(cdp, {
+      label: "Local map overlays and 2× poster export",
+      url: origin + "/?demo=1",
+      apiRequests,
+      checkFn: async (client, sid) => {
+        const read = expression => evaluateJson(client, sid, expression);
+        await waitForDemoReady(client, sid, "map");
+        await read('layersBtn.click(); overlayEditBtn.click()');
+        await waitFor(() => read("overlayEditor.open"), "Overlay editor open");
+        await read('overlayInput.value = "not JSON"; overlayForm.requestSubmit(overlayForm.querySelector("[value=apply]"))');
+        assert.equal(await read("overlayEditor.open && Boolean(overlayStatus.textContent)"), true);
+        await read(`overlayInput.value = JSON.stringify([{
+          type: "polygon", dimension: "minecraft:overworld",
+          label: "Fixture outline", color: "#44aa88",
+          vertices: [{x:-10,z:-10},{x:10,z:-10},{x:10,z:10}]
+        }]); overlayForm.requestSubmit(overlayForm.querySelector("[value=apply]"))`);
+        await waitFor(() => read("!overlayEditor.open"), "Valid overlay applied");
+        assert.equal(await read("overlayStatus.textContent"), "");
+        try {
+          await read(`
+            window.posterTestOriginalClick = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function () {
+              if (this.download === "mc-webview-poster.png") {
+                window.posterTestDownload = fetch(this.href).then(async (res) => {
+                  const png = await createImageBitmap(await res.blob());
+                  window.posterTestSize = [png.width, png.height];
+                  png.close();
+                });
+              }
+            };
+            posterExport2Btn.click();
+          `);
+          await waitFor(() => read("Boolean(window.posterTestSize)"), "Poster PNG decoded");
+          assert.deepEqual(await read("window.posterTestSize"), await read("[mapCanvas.clientWidth * 2, mapCanvas.clientHeight * 2]"));
+        } finally {
+          await read(`if (window.posterTestOriginalClick) HTMLAnchorElement.prototype.click = window.posterTestOriginalClick`);
+        }
       },
     });
 
