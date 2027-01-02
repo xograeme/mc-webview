@@ -10,3 +10,5 @@ pluginManagement {
 }
 
 rootProject.name = 'mc-webview'
+
+include 'mcwebview-core', 'mcwebview-fabric'

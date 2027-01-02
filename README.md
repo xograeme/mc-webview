@@ -66,7 +66,9 @@ Community and experiments start off. To try either before changing your server, 
 
 ## Building from source
 
-With Java 21 or newer, run `./gradlew build` on Linux or macOS, or `.\gradlew.bat build` on Windows. The mod JAR appears in `build/libs/`.
+With Java 21 or newer and Node.js 22, run `./gradlew build` on Linux or macOS, or `.\gradlew.bat build` on Windows. The build packages `mcwebview-core` and `mcwebview-fabric` into a single mod JAR in `build/libs/`.
+
+Run `./gradlew :mcwebview-core:check` for the standalone Java tests. The core can compile and run its tests without Minecraft, Fabric, or Simple Voice Chat on the classpath.
 
 ## License
 
