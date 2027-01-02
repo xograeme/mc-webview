@@ -264,6 +264,15 @@ body.admin-body {
 #budgetCard { margin-bottom: 12px; }
 #budgetCard p { margin-bottom: 0; }
 #incidentPanel { margin-bottom: 12px; }
+.replay-download-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; }
+.replay-download-actions .ops-feedback { margin-top: 0; }
+.replay-download-actions .action-btn { margin-top: 0; }
+.replay-download-status:empty { display: none; }
+.replay-download-status.error { color: var(--negative, #fca5a5); }
+.replay-download-hint { margin: 6px 0 10px; }
+#eventList [data-event-recap-group] { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+#eventList [data-event-recap-group] label { display: inline-flex; align-items: flex-start; gap: 6px; margin: 0; }
+#eventList [data-event-recap-group] .action-btn { margin-top: 0; }
 #incidentTimeline { max-height: 340px; overflow: auto; overscroll-behavior: contain; }
 .incident-caption { text-align: left; padding: 10px; color: var(--text-muted); }
 .activity-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; color: var(--text-muted); font-size: 12px; }

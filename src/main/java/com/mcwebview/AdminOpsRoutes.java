@@ -340,6 +340,75 @@ final class AdminOpsRoutes {
         return router.withPin(router.json(200, HttpRouter.GSON.toJson(router.ops().incidentsSnapshot())));
     }
 
+    Response handleReplay(Request req) {
+        String method = req.method();
+        if ("OPTIONS".equalsIgnoreCase(method)) {
+            return router.withPin(router.noContent());
+        }
+        Response denied = router.requireAdmin(req);
+        if (denied != null) {
+            return denied;
+        }
+        if (!"GET".equalsIgnoreCase(method)) {
+            return router.withPin(router.jsonError(405, "Method Not Allowed"));
+        }
+        Map<String, String> params = req.query();
+        String kind = params.get("kind");
+        try {
+            JsonObject bundle;
+            if ("tour".equals(kind)) {
+                String eventId = params.get("eventId");
+                if (eventId == null) {
+                    return router.withPin(router.jsonError(400, "Missing eventId query parameter"));
+                }
+                eventId = eventId.trim();
+                if (eventId.isEmpty() || eventId.length() > 128
+                    || eventId.chars().anyMatch(ch -> ch < 0x20 || ch == 0x7f)) {
+                    return router.withPin(router.jsonError(400, "Invalid eventId query parameter"));
+                }
+                TerrainTileManager tileManager = router.tileManager();
+                WebViewConfig activeConfig = router.config();
+                ReplayBundle.TileSource tileSource = tileManager == null
+                    || (activeConfig != null && !activeConfig.enableTerrain)
+                    ? null
+                    : (dim, rx, rz) -> tileManager.getTilePng(
+                        dim, RegionTileEngine.LAYER_TERRAIN, rx, rz, ReplayBundle.OVERVIEW_SCALE
+                    );
+                bundle = ReplayBundle.buildTour(
+                    router.community(),
+                    router.pinStore(),
+                    System.currentTimeMillis(),
+                    eventId,
+                    tileSource
+                );
+            } else if ("incident".equals(kind)) {
+                String incident = params.get("incident");
+                if (incident == null || !incident.matches("[0-9]{1,9}")) {
+                    return router.withPin(router.jsonError(400, "Expected a zero-based incident index"));
+                }
+                int reportIndex = Integer.parseInt(incident);
+                OpsExperiments experiments = router.ops().experiments();
+                if (!router.ops().available() || experiments == null
+                    || !experiments.snapshot().enabled().contains("incidentCapture")) {
+                    return router.withPin(router.jsonError(403, "Incident capture is disabled"));
+                }
+                bundle = ReplayBundle.buildIncident(router.ops(), reportIndex);
+            } else {
+                return router.withPin(router.jsonError(400, "Expected kind=tour or kind=incident"));
+            }
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Content-Type", "application/json; charset=utf-8");
+            headers.put("Cache-Control", "no-store");
+            headers.put("Content-Disposition", "attachment; filename=\""
+                + ("tour".equals(kind) ? "replay-tour.json" : "replay-incident.json") + "\"");
+            byte[] body = HttpRouter.GSON.toJson(bundle)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            return router.withPin(new Response(200, headers, body));
+        } catch (ReplayBundle.ReplayException ex) {
+            return router.withPin(router.jsonError(ex.status(), ex.getMessage()));
+        }
+    }
+
     Response handleAlertTest(Request req) {
         String method = req.method();
         if ("OPTIONS".equals(method)) {

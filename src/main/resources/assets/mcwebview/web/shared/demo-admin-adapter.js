@@ -1775,6 +1775,43 @@
       });
     }
 
+    function demoReplayTour(eventId) {
+      const event = (ensureDemoCommunity().events || []).find(item => String(item.id) === String(eventId));
+      if (!event || communityEventStatus(event, Date.now()) !== "ended" || !event.recapPublished) {
+        return makeResponse({ error: "Choose an ended event with a published recap." }, 409);
+      }
+      const progress = demoEventTourProgress(eventId);
+      return makeResponse({
+        schemaVersion: 1, kind: "tour", pins: [], route: [], tiles: [],
+        frames: [{ atMs: 0, phase: "start" }, {
+          atMs: Math.max(1, event.endsAt - event.startsAt), phase: "end",
+          attendance: progress?.enrolledCount ?? 0, completed: progress?.completedCount ?? 0,
+        }],
+      });
+    }
+
+    function demoReplayIncident(incident) {
+      const index = Number(incident);
+      const report = Number.isInteger(index) && index >= 0 ? demoIncidents().reports[index] : null;
+      if (!report) return makeResponse({ error: "Choose an available incident report." }, 404);
+      const rows = Array.isArray(report.rows) ? report.rows.slice(0, 120) : [];
+      const first = rows[0]?.ts ?? report.started;
+      const frames = rows.map(row => ({
+        atMs: Math.max(0, row.ts - first), mspt: row.mspt, tps: row.tps,
+        loadedChunks: row.chunks, queuedChunks: row.queue,
+      }));
+      return makeResponse({
+        schemaVersion: 1, kind: "incident", pins: [], route: [], tiles: [],
+        frames: frames.length ? frames : [{ atMs: 0, mspt: report.peak }],
+      });
+    }
+
+    function downloadReplay(params = {}) {
+      if (params.kind === "tour") return Promise.resolve(demoReplayTour(params.eventId));
+      if (params.kind === "incident") return Promise.resolve(demoReplayIncident(params.incident));
+      return Promise.resolve(makeResponse({ error: "Unsupported replay export kind." }, 400));
+    }
+
     function fetchHistory(range) {
       const minutes = range === "1h" ? 60 : range === "7d" ? 10080 : 1440;
       const now = Date.now();
@@ -1911,6 +1948,7 @@
       saveTuning,
       fetchDoctor,
       downloadBackup,
+      downloadReplay,
       fetchHistory,
       mutateRender,
       sendDiscordTest,

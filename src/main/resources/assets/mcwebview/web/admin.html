@@ -20,7 +20,7 @@
       <div class="brand-meta">
         <div class="brand-row">
           <h1 class="server-name">Admin &amp; Server Ops</h1>
-          <span class="version-badge">v2.5.3</span>
+          <span class="version-badge">v2.5.4</span>
         </div>
         <div class="status-row">
           <span id="adminConnPill" class="conn-pill connecting">
@@ -216,6 +216,11 @@
             <select id="incidentSelect" class="ops-select hidden" aria-label="Captured incident"></select>
           </div>
           <p id="incidentSummary" role="status"></p>
+          <div class="replay-download-actions">
+            <button id="incidentReplayBtn" class="action-btn" type="button" disabled>Download selected incident JSON</button>
+            <span id="incidentReplayStatus" class="ops-feedback replay-download-status" role="status" aria-live="polite"></span>
+          </div>
+          <p class="meta-subtle replay-download-hint">Saves the selected recent report as JSON for offline review. Demo Preview uses simulated data and makes no server requests.</p>
           <div id="incidentTimeline" class="ops-table-wrap hidden">
             <table class="ops-table">
               <caption class="incident-caption">Events and metrics recorded around the slowdown. Timing alone cannot establish the cause.</caption>

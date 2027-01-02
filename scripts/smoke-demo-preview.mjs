@@ -37,6 +37,8 @@ const STATIC_ROUTES = new Map([
   ["/web/shared/map-overlays.js", { file: "shared/map-overlays.js", type: "application/javascript; charset=utf-8" }],
   ["/shared/map-poster.js", { file: "shared/map-poster.js", type: "application/javascript; charset=utf-8" }],
   ["/web/shared/map-poster.js", { file: "shared/map-poster.js", type: "application/javascript; charset=utf-8" }],
+  ["/shared/snapshot-replay.js", { file: "shared/snapshot-replay.js", type: "application/javascript; charset=utf-8" }],
+  ["/web/shared/snapshot-replay.js", { file: "shared/snapshot-replay.js", type: "application/javascript; charset=utf-8" }],
   ["/shared/map-renderer.js", { file: "shared/map-renderer.js", type: "application/javascript; charset=utf-8" }],
   ["/web/shared/map-renderer.js", { file: "shared/map-renderer.js", type: "application/javascript; charset=utf-8" }],
   ["/shared/atlas-domain.js", { file: "shared/atlas-domain.js", type: "application/javascript; charset=utf-8" }],
@@ -923,6 +925,46 @@ async function main() {
 
     // Direct file:// Demo Preview (ensures shared/atlas-domain.js works offline with zero CORS errors)
     const fileUrl = pathToFileURL(path.join(webRoot, "index.html")).href;
+    for (const kind of ["tour", "incident"]) {
+      const url = kind === "tour" ? origin + "/?replay=1" : fileUrl + "?replay=1";
+      await runPageScenario(cdp, {
+        label: kind === "tour" ? "Offline tour replay over static HTTP" : "Offline incident replay from file://",
+        url,
+        apiRequests,
+        checkFn: async (client, sid) => {
+          const read = expression => evaluateJson(client, sid, expression);
+          await waitFor(() => read('document.getElementById("replayPanel")?.open'), "Replay picker open");
+          const frames = kind === "tour"
+            ? [{ atMs: 0, phase: "start" }, { atMs: 9000, phase: "end", attendance: 3, completed: 2 }]
+            : [{ atMs: 0, mspt: 12, tps: 20 }, { atMs: 4500, mspt: 85.5, tps: 12 }];
+          await read(`(() => {
+            const tile = document.createElement("canvas");
+            tile.width = tile.height = 512;
+            const ctx = tile.getContext("2d");
+            ctx.fillStyle = "#58ae71";
+            ctx.fillRect(0, 0, 512, 512);
+            const bundle = {
+              schemaVersion: 1, kind: ${JSON.stringify(kind)}, frames: ${JSON.stringify(frames)},
+              pins: [{dimension:"minecraft:overworld",x:5,y:65,z:8},{dimension:"minecraft:overworld",x:100,y:66,z:100}],
+              route: [0, 1],
+              tiles: [{dim:"minecraft:overworld",rx:0,rz:0,png:tile.toDataURL().split(",")[1]}]
+            };
+            const transfer = new DataTransfer();
+            transfer.items.add(new File([JSON.stringify(bundle)], "replay.json", {type:"application/json"}));
+            replayFile.files = transfer.files;
+            replayFile.dispatchEvent(new Event("change"));
+          })()`);
+          await waitFor(() => read('replayFeedback.textContent === "Replay loaded."'), "Replay loaded");
+          assert.equal(await read('connectionLabel.textContent'), "REPLAY");
+          await read('replaySeek.value = "1"; replaySeek.dispatchEvent(new Event("input"))');
+          assert.ok((await read("replaySummary.textContent")).includes(kind === "tour" ? "2 completed" : "85.5 MSPT"));
+          await read('replaySeek.value = "0"; replaySeek.dispatchEvent(new Event("input"))');
+          assert.ok((await read("replaySummary.textContent")).includes(kind === "tour" ? "Tour begins" : "12 MSPT"));
+          await read('replayPanel.close()');
+          assert.equal(await read('performance.getEntriesByType("resource").filter(e=>e.name.includes("/api/")).length'), 0);
+        },
+      });
+    }
     await runPageScenario(cdp, {
       label: "file:// Map Demo Preview (offline index.html)",
       url: fileUrl,

@@ -719,6 +719,7 @@
         <div class="sidebar-footer">
           <span id="lastUpdated" class="last-updated">Waiting for data…</span>
           <button id="commandBtn" class="demo-toggle" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" title="Commands and themes (Ctrl+K)">Commands &amp; themes</button>
+          <a id="openReplayLink" class="demo-toggle" href="?replay=1">Open replay</a>
           <button id="demoToggleBtn" class="demo-toggle hidden" type="button" title="Preview with simulated players">Demo</button>
         </div>
       </aside>
@@ -826,7 +827,21 @@
       </div>
     </form>
   </dialog>
+  <dialog id="replayPanel" class="atlas-overlay-editor" aria-labelledby="replayTitle">
+    <h2 id="replayTitle">Offline replay</h2>
+    <p>Select an MC WebView replay bundle. Playback stays in this browser.</p>
+    <label for="replayFile">Replay JSON</label>
+    <input id="replayFile" type="file" accept=".json,application/json">
+    <p id="replayFeedback" role="status"></p>
+    <div id="replayTimeline" class="hidden">
+      <label for="replaySeek">Timeline position</label>
+      <input id="replaySeek" type="range" min="0" max="0" step="1" value="0">
+      <p id="replaySummary" role="status"></p>
+    </div>
+    <form method="dialog"><button class="action-btn">View map</button></form>
+  </dialog>
   <script src="shared/map-renderer.js"></script>
+  <script src="shared/snapshot-replay.js"></script>
   <script src="shared/map-overlays.js"></script>
   <script src="shared/map-poster.js"></script>
   <script src="app.js"></script>

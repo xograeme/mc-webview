@@ -993,6 +993,13 @@
       return adminFetch("/api/admin/incidents", withSignal(signal));
     }
 
+    function downloadReplay({ kind, eventId, incident } = {}) {
+      const query = new URLSearchParams({ kind: String(kind ?? "") });
+      if (kind === "tour" && eventId != null) query.set("eventId", String(eventId));
+      if (kind === "incident") query.set("incident", String(incident ?? 0));
+      return adminFetch("/api/admin/replay?" + query);
+    }
+
     function mutateExperiment(payload) {
       return adminFetch("/api/admin/experiments", jsonRequest("POST", payload));
     }
@@ -1068,6 +1075,7 @@
       sendAlertTest,
       fetchChunkActivity,
       fetchIncidents,
+      downloadReplay,
       mutateExperiment,
       fetchTuning,
       saveTuning,

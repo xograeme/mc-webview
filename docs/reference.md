@@ -27,6 +27,14 @@ Open **Route** and choose **Download 2× PNG** or **Download 4× PNG**. The post
 
 Open **Layers → Custom overlays** and paste a JSON array of outlines. Each outline uses `type` (`polygon`, `claim`, or `border`), `dimension`, and a `vertices` array of block coordinates written as `{"x":0,"z":0}`. Optional fields are `label` and a six-digit hex `color`. Paste `[]` to clear the overlays. The map keeps overlays for the current session. Claim and border outlines come from the JSON you supply.
 
+## Sharing an offline replay
+
+Admins can download a replay JSON file from a published recap for an ended tour or from a selected incident in Server Ops. The tour replay has the event’s relative start and end times and aggregate counts. A published hunt includes the aggregates without revealing checkpoints. Incident replay includes the available measurements. An archived incident whose detailed samples are gone has one frame showing the recorded peak.
+
+Open **Offline replay** from the map’s **Commands & themes** menu and select the JSON file. Use the timeline slider to move between frames. For playback away from the server, extract the browser files from the matching release JAR using `jar xf mc-webview-2.5.4.jar assets/mcwebview/web`, then open `assets/mcwebview/web/index.html?replay=1` as a local file. You can also serve those files over local static HTTP.
+
+The export excludes identities, event titles and notes, chat, configuration, webhook URLs, absolute timestamps and hidden hunt checkpoints. Tour bundles can include a small set of overview tiles and public waypoint positions without their names. Share the bundle only with people who should see those coordinates and terrain.
+
 ## Embedding a map
 
 Copy a map link with **Link** and add `embed=1` to the query before the `#`. Keep any existing atlas parameters and coordinates. For a wiki, replace the example host with your public map address.
@@ -309,6 +317,7 @@ Requests to `/api/admin/*` require the configured `X-Admin-Token` header. A blan
 ### Administration endpoints
 
 - `GET /api/stream` sends public `status` snapshots to up to 64 clients.
+- `GET /api/admin/replay?kind=tour&eventId=<id>` downloads a published, ended recap as a redacted JSON attachment. Use `kind=incident&incident=<index>` for a zero-based index into the most recent incident reports. Both require `X-Admin-Token` and return `Cache-Control: no-store`. Incident capture must be enabled to export incident reports.
 - `GET /api/admin/stream` sends redacted `admin` snapshots containing `{metrics, players}` to up to 16 clients. Supply `X-Admin-Token` in a header. Query parameters cannot authenticate this request.
 - Both endpoints use `text/event-stream` and send a keepalive comment after 15 seconds of silence. Every connection starts with a full snapshot. Clients that send `Accept: text/event-stream; profile=delta` may also receive `status-delta` or `admin-delta` events. Replace each supplied top-level field in full, including arrays, objects and null values. A full event replaces the entire snapshot. Discard the old snapshot on reconnect.
 - The dashboard falls back to polling if a proxy blocks or stalls the stream. It retries after 30 seconds and keeps polling until a valid snapshot arrives. Disable proxy buffering for both stream paths. The server only offers gzip for JavaScript and CSS.

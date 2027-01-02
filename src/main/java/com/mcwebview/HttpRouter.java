@@ -96,6 +96,8 @@ final class HttpRouter {
             List.of("/shared/map-overlays.js", "/web/shared/map-overlays.js")),
         new StaticRoute("shared/map-poster.js", "application/javascript; charset=utf-8",
             List.of("/shared/map-poster.js", "/web/shared/map-poster.js")),
+        new StaticRoute("shared/snapshot-replay.js", "application/javascript; charset=utf-8",
+            List.of("/shared/snapshot-replay.js", "/web/shared/snapshot-replay.js")),
         new StaticRoute("shared/map-renderer.js", "application/javascript; charset=utf-8",
             List.of("/shared/map-renderer.js", "/web/shared/map-renderer.js")),
         new StaticRoute("shared/atlas-domain.js", "application/javascript; charset=utf-8",
@@ -292,6 +294,9 @@ final class HttpRouter {
         }
         if (matchesPath(path, "/api/admin/incidents")) {
             return adminOpsRoutes.handleIncidents(req);
+        }
+        if (matchesPath(path, "/api/admin/replay")) {
+            return adminOpsRoutes.handleReplay(req);
         }
         if (matchesPath(path, "/api/admin/alerts/test")) {
             return adminOpsRoutes.handleAlertTest(req);

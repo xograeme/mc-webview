@@ -25,6 +25,7 @@
   const DataSource = globalThis.McWebViewDataSource;
   const MapRenderer = globalThis.McWebViewMapRenderer;
   const embedded = new URLSearchParams(location.search).get("embed") === "1";
+  const initialReplayRequested = new URLSearchParams(location.search).get("replay") === "1";
   const initialDemoRequested = new URLSearchParams(window.location.search).get("demo") === "1"
     || window.location.protocol === "file:";
   let dataSource = DataSource.createLiveMapAdapter();
@@ -574,6 +575,10 @@
       onData: (snapshot) => {
         if (dataSource !== subscriptionDataSource || !snapshot) return;
         state.consecutiveFailures = 0;
+        if (subscriptionDataSource.isReplay) {
+          ingestSnapshot(snapshot, "replay");
+          return;
+        }
         if (demoTransport) {
           ingestSnapshot(snapshot, "demo");
           return;
@@ -953,7 +958,9 @@
   function setConnectionState(mode) {
     state.connectionState = mode;
     connectionPillEl.className = "conn-pill " + mode;
-    if (mode === "live") {
+    if (mode === "replay") {
+      connectionLabelEl.textContent = "REPLAY";
+    } else if (mode === "live") {
       connectionLabelEl.textContent = "LIVE";
     } else if (mode === "demo") {
       connectionLabelEl.textContent = "DEMO";
@@ -965,7 +972,7 @@
     const showLoading = !state.data && mode === "connecting";
     mapLoadingOverlayEl.classList.toggle("hidden", !showLoading);
     const showDemoChrome = Boolean(dataSource.capabilities.showDemoBanner);
-    const hideDemoBtn = mode === "live" && !showDemoChrome;
+    const hideDemoBtn = initialReplayRequested || (mode === "live" && !showDemoChrome);
     demoToggleBtn.classList.toggle("hidden", hideDemoBtn);
     demoToggleBtn.classList.toggle("active", showDemoChrome);
   }
@@ -993,7 +1000,7 @@
   }
 
   async function enterDemoMode() {
-    if (dataSource.isDemo) return;
+    if (initialReplayRequested || dataSource.isDemo) return;
     stopStatusSubscription();
     let demoModule;
     try {
@@ -2057,6 +2064,7 @@
   }
 
   async function refreshCollections() {
+    if (initialReplayRequested) return;
     if (collectionRequest || Date.now() < collectionRefreshAt) return;
     if (!dataSource.isDemo && !pendingCollections.length && state.sidebarTab !== "pins" && !selectedCollections.size
       && atlasSearchPanel.classList.contains("hidden")) return;
@@ -3140,6 +3148,7 @@
   }
 
   async function maybeRefreshCommunity({ allowConnecting = false } = {}) {
+    if (initialReplayRequested) return;
     if (dataSource.isDemo || document.hidden) return;
     if (state.community.request) return;
     const connecting = allowConnecting && state.connectionState === "connecting";
@@ -3746,6 +3755,7 @@
   }
 
   function readRouteStorageJson(key) {
+    if (initialReplayRequested) return { ok: true, value: null };
     try {
       const raw = localStorage.getItem(key);
       return { ok: true, value: raw ? JSON.parse(raw) : null };
@@ -3756,6 +3766,7 @@
   }
 
   function writeRouteStorageJson(key, value) {
+    if (initialReplayRequested) return true;
     try {
       localStorage.setItem(key, JSON.stringify(value));
       return true;
@@ -6330,6 +6341,7 @@
   }
 
   function getEffectiveTileScale(tileSize) {
+    if (dataSource.isReplay) return 16;
     return chooseTileScale(state.camera.zoom, tileSize);
   }
 
@@ -6370,12 +6382,26 @@
     if (typeof dataSource.renderTile === "function") {
       let tile = state.tileCache.get(cacheKey);
       if (!tile || tile.revision !== rev) {
+        const drawable = dataSource.renderTile(dimId, rx, rz, layer, scale);
         tile = {
-          img: dataSource.renderTile(dimId, rx, rz, layer, scale),
+          img: drawable,
           revision: rev,
           retryAt: 0,
           lastUsedFrame: mapRenderer.frameSeq,
         };
+        if (dataSource.isReplay && drawable instanceof HTMLImageElement) {
+          if (!drawable.complete) {
+            tile.img = null;
+            drawable.addEventListener("load", () => {
+              if (state.tileCache.get(cacheKey) !== tile) return;
+              tile.img = drawable;
+              tileVisualRevision++;
+              mapRenderer.invalidate();
+            }, { once: true });
+          } else if (!drawable.naturalWidth) {
+            tile.img = null;
+          }
+        }
         state.tileCache.set(cacheKey, tile);
         tileVisualRevision++;
         pruneTileCache();
@@ -8899,6 +8925,7 @@
       ["Exploration coverage", () => setCoverageOpen(true)],
       ["Map layers", () => { setLayersOpen(true); togglePinsBtn.focus(); }],
       ["Fit players or center spawn", () => fitSpawnBtn.click()],
+      [initialReplayRequested ? "Replay controls" : "Open offline replay", () => document.getElementById("openReplayLink").click()],
     ];
     if (!communityBtn.classList.contains("hidden")) actions.push(["Community", () => setCommunityOpen(true)]);
     const panels = actions.map(([label, run]) => [label, () => {
@@ -8945,9 +8972,90 @@
     });
   }
 
+  function setupReplayPanel() {
+    const panel = document.getElementById("replayPanel");
+    const fileInput = document.getElementById("replayFile");
+    const feedback = document.getElementById("replayFeedback");
+    const timeline = document.getElementById("replayTimeline");
+    const slider = document.getElementById("replaySeek");
+    const summary = document.getElementById("replaySummary");
+    let importGeneration = 0;
+    function showFrame(index) {
+      const frame = dataSource.seek(index).replayFrame;
+      const elapsed = (frame.atMs / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " s";
+      if (dataSource.metadata.kind === "tour") {
+        summary.textContent = frame.phase === "start" ? elapsed + " \u00b7 Tour begins"
+          : elapsed + " \u00b7 Tour ended \u00b7 " + (frame.attendance ?? 0) + " attended \u00b7 " + (frame.completed ?? 0) + " completed";
+      } else {
+        summary.textContent = elapsed + " \u00b7 " + frame.mspt.toLocaleString() + " MSPT"
+          + (typeof frame.tps === "number" ? " \u00b7 " + frame.tps.toLocaleString() + " TPS" : "");
+      }
+      slider.setAttribute("aria-valuetext", summary.textContent);
+    }
+    slider.addEventListener("input", () => {
+      const index = slider.valueAsNumber;
+      showFrame(index);
+    });
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files?.[0];
+      if (!file) return;
+      fileInput.value = "";
+      const generation = ++importGeneration;
+      try {
+        if (file.size > 4 * 1024 * 1024) throw new Error("Choose a replay file under 4 MiB.");
+        const value = JSON.parse(await file.text());
+        if (generation !== importGeneration) return;
+        const replay = globalThis.McWebViewSnapshotReplay.createSnapshotReplayAdapter(value);
+        stopStatusSubscription();
+        dataSource = replay;
+        resetModeViewState();
+        const firstSnapshot = replay.seek(0);
+        const firstPin = firstSnapshot.pins[0];
+        const firstDim = Object.keys(firstSnapshot.tiles)[0];
+        const tileKey = firstDim && Object.keys(firstSnapshot.tiles[firstDim])[0];
+        const [baseRx, baseRz] = tileKey ? tileKey.split(",").map(Number) : [];
+        const firstTile = tileKey ? { dim: firstDim, x: baseRx * 512 + 4096, z: baseRz * 512 + 4096 } : null;
+        if (firstPin || firstTile) {
+          const x = firstPin?.x ?? firstTile.x;
+          const z = firstPin?.z ?? firstTile.z;
+          state.camera.x = state.camera.targetX = x;
+          state.camera.z = state.camera.targetZ = z;
+          state.camera.zoom = state.camera.targetZoom = 0.05;
+          state.camera.initialized = true;
+          setActiveDimension(firstPin?.dimension ?? firstTile.dim, true);
+        }
+        state.showTerrain = true;
+        state.showElevation = state.showBiome = false;
+        state.showSnow = false;
+        pendingDemoTour = false;
+        routeIds = [...replay.metadata.routeIds];
+        routeVisible.checked = true;
+        syncLayerButtons();
+        slider.max = String(replay.metadata.frames - 1);
+        slider.value = "0";
+        timeline.classList.remove("hidden");
+        feedback.textContent = "Replay loaded.";
+        startStatusSubscription();
+        syncRoute();
+        showFrame(0);
+      } catch (error) {
+        if (generation === importGeneration) feedback.textContent = error.message || "Could not open replay.";
+      }
+    });
+    const link = document.getElementById("openReplayLink");
+    link.textContent = "Replay controls";
+    link.addEventListener("click", event => { event.preventDefault(); panel.showModal(); });
+    panel.showModal();
+  }
+
   // Boot (parse initial URL hash deep-link before first poll so it wins over spawn-center)
   async function boot() {
-    if (initialDemoRequested) {
+    if (initialReplayRequested) {
+      dataSource = globalThis.McWebViewSnapshotReplay.createSnapshotReplayAdapter({
+        schemaVersion: 1, kind: "incident", pins: [], route: [], tiles: [], frames: [{ atMs: 0, mspt: 0 }],
+      });
+      setupReplayPanel();
+    } else if (initialDemoRequested) {
       const demoModule = await DataSource.loadDemoAdapter("map");
       dataSource = demoModule.createMapDemoAdapter();
     }

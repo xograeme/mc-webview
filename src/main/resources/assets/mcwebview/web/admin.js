@@ -514,6 +514,7 @@
   let eventProgressCache = new Map();
   let eventProgressRequests = new Map();
   let eventProgressRevision = 0;
+  let eventReplayRequest = null;
 
   function setCommunityFeedback(element, message, isError) {
     if (!element) return;
@@ -2313,7 +2314,26 @@
     namesText.append(namesTitle, namesHint);
     namesLabel.append(namesInput, namesText);
     group.append(namesLabel);
+
+    if (published) {
+      const download = document.createElement("button");
+      download.type = "button";
+      download.className = "action-btn replay-download-btn";
+      download.textContent = "Download recap JSON";
+      download.dataset.eventAction = "replay";
+      download.dataset.eventId = key;
+      download.disabled = communityBusy || Boolean(eventReplayRequest);
+      download.title = "Save this recap as a JSON file for offline review";
+      download.setAttribute("aria-label", `Download recap JSON for ended event ${displayTitle}`);
+      group.append(download);
+    }
     return group;
+  }
+
+  function syncEventReplayButtons() {
+    for (const button of eventList.querySelectorAll('button[data-event-action="replay"]')) {
+      button.disabled = communityBusy || Boolean(eventReplayRequest);
+    }
   }
 
   function renderCommunityEvents(data) {
@@ -2489,6 +2509,7 @@
       rows.push(empty);
     }
     eventList.replaceChildren(...rows);
+    syncEventReplayButtons();
     eventCount.textContent = `${(data.events || []).length} / ${COMMUNITY_EVENT_MAX}`;
 
     if (focus) {
@@ -2817,6 +2838,7 @@
     eventProgressOpen = new Set();
     eventProgressCache = new Map();
     eventProgressRevision = 0;
+    eventReplayRequest = null;
     resetCommunityForm();
     resetEventForm();
     setCommunityFeedback(communityFeedback, "", false);
@@ -3466,6 +3488,19 @@
       const link = buildEventLink(record.id);
       const copied = await copyEventLinkText(link);
       if (copied) setCommunityFeedback(eventListFeedback, "Event link copied.", false);
+      return;
+    }
+    if (action === "replay") {
+      if (eventReplayRequest) return;
+      if (communityEventStatus(record, Date.now()) !== "ended" || !record.recapPublished) {
+        setCommunityFeedback(eventListFeedback, "Only ended events with a published recap can be downloaded.", true);
+        if (communityData) renderCommunityEvents(communityData);
+        return;
+      }
+      const hadDeleteConfirm = eventDeleteConfirmKey !== null;
+      clearEventDeleteConfirm();
+      if (hadDeleteConfirm && communityData) renderCommunityEvents(communityData);
+      await downloadEventReplay(record, button);
       return;
     }
     if (action === "edit") {
@@ -4641,17 +4676,45 @@
   });
   let incidentRequest = null;
   let incidentData = null;
+  let incidentReplayRequest = null;
   const incidentSelect = el("incidentSelect");
-  incidentSelect.addEventListener("change", renderIncidentTimeline);
+  const incidentReplayBtn = el("incidentReplayBtn");
+  const incidentReplayStatus = el("incidentReplayStatus");
+  incidentSelect.addEventListener("change", () => {
+    incidentReplayStatus.textContent = "";
+    incidentReplayStatus.classList.remove("error");
+    renderIncidentTimeline();
+  });
+  incidentReplayBtn.addEventListener("click", downloadIncidentReplay);
+
+  function selectedIncidentIndex() {
+    if (!incidentData || !Array.isArray(incidentData.reports)) return -1;
+    const index = incidentSelect.selectedIndex;
+    if (!Number.isInteger(index) || index < 0 || index >= incidentData.reports.length) return -1;
+    if (!incidentSelect.options[index]) return -1;
+    return index;
+  }
+
+  function syncIncidentReplayControl() {
+    const index = selectedIncidentIndex();
+    incidentReplayBtn.disabled = !state.unlocked || Boolean(incidentReplayRequest) || index < 0;
+    incidentReplayBtn.setAttribute("aria-label", index >= 0
+      ? `Download selected incident JSON (report ${index + 1})`
+      : "Download selected incident JSON");
+  }
 
   function resetIncidents() {
     incidentRequest?.abort();
     incidentRequest = incidentData = null;
+    incidentReplayRequest = null;
     incidentSelect.replaceChildren();
     el("incidentRows").replaceChildren();
     el("incidentTimeline").classList.add("hidden");
     incidentSelect.classList.add("hidden");
     el("incidentSummary").textContent = "";
+    incidentReplayStatus.textContent = "";
+    incidentReplayStatus.classList.remove("error");
+    syncIncidentReplayControl();
   }
 
   async function refreshIncidents() {
@@ -4682,6 +4745,7 @@
     const report = reports[incidentSelect.selectedIndex];
     incidentSelect.classList.toggle("hidden", !report);
     el("incidentTimeline").classList.toggle("hidden", !report?.rows.length);
+    syncIncidentReplayControl();
     const trigger = `Current trigger above ${threshold} ms for ${seconds}s` + (state.metrics?.incidentWriteFailed ? " · Summary storage unavailable" : "");
     el("incidentSummary").textContent = report
       ? `${report.active ? "Capturing" : report.rows.length ? "Complete" : "Saved summary"} · Peak ${report.peak.toFixed(1)} ms · ${trigger}`
@@ -4706,6 +4770,44 @@
       }
       if (point.mspt > threshold) row.cells[2].classList.add("above-threshold");
     });
+  }
+
+  async function downloadIncidentReplay() {
+    if (!state.unlocked || incidentReplayRequest) return;
+    const index = selectedIncidentIndex();
+    if (index < 0) return;
+    const session = state.session;
+    const token = { index };
+    incidentReplayRequest = token;
+    syncIncidentReplayControl();
+    incidentReplayStatus.classList.remove("error");
+    incidentReplayStatus.textContent = dataSource.isDemo
+      ? `Preparing simulated incident JSON for report ${index + 1}…`
+      : `Preparing incident JSON for report ${index + 1}…`;
+    try {
+      const filename = await downloadReplayJson(
+        { kind: "incident", incident: index },
+        replayFallbackFilename("incident"),
+        () => incidentReplayRequest === token && session === state.session,
+      );
+      if (incidentReplayRequest !== token || session !== state.session || !filename) return;
+      incidentReplayStatus.textContent = dataSource.isDemo
+        ? `Simulated incident JSON downloaded (${filename}). Demo Preview makes no server requests.`
+        : `Incident JSON downloaded (${filename}).`;
+    } catch (error) {
+      if (incidentReplayRequest !== token || session !== state.session) return;
+      if (error?.authStatus) {
+        showGate(authErrorMessage(error.authStatus));
+        return;
+      }
+      incidentReplayStatus.textContent = error?.message || "Could not download incident JSON.";
+      incidentReplayStatus.classList.add("error");
+    } finally {
+      if (incidentReplayRequest === token) {
+        incidentReplayRequest = null;
+        syncIncidentReplayControl();
+      }
+    }
   }
 
   function selectView(view) {
@@ -5324,6 +5426,80 @@
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function replayFallbackFilename(kind) {
+    return "mc-webview-" + kind + (dataSource.isDemo ? "-demo" : "") + "-replay.json";
+  }
+
+  async function downloadReplayJson(params, fallbackFilename, isCurrent) {
+    const response = await dataSource.downloadReplay(params);
+    if (typeof isCurrent === "function" && !isCurrent()) return null;
+    if (!response) throw new Error("Replay export returned no response.");
+    if (response.status === 401 || response.status === 503) {
+      const error = new Error(authErrorMessage(response.status));
+      error.authStatus = response.status;
+      throw error;
+    }
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const body = typeof response.json === "function"
+          ? await response.json()
+          : JSON.parse(await response.text());
+        if (body && typeof body.error === "string") detail = body.error.trim();
+      } catch {
+        detail = "";
+      }
+      throw new Error(detail || `Could not download replay JSON (HTTP ${response.status}).`);
+    }
+    const text = await response.text();
+    if (typeof isCurrent === "function" && !isCurrent()) return null;
+    try {
+      JSON.parse(text);
+    } catch {
+      throw new Error("Replay export was not valid JSON.");
+    }
+    const filename = fallbackFilename;
+    downloadBlob(new Blob([text], { type: "application/json" }), filename);
+    return filename;
+  }
+
+  async function downloadEventReplay(record, button) {
+    if (!state.unlocked || eventReplayRequest) return;
+    const session = state.session;
+    const eventId = String(record?.id ?? "");
+    const title = record?.title || "Untitled event";
+    const token = { eventId };
+    eventReplayRequest = token;
+    if (button) button.disabled = true;
+    syncEventReplayButtons();
+    setCommunityFeedback(eventListFeedback, dataSource.isDemo
+      ? `Preparing simulated recap JSON for ${title}…`
+      : `Preparing recap JSON for ${title}…`, false);
+    try {
+      const filename = await downloadReplayJson(
+        { kind: "tour", eventId },
+        replayFallbackFilename("tour"),
+        () => eventReplayRequest === token && session === state.session,
+      );
+      if (eventReplayRequest !== token || session !== state.session || !filename) return;
+      setCommunityFeedback(eventListFeedback, dataSource.isDemo
+        ? `Simulated recap JSON downloaded (${filename}). Demo Preview makes no server requests.`
+        : `Recap JSON downloaded (${filename}).`, false);
+    } catch (error) {
+      if (eventReplayRequest !== token || session !== state.session) return;
+      if (error?.authStatus) {
+        showGate(authErrorMessage(error.authStatus));
+        return;
+      }
+      setCommunityFeedback(eventListFeedback, error?.message || "Could not download recap JSON.", true);
+    } finally {
+      if (eventReplayRequest === token) {
+        eventReplayRequest = null;
+        syncEventReplayButtons();
+      }
+    }
   }
 
   serverChecksBackupBtn.addEventListener("click", async () => {
